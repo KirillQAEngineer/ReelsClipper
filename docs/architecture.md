@@ -1,8 +1,9 @@
 # Архитектура ReelsClipper
 
-Статус: спроектирована (план фичи 001 принят), кода пока нет. Подробности решений:
+Статус: спроектирована, план и задачи фичи 001 приняты, кода пока нет. Подробности решений:
 [`specs/001-link-to-clips/plan.md`](../specs/001-link-to-clips/plan.md) и
-[`research.md`](../specs/001-link-to-clips/research.md).
+[`research.md`](../specs/001-link-to-clips/research.md). Порядок реализации (68 задач, MVP = US1):
+[`tasks.md`](../specs/001-link-to-clips/tasks.md).
 
 ## Конвейер
 
@@ -92,7 +93,7 @@ Ollama, уведомления). Ollama принимается только по
 
 ## CI/CD
 
-Пока не настроен, появится вместе с первым кодом (`/speckit-implement` фичи 001):
+Пока не настроен, появится вместе с первым кодом (`/speckit-implement` фичи 001, задача T005):
 GitHub Actions на ubuntu-latest, ffmpeg из apt, `uv sync`, затем `ruff check`,
 `ruff format --check`, `mypy src`, `pytest --cov=reelsclipper.core --cov-fail-under=80`.
 Тесты не ходят в сеть и не скачивают модели. Зелёный CI обязателен перед merge

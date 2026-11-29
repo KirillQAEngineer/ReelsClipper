@@ -22,7 +22,7 @@
 
 | № | Фича | Статус | Спека |
 |---|---|---|---|
-| 001 | От ссылки до готовых клипов: загрузка, поиск моментов, 5–10 клипов 9:16, замена метаданных, отчёт | план | [`spec.md`](specs/001-link-to-clips/spec.md), [`plan.md`](specs/001-link-to-clips/plan.md), [`quickstart.md`](specs/001-link-to-clips/quickstart.md) |
+| 001 | От ссылки до готовых клипов: загрузка, поиск моментов, 5–10 клипов 9:16, замена метаданных, отчёт | задачи | [`spec.md`](specs/001-link-to-clips/spec.md), [`plan.md`](specs/001-link-to-clips/plan.md), [`tasks.md`](specs/001-link-to-clips/tasks.md), [`quickstart.md`](specs/001-link-to-clips/quickstart.md) |
 
 Архитектура, папка задачи, способы взаимодействия и CI/CD: [`docs/architecture.md`](docs/architecture.md).
 
@@ -58,5 +58,5 @@ graphify update .                    # построить граф в graphify-o
 CLAUDE.md           правила для агента
 docs/               архитектура, взаимодействие, CI/CD
 specs/NNN-<фича>/   спецификации фич: spec.md, plan.md, research.md, data-model.md,
-                    contracts/, quickstart.md, checklists/, позже tasks.md
+                    contracts/, quickstart.md, checklists/, tasks.md
 ```
