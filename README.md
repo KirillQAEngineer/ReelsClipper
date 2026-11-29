@@ -2,7 +2,7 @@
 
 Автоматическая нарезка Reels (9:16) из длинных роликов по ссылке.
 
-Статус: реализация фичи 001. Работает `reelsclipper run <ссылка>`: 5–10 клипов 9:16 с новыми метаданными и отчётом, автоматически или с ручным выбором моментов (`--pick`). После сбоя та же команда продолжает с незавершённого этапа. Осталась полировка: тесты с настоящими моделями и приёмка на реальном ролике.
+Статус: фича 001 реализована. Работает `reelsclipper run <ссылка>`: 5–10 клипов 9:16 с новыми метаданными и отчётом, автоматически или с ручным выбором моментов (`--pick`). После сбоя та же команда продолжает с незавершённого этапа. Осталась приёмка на реальных роликах на ПК владельца ([`acceptance.md`](specs/001-link-to-clips/checklists/acceptance.md)).
 
 Используй только ролики, на которые у тебя есть права.
 
@@ -22,7 +22,7 @@
 
 | № | Фича | Статус | Спека |
 |---|---|---|---|
-| 001 | От ссылки до готовых клипов: загрузка, поиск моментов, 5–10 клипов 9:16, замена метаданных, отчёт | US1–US3 готовы, полировка | [`spec.md`](specs/001-link-to-clips/spec.md), [`plan.md`](specs/001-link-to-clips/plan.md), [`tasks.md`](specs/001-link-to-clips/tasks.md), [`quickstart.md`](specs/001-link-to-clips/quickstart.md) |
+| 001 | От ссылки до готовых клипов: загрузка, поиск моментов, 5–10 клипов 9:16, замена метаданных, отчёт | реализована, ждёт приёмки | [`spec.md`](specs/001-link-to-clips/spec.md), [`plan.md`](specs/001-link-to-clips/plan.md), [`tasks.md`](specs/001-link-to-clips/tasks.md), [`quickstart.md`](specs/001-link-to-clips/quickstart.md) |
 
 Архитектура, папка задачи, способы взаимодействия и CI/CD: [`docs/architecture.md`](docs/architecture.md).
 
@@ -76,6 +76,9 @@ uv run reelsclipper run "https://youtu.be/..."
 uv run ruff check . && uv run ruff format --check . && uv run mypy src
 uv run pytest -m "not models" --cov=reelsclipper.core --cov-fail-under=80
 ```
+
+С настоящими моделями (нужен запущенный Ollama; модели Whisper и YuNet скачаются в кэш):
+`uv run pytest -m models -s`, свой ролик с речью через `REELSCLIPPER_TEST_VIDEO=/путь.mp4`.
 
 Инструменты Spec Kit и graphify:
 
