@@ -9,15 +9,13 @@ from __future__ import annotations
 import asyncio
 import sys
 from collections.abc import Callable
-from typing import Protocol
 
 from reelsclipper.joblog import JobLog
 
 TITLE = "ReelsClipper"
 
 
-class Notifier(Protocol):
-    def __call__(self, title: str, message: str) -> None: ...
+Notifier = Callable[[str, str], None]
 
 
 def desktop_notify(title: str, message: str) -> None:

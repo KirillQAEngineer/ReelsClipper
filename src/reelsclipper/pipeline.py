@@ -1,0 +1,219 @@
+"""Оркестратор: порядок этапов, статусы, возобновление, лог, уведомления (FR-021…FR-024)."""
+
+from __future__ import annotations
+
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from reelsclipper.config import Settings
+from reelsclipper.errors import SourceRejected, disk_full_message
+from reelsclipper.joblog import JobLog
+from reelsclipper.models import STAGES, Job, JobStatus, Stage, StageStatus, utcnow
+from reelsclipper.notify import notify
+from reelsclipper.stages import (
+    Adapters,
+    StageContext,
+    StageFailed,
+    StageFn,
+    analyze,
+    download,
+    metadata,
+    read_json,
+    relative_outputs,
+    render,
+    report,
+    select,
+)
+from reelsclipper.store import Store
+
+STAGE_FUNCS: dict[Stage, StageFn] = {
+    Stage.DOWNLOAD: download.run,
+    Stage.ANALYZE: analyze.run,
+    Stage.SELECT: select.run,
+    Stage.RENDER: render.run,
+    Stage.METADATA: metadata.run,
+    Stage.REPORT: report.run,
+}
+LABELS = {
+    Stage.DOWNLOAD: "Загрузка",
+    Stage.ANALYZE: "Анализ",
+    Stage.SELECT: "Выбор моментов",
+    Stage.RENDER: "Нарезка",
+    Stage.METADATA: "Метаданные",
+    Stage.REPORT: "Отчёт",
+}
+INTERRUPTED = "Прервано"
+
+Progress = Callable[[str], None]
+
+
+class PipelineError(Exception):
+    """Задача упала; ``str(exc)`` это одна фраза для владельца, ``exit_code`` код CLI."""
+
+    def __init__(self, message: str, exit_code: int = 1, stage: Stage | None = None) -> None:
+        super().__init__(message)
+        self.exit_code = exit_code
+        self.stage = stage
+
+
+def progress_line(stage: Stage, summary: str | None) -> str:
+    label = LABELS[stage]
+    dots = "." * max(2, 16 - len(label))
+    tail = f" ({summary})" if summary else ""
+    return f"[{stage.order + 1}/{len(STAGES)}] {label} {dots} готово{tail}"
+
+
+def fmt_elapsed(seconds: float) -> str:
+    if seconds < 60:
+        return f"{round(seconds)} с"
+    if seconds < 3600:
+        return f"{round(seconds / 60)} мин"
+    h, rest = divmod(round(seconds / 60), 60)
+    return f"{h} ч {rest} мин"
+
+
+def summarize(job: Job, stage: Stage) -> str | None:
+    """Краткий итог этапа для строки прогресса (contracts/cli.md)."""
+    d = job.job_dir
+    try:
+        if stage == Stage.DOWNLOAD:
+            return f"{(d / 'source/video.mp4').stat().st_size / 1e6:.0f} МБ"
+        if stage == Stage.ANALYZE:
+            lang = read_json(d / "source/source.json").get("language") or "не определён"
+            ratio = read_json(d / "analysis/signals.json")["speech_ratio"]
+            return f"язык: {lang}, речь {round(ratio * 100)}%"
+        if stage == Stage.SELECT:
+            cands = read_json(d / "candidates.json")["candidates"]
+            n = sum(1 for c in cands if c["selected"])
+            return f"{n} из {len(cands)} кандидатов"
+        if stage == Stage.RENDER:
+            return f"{len(list((d / 'work/render').glob('clip_*.mp4')))} клипов"
+        if stage == Stage.METADATA:
+            return "проверка: 0 исходных полей"
+    except (OSError, KeyError, ValueError):
+        return None
+    return None
+
+
+@dataclass
+class Pipeline:
+    store: Store
+    settings: Settings
+    adapters: Adapters
+    progress: Progress | None = None
+    notifier: Callable[[str, str], None] | None = None
+    _log: JobLog | None = field(default=None, init=False)
+
+    def _emit(self, line: str) -> None:
+        if self.progress is not None:
+            self.progress(line)
+
+    def _notify(self, message: str, log: JobLog) -> None:
+        notify(message, enabled=self.settings.notify, log=log, sender=self.notifier)
+
+    def run(self, job: Job, *, until: Stage | None = None, only: Stage | None = None) -> Job:
+        """Проходит этапы с первого незавершённого (или один этап ``only``)."""
+        job = self.store.get_job(job.id)
+        if job.status == JobStatus.DONE and only is None:
+            return job
+        log = JobLog(job.job_dir)
+        ctx = StageContext(settings=self.settings, log=log, adapters=self.adapters)
+        started = time.monotonic()
+        try:
+            job = self.store.update_job(
+                job.id,
+                status=JobStatus.RUNNING,
+                error=None,
+                started_at=job.started_at or utcnow(),
+                finished_at=None,
+            )
+            stages = [only] if only else self._pending(job, until)
+            for stage in stages:
+                job = self._run_stage(job, stage, ctx)
+            if only is None and self.store.first_unfinished_stage(job) is None:
+                job = self.store.update_job(
+                    job.id, status=JobStatus.DONE, current_stage=None, finished_at=utcnow()
+                )
+                n = len(list((job.job_dir / "clips").glob("clip_*.mp4")))
+                log.info("job.done", clips=n, elapsed_s=round(time.monotonic() - started, 1))
+                self._notify(f"Готово: {n} клипов. Папка: {job.job_dir / 'clips'}", log)
+            elif only is not None:
+                done = self.store.first_unfinished_stage(job) is None
+                job = self.store.update_job(
+                    job.id,
+                    status=JobStatus.DONE if done else JobStatus.FAILED,
+                    error=None if done else f"Готов этап {only.value}, продолжи командой run",
+                    finished_at=utcnow() if done else None,
+                )
+            return job
+        finally:
+            log.close()
+
+    def _pending(self, job: Job, until: Stage | None) -> list[Stage]:
+        first = self.store.first_unfinished_stage(job)
+        if first is None:
+            return []
+        last = until.order if until else len(STAGES) - 1
+        # Всё после первого незавершённого этапа пересчитывается заново.
+        return list(STAGES[first.order : last + 1])
+
+    def _run_stage(self, job: Job, stage: Stage, ctx: StageContext) -> Job:
+        log = ctx.log
+        job = self.store.update_job(job.id, current_stage=stage)
+        self.store.set_stage(job.id, stage, StageStatus.RUNNING)
+        log.info(f"{stage.value}.start", stage.value)
+        t0 = time.monotonic()
+        try:
+            outputs = STAGE_FUNCS[stage](job, ctx)
+        except SourceRejected as exc:
+            self._fail(job, stage, str(exc), log)
+            raise PipelineError(str(exc), exit_code=4, stage=stage) from exc
+        except KeyboardInterrupt:
+            self._fail(job, stage, INTERRUPTED, log, notify_owner=False)
+            raise
+        except StageFailed as exc:
+            self._fail(job, stage, str(exc), log, exc=True)
+            raise PipelineError(str(exc), stage=stage) from exc
+        except OSError as exc:
+            if exc.errno == 28:  # ENOSPC
+                msg = disk_full_message(job.job_dir.parent)
+            else:
+                msg = f"Ошибка этапа {LABELS[stage].lower()}: {exc.strerror or exc}"
+            self._fail(job, stage, msg, log, exc=True)
+            raise PipelineError(msg, stage=stage) from exc
+        except Exception as exc:
+            first = str(exc).strip().splitlines()[0] if str(exc).strip() else type(exc).__name__
+            msg = f"Ошибка этапа {LABELS[stage].lower()}: {first}"[:300]
+            self._fail(job, stage, msg, log, exc=True)
+            raise PipelineError(msg, stage=stage) from exc
+        rel = relative_outputs(job, outputs)
+        self.store.set_stage(job.id, stage, StageStatus.DONE, outputs=rel)
+        if stage == Stage.DOWNLOAD:
+            key = read_json(job.job_dir / "source" / "source.json")["source_key"]
+            job = self.store.update_job(job.id, source_key=key)
+        log.info(f"{stage.value}.done", stage.value, elapsed_s=round(time.monotonic() - t0, 2))
+        self._emit(progress_line(stage, summarize(job, stage)))
+        return self.store.get_job(job.id)
+
+    def _fail(
+        self,
+        job: Job,
+        stage: Stage,
+        message: str,
+        log: JobLog,
+        *,
+        exc: bool = False,
+        notify_owner: bool = True,
+    ) -> None:
+        one_line = " ".join(message.split())
+        self.store.set_stage(job.id, stage, StageStatus.FAILED, error=one_line)
+        self.store.update_job(job.id, status=JobStatus.FAILED, current_stage=stage, error=one_line)
+        log.error(f"{stage.value}.error", stage.value, exc_info=exc, error=one_line)
+        if notify_owner:
+            self._notify(f"Ошибка: {one_line}", log)
+
+
+def clips_dir(job: Job) -> Path:
+    return job.job_dir / "clips"
