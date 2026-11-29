@@ -13,6 +13,8 @@ import pytest
 from reelsclipper.config import Settings
 from reelsclipper.store import Store
 
+pytest_plugins = ["tests.cli_fixtures"]
+
 # Метаданные, которые синтетический исходник несёт и которые не должны попасть в клипы.
 SOURCE_TAGS = {
     "title": "Секретное название исходника",

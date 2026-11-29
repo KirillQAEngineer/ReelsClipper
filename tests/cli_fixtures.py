@@ -1,3 +1,5 @@
+"""Фикстуры CLI: окружение, подмена адаптеров, CliRunner."""
+
 from __future__ import annotations
 
 from collections.abc import Callable

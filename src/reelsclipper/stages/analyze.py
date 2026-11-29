@@ -90,7 +90,7 @@ def run(job: Job, ctx: StageContext) -> list[Path]:
         source.model_copy(update={"language": transcript.language}),
     )
     ctx.log.info(
-        "analyze.done",
+        "analyze.signals",
         STAGE,
         speech_ratio=signals.speech_ratio,
         scene_cuts=len(cuts),

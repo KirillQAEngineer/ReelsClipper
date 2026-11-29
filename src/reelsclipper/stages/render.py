@@ -228,6 +228,21 @@ def render_clip(
     return mp4, meta
 
 
+def _already_rendered(mp4: Path, meta: Path, cand: MomentCandidate) -> bool:
+    """Готовый клип после прерывания не пересоздаётся (файлы пишутся атомарно, US3)."""
+    if not (mp4.exists() and meta.exists()):
+        return False
+    try:
+        data = json.loads(meta.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return bool(
+        data.get("candidate_id") == cand.id
+        and abs(float(data.get("start_s", -1)) - cand.start_s) < 1e-3
+        and abs(float(data.get("end_s", -1)) - cand.end_s) < 1e-3
+    )
+
+
 def run(job: Job, ctx: StageContext) -> list[Path]:
     selected = selected_in_time_order(job, ctx)
     transcript = load_transcript(job)
@@ -245,6 +260,11 @@ def run(job: Job, ctx: StageContext) -> list[Path]:
             for w in words
             if w.end > cand.start_s and w.start < cand.end_s
         ]
+        mp4, meta = render_paths(job, index)
+        if _already_rendered(mp4, meta, cand):
+            ctx.log.info("render.clip.skip", STAGE, index=index, candidate=cand.id)
+            outputs += [mp4, meta]
+            continue
         ctx.log.info("render.clip.start", STAGE, index=index, candidate=cand.id)
         mp4, meta = render_clip(job, ctx, cand, index, speech)
         reframe = json.loads(meta.read_text(encoding="utf-8"))["reframe"]

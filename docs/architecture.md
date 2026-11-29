@@ -1,9 +1,9 @@
 # Архитектура ReelsClipper
 
-Статус: реализация фичи 001. Готовы Setup, Foundational, US1 (MVP) и US2 (T001–T055):
+Статус: реализация фичи 001. Готовы Setup, Foundational, US1 (MVP), US2 и US3 (T001–T062):
 `reelsclipper run <ссылка>` проходит все шесть этапов и кладёт клипы 9:16 с новыми
-метаданными и отчётом, в том числе с ручным выбором моментов (`--pick`, `pick`). Дальше US3
-(возобновление, status/jobs/stage). Подробности решений:
+метаданными и отчётом, с ручным выбором моментов и продолжением после сбоя. Осталась
+полировка (тесты с настоящими моделями, приёмка на ПК владельца). Подробности решений:
 [`specs/001-link-to-clips/plan.md`](../specs/001-link-to-clips/plan.md) и
 [`research.md`](../specs/001-link-to-clips/research.md). Порядок реализации (68 задач, MVP = US1):
 [`tasks.md`](../specs/001-link-to-clips/tasks.md).
@@ -38,13 +38,13 @@
 
 ## Код
 
-Готово отмечено `[+]`; команды `status`, `jobs`, `stage` и возобновление появятся в US3.
+Готово отмечено `[+]`.
 
 ```
 src/reelsclipper/
   __main__.py     [+] python -m reelsclipper
-  cli.py          [+] Typer: run [--pick], pick, doctor (дальше status, jobs, stage);
-                      коды 0/1/2/3/4/130
+  cli.py          [+] Typer: run [--pick] [--new], pick, status [--json], jobs, stage [--force],
+                      doctor; коды 0/1/2/3/4/130; повторная ссылка ищется по extractor:id
   config.py       [+] настройки REELSCLIPPER_* и .env, пороги длительности, только локальный Ollama
   models.py       [+] pydantic-модели data-model.md (Job, StageRun, SourceVideo, Transcript,
                       Signals, MomentCandidate, CandidateList, Clip, MetadataCheck, JobReport)
@@ -54,7 +54,9 @@ src/reelsclipper/
   notify.py       [+] уведомление на ПК, фолбэк в лог и звуковой сигнал
   pipeline.py     [+] этапы по порядку с первого незавершённого, статусы, прогресс [k/6],
                       ошибки одной фразой, уведомление об успехе и ошибке;
-                      режим pick: waiting_selection и accept_selection (сброс render..report)
+                      режим pick: waiting_selection и accept_selection (сброс render..report);
+                      возобновление: зависшие running → failed «Прервано», готовые клипы
+                      при перезапуске нарезки не пересоздаются
   core/           [+] чистая логика без I/O, покрытие ≥ 80%:
     count.py          N = clamp(ceil(D/6 мин), 5, 10), K = ceil(1,5·N)
     windows.py        окна 30–60 с по границам слов; без речи по паузам, сценам и сетке
@@ -73,8 +75,9 @@ tests/
   fakes.py        [+] FakeDownloader, FakeTranscriber, FakeLLM
   harness.py      [+] сборка конвейера с фейками
   unit/           [+] ядро, модели, хранилище, адаптеры
-  contract/       [+] CLI run/pick/doctor, JSON-схемы report и candidates (боевой прогон 5 мин)
-  integration/    [+] полный конвейер, режим выбора и перевыбор, брак метаданных,
+  contract/       [+] CLI run/pick/status/jobs/stage/doctor, JSON-схемы report и candidates (боевой прогон 5 мин)
+  integration/    [+] полный конвейер, режим выбора и перевыбор, возобновление после сбоя,
+                      нехватка места, брак метаданных,
                       вертикальный и немой ролик
 ```
 

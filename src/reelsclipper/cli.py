@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import shutil
 import sys
 import time
@@ -14,12 +15,30 @@ from rich.console import Console
 from rich.table import Table
 
 from reelsclipper import __version__
+from reelsclipper.adapters.downloader import source_key
 from reelsclipper.config import Settings, load_settings
 from reelsclipper.core.selection import SelectionError, parse_selection
-from reelsclipper.errors import fmt_duration
-from reelsclipper.models import JOB_ID_RE, CandidateList, Job, JobMode
-from reelsclipper.pipeline import Pipeline, PipelineError, accept_selection, fmt_elapsed
+from reelsclipper.errors import SourceRejected, fmt_duration
+from reelsclipper.models import (
+    JOB_ID_RE,
+    STAGES,
+    CandidateList,
+    Job,
+    JobMode,
+    JobStatus,
+    Stage,
+    StageStatus,
+)
+from reelsclipper.pipeline import (
+    INTERRUPTED,
+    LABELS,
+    Pipeline,
+    PipelineError,
+    accept_selection,
+    fmt_elapsed,
+)
 from reelsclipper.stages import Adapters, AwaitingSelection, read_json
+from reelsclipper.stages.download import check_probe
 from reelsclipper.store import JobNotFound, Store
 
 app = typer.Typer(
@@ -212,7 +231,27 @@ def run(
     started = time.monotonic()
     mode = JobMode.PICK if pick else JobMode.AUTO
     with Store(settings.db_path) as store:
-        job = store.create_job(url, settings.jobs_dir, mode)
+        store.fail_stale_running(INTERRUPTED)
+        key: str | None = None
+        existing: Job | None = None
+        if not new:
+            try:
+                info = adapters.downloader.probe(url)
+                check_probe(info, settings)
+            except SourceRejected as exc:
+                _fail(str(exc), EXIT_REJECTED)
+            key = source_key(info)
+            existing = store.find_by_source_key(key)
+        if existing is not None and existing.status == JobStatus.DONE:
+            console.print(f"Задача уже готова: {existing.job_dir / 'clips'}")
+            return
+        if existing is not None:
+            stage = store.first_unfinished_stage(existing)
+            label = LABELS[stage].lower() if stage else "конца"
+            console.print(f"Продолжаю задачу {existing.id} с этапа «{label}»")
+            job = existing
+        else:
+            job = store.create_job(url, settings.jobs_dir, mode, source_key=key)
         job = _drive(store, settings, adapters, job, console, interactive=_is_interactive())
     _finish(console, job, started)
 
@@ -234,6 +273,7 @@ def pick_cmd(
     console = Console(highlight=False, soft_wrap=True)
     started = time.monotonic()
     with Store(settings.db_path) as store:
+        store.fail_stale_running(INTERRUPTED)
         job = resolve_job(store, job_ref)
         if not (job.job_dir / "candidates.json").exists():
             _fail("Кандидатов ещё нет: дождись этапа выбора моментов", EXIT_ARGS)
@@ -253,6 +293,108 @@ def pick_cmd(
         job = _accept(store, settings, job, ranks, from_file=from_file)
         job = _drive(store, settings, adapters, job, console, interactive=False)
     _finish(console, job, started)
+
+
+def _fmt_time(value: object) -> str:
+    from datetime import datetime
+
+    if not isinstance(value, datetime):
+        return "—"
+    return value.astimezone().strftime("%Y-%m-%d %H:%M:%S")
+
+
+@app.command()
+def status(
+    job_ref: str = typer.Argument("last", metavar="[JOB]", help="id, путь к папке или last."),
+    as_json: bool = typer.Option(False, "--json", help="Машинный вывод: Job + stages[]."),
+) -> None:
+    """Статус задачи: этапы со временем, текущий этап, причина ошибки."""
+    settings = _settings()
+    with Store(settings.db_path) as store:
+        job = resolve_job(store, job_ref)
+        runs = store.get_stages(job.id)
+    if as_json:
+        payload = job.model_dump(mode="json") | {
+            "stages": [r.model_dump(mode="json", exclude={"job_id"}) for r in runs]
+        }
+        typer.echo(json.dumps(payload, ensure_ascii=False, indent=2))
+        return
+    typer.echo(f"Задача {job.id}: {job.status.value}")
+    typer.echo(f"Ссылка: {job.url}")
+    typer.echo(f"Папка: {job.job_dir}")
+    for r in runs:
+        took = ""
+        if r.started_at and r.finished_at:
+            took = f" ({fmt_elapsed((r.finished_at - r.started_at).total_seconds())})"
+        line = (
+            f"  [{r.stage.order + 1}/6] {LABELS[r.stage]:<15} {r.status.value:<8} "
+            f"{_fmt_time(r.started_at)} → {_fmt_time(r.finished_at)}{took}"
+        )
+        typer.echo(line)
+    if job.current_stage is not None and job.status != JobStatus.DONE:
+        typer.echo(f"Текущий этап: {LABELS[job.current_stage]}")
+    if job.error:
+        typer.echo(f"Причина: {job.error}")
+
+
+@app.command()
+def jobs(
+    limit: int = typer.Option(20, "--limit", min=1, help="Сколько задач показать."),
+) -> None:
+    """Список задач: id, статус, ссылка, дата, число клипов."""
+    settings = _settings()
+    with Store(settings.db_path) as store:
+        items = store.list_jobs(limit)
+    if not items:
+        typer.echo("Задач ещё нет")
+        return
+    table = Table()
+    for col in ("id", "Статус", "Ссылка", "Создана", "Клипов"):
+        table.add_column(col)
+    for job in items:
+        clips = len(list((job.job_dir / "clips").glob("clip_*.mp4")))
+        table.add_row(job.id, job.status.value, job.url, _fmt_time(job.created_at), str(clips))
+    Console(highlight=False, width=200).print(table)
+
+
+@app.command()
+def stage(
+    name: Stage = typer.Argument(..., metavar="STAGE", help="download, analyze, select, ..."),
+    job_ref: str = typer.Argument(..., metavar="JOB", help="id, путь к папке или last."),
+    force: bool = typer.Option(False, "--force", help="Перезапустить готовый этап."),
+) -> None:
+    """Запустить один этап отдельно; предыдущие этапы должны быть готовы."""
+    settings = _settings()
+    adapters = make_adapters(settings)
+    console = Console(highlight=False, soft_wrap=True)
+    with Store(settings.db_path) as store:
+        store.fail_stale_running(INTERRUPTED)
+        job = resolve_job(store, job_ref)
+        for prev in STAGES[: name.order]:
+            if not store.stage_is_done(job, prev):
+                _fail(
+                    f"Сначала нужен этап «{LABELS[prev].lower()}»: reelsclipper stage "
+                    f"{prev.value} {job.id}",
+                    EXIT_ARGS,
+                )
+        if store.stage_is_done(job, name) and not force:
+            console.print(f"Этап «{LABELS[name].lower()}» уже готов. Перезапуск: --force")
+            return
+        store.reset_stages_from(job.id, name)
+        if job.status == JobStatus.WAITING_SELECTION:
+            job = store.update_job(job.id, status=JobStatus.RUNNING)
+        pipeline = Pipeline(store, settings, adapters, progress=console.print)
+        try:
+            job = pipeline.run(job, only=name)
+        except AwaitingSelection:
+            console.print(f"Задача ждёт выбора моментов: reelsclipper pick {job.id}")
+            raise typer.Exit(EXIT_WAITING) from None
+        except PipelineError as exc:
+            _fail(str(exc), exc.exit_code)
+        except KeyboardInterrupt:
+            _fail("Прервано. Запусти ту же команду, чтобы продолжить.", EXIT_INTERRUPTED)
+        if store.get_stage(job.id, name).status != StageStatus.DONE:
+            _fail(f"Этап «{LABELS[name].lower()}» не завершился", EXIT_STAGE)
 
 
 @app.command()

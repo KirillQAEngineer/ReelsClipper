@@ -121,5 +121,5 @@ def run(job: Job, ctx: StageContext) -> list[Path]:
         # Этап завершится только после выбора владельца (pick / run --pick).
         ctx.log.info("select.waiting", STAGE, candidates=len(result.candidates))
         raise AwaitingSelection(str(path))
-    ctx.log.info("select.done", STAGE, candidates=len(result.candidates), selected=n)
+    ctx.log.info("select.chosen", STAGE, candidates=len(result.candidates), selected=n)
     return [path]
