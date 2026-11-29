@@ -2,7 +2,7 @@
 
 Автоматическая нарезка Reels (9:16) из длинных роликов по ссылке.
 
-Статус: проектирование. Приняты конституция, спецификация и план первой фичи, кода продукта пока нет.
+Статус: реализация фичи 001. Готов фундамент (пакет, конфиг, модели, хранилище задач, лог, уведомления, CI); этапы конвейера и команды CLI появляются по историям US1–US3.
 
 Используй только ролики, на которые у тебя есть права.
 
@@ -22,7 +22,7 @@
 
 | № | Фича | Статус | Спека |
 |---|---|---|---|
-| 001 | От ссылки до готовых клипов: загрузка, поиск моментов, 5–10 клипов 9:16, замена метаданных, отчёт | задачи | [`spec.md`](specs/001-link-to-clips/spec.md), [`plan.md`](specs/001-link-to-clips/plan.md), [`tasks.md`](specs/001-link-to-clips/tasks.md), [`quickstart.md`](specs/001-link-to-clips/quickstart.md) |
+| 001 | От ссылки до готовых клипов: загрузка, поиск моментов, 5–10 клипов 9:16, замена метаданных, отчёт | реализация: Setup + Foundational готовы | [`spec.md`](specs/001-link-to-clips/spec.md), [`plan.md`](specs/001-link-to-clips/plan.md), [`tasks.md`](specs/001-link-to-clips/tasks.md), [`quickstart.md`](specs/001-link-to-clips/quickstart.md) |
 
 Архитектура, папка задачи, способы взаимодействия и CI/CD: [`docs/architecture.md`](docs/architecture.md).
 
@@ -43,6 +43,24 @@ Spec Kit: `/speckit-specify` → `/speckit-plan` → `/speckit-tasks` → `/spec
 
 ### Установка локально
 
+Продукт (для разработки, пока команды конвейера не готовы):
+
+```bash
+git clone https://github.com/KirillQAEngineer/ReelsClipper && cd ReelsClipper
+uv sync                      # Python 3.12 + зависимости из uv.lock
+cp .env.example .env         # настройки REELSCLIPPER_* (по желанию)
+uv run reelsclipper --version
+```
+
+Нужен ffmpeg в PATH. Проверки как в CI:
+
+```bash
+uv run ruff check . && uv run ruff format --check . && uv run mypy src
+uv run pytest -m "not models" --cov=reelsclipper.core --cov-fail-under=80
+```
+
+Инструменты Spec Kit и graphify:
+
 ```bash
 uv tool install specify-cli --from git+https://github.com/github/spec-kit.git@v1.4.5
 uv tool install graphifyy==0.9.123   # даёт команду graphify
@@ -56,6 +74,11 @@ graphify update .                    # построить граф в graphify-o
 .specify/           шаблоны, скрипты Spec Kit
 .specify/memory/constitution.md   конституция проекта
 CLAUDE.md           правила для агента
+.github/workflows/ci.yml          CI: ruff, mypy, pytest + покрытие core/
+pyproject.toml, uv.lock           пакет reelsclipper и зависимости
+.env.example        все настройки REELSCLIPPER_* с комментариями
+src/reelsclipper/   код приложения (см. docs/architecture.md)
+tests/              unit, contract, integration; фикстуры ffmpeg и фейки
 docs/               архитектура, взаимодействие, CI/CD
 specs/NNN-<фича>/   спецификации фич: spec.md, plan.md, research.md, data-model.md,
                     contracts/, quickstart.md, checklists/, tasks.md
