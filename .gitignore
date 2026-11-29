@@ -1,0 +1,8 @@
+# graphify: граф пересобирается локально (`graphify update .`), в репозиторий не коммитим
+graphify-out/
+
+# Python / OS
+__pycache__/
+*.pyc
+.venv/
+.DS_Store
