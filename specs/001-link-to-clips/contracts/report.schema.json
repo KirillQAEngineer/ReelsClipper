@@ -1,0 +1,72 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "reelsclipper/report.schema.json",
+  "title": "Отчёт задачи (report.json)",
+  "type": "object",
+  "required": ["job_id", "source", "n_clips", "mode", "llm_model", "clips", "warnings", "started_at", "finished_at", "elapsed_s"],
+  "additionalProperties": false,
+  "properties": {
+    "job_id": {"type": "string"},
+    "source": {
+      "type": "object",
+      "required": ["url", "duration_s", "language"],
+      "additionalProperties": false,
+      "properties": {
+        "url": {"type": "string"},
+        "duration_s": {"type": "number", "minimum": 300, "maximum": 10800},
+        "language": {"enum": ["ru", "en", null]}
+      }
+    },
+    "n_clips": {"type": "integer", "minimum": 5, "maximum": 10},
+    "mode": {"enum": ["auto", "pick"]},
+    "llm_model": {"type": ["string", "null"], "description": "null = оценка только эвристикой (см. warnings)"},
+    "clips": {
+      "type": "array",
+      "minItems": 5,
+      "maxItems": 10,
+      "items": {
+        "type": "object",
+        "required": ["index", "candidate_id", "file", "start_s", "end_s", "duration_s", "width", "height", "score", "reason", "text", "confidence", "reframe", "new_metadata", "metadata_check"],
+        "additionalProperties": false,
+        "properties": {
+          "index": {"type": "integer", "minimum": 1, "maximum": 10},
+          "candidate_id": {"type": "string"},
+          "file": {"type": "string", "pattern": "^clips/clip_[0-9]{2}_[0-9a-f]{8}\\.mp4$"},
+          "start_s": {"type": "number", "minimum": 0},
+          "end_s": {"type": "number"},
+          "duration_s": {"type": "number", "minimum": 30, "maximum": 60},
+          "width": {"const": 1080},
+          "height": {"const": 1920},
+          "score": {"type": "integer", "minimum": 0, "maximum": 100},
+          "reason": {"type": "string", "minLength": 1},
+          "text": {"type": "string"},
+          "confidence": {"enum": ["high", "medium", "low"]},
+          "reframe": {"enum": ["speaker", "motion", "center", "letterbox"]},
+          "new_metadata": {
+            "type": "object",
+            "required": ["creation_time", "uid"],
+            "additionalProperties": false,
+            "properties": {
+              "creation_time": {"type": "string", "format": "date-time"},
+              "uid": {"type": "string", "format": "uuid"}
+            }
+          },
+          "metadata_check": {
+            "type": "object",
+            "required": ["passed", "leaked_fields", "tools"],
+            "additionalProperties": false,
+            "properties": {
+              "passed": {"const": true, "description": "В отчёт попадают только прошедшие проверку клипы"},
+              "leaked_fields": {"type": "array", "maxItems": 0},
+              "tools": {"type": "array", "items": {"enum": ["ffprobe", "bytes", "exiftool"]}, "minItems": 2}
+            }
+          }
+        }
+      }
+    },
+    "warnings": {"type": "array", "items": {"type": "string"}},
+    "started_at": {"type": "string", "format": "date-time"},
+    "finished_at": {"type": "string", "format": "date-time"},
+    "elapsed_s": {"type": "number", "minimum": 0}
+  }
+}
