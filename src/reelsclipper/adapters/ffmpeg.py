@@ -1,0 +1,312 @@
+"""ffmpeg/ffprobe: проверка, probe, WAV, сцены и движение, кодирование, перепаковка (R3, R7, R8)."""
+
+from __future__ import annotations
+
+import json
+import re
+import shutil
+import subprocess
+from dataclasses import dataclass
+from pathlib import Path
+from typing import IO, Any
+
+SCDET_THRESHOLD = 10
+ANALYSIS_WIDTH = 320
+ANALYSIS_FPS = 10
+
+
+class FFmpegError(RuntimeError):
+    pass
+
+
+@dataclass(frozen=True)
+class StreamInfo:
+    width: int
+    height: int
+    fps: float
+    duration_s: float
+    has_audio: bool
+
+
+def _run(cmd: list[str], **kw: Any) -> subprocess.CompletedProcess[str]:
+    proc = subprocess.run(cmd, capture_output=True, text=True, check=False, **kw)
+    if proc.returncode != 0:
+        tail = (proc.stderr or "").strip().splitlines()[-3:]
+        raise FFmpegError(f"{Path(cmd[0]).name} завершился с ошибкой: {' | '.join(tail)}")
+    return proc
+
+
+def _fps(rate: str | None) -> float:
+    if not rate or rate in ("0/0", "0"):
+        return 0.0
+    if "/" in rate:
+        num, den = rate.split("/", 1)
+        return float(num) / float(den) if float(den) else 0.0
+    return float(rate)
+
+
+class FFmpeg:
+    def __init__(self, ffmpeg: str = "ffmpeg", ffprobe: str = "ffprobe") -> None:
+        self.ffmpeg = ffmpeg
+        self.ffprobe = ffprobe
+
+    # --- окружение ------------------------------------------------------------------
+
+    def available(self) -> bool:
+        return shutil.which(self.ffmpeg) is not None and shutil.which(self.ffprobe) is not None
+
+    def version(self) -> str | None:
+        if not self.available():
+            return None
+        out = _run([self.ffmpeg, "-version"]).stdout.splitlines()
+        return out[0] if out else None
+
+    # --- чтение ---------------------------------------------------------------------
+
+    def probe(self, path: Path) -> dict[str, Any]:
+        out = _run(
+            [
+                self.ffprobe,
+                "-v",
+                "error",
+                "-print_format",
+                "json",
+                "-show_format",
+                "-show_streams",
+                "-show_chapters",
+                str(path),
+            ]
+        ).stdout
+        data: dict[str, Any] = json.loads(out)
+        return data
+
+    def stream_info(self, path: Path) -> StreamInfo:
+        data = self.probe(path)
+        streams = data.get("streams") or []
+        video = next(
+            (
+                s
+                for s in streams
+                if s.get("codec_type") == "video"
+                and not (s.get("disposition") or {}).get("attached_pic")
+            ),
+            None,
+        )
+        if video is None:
+            raise FFmpegError("В файле нет видеопотока")
+        fps = _fps(video.get("avg_frame_rate")) or _fps(video.get("r_frame_rate")) or 30.0
+        duration = float((data.get("format") or {}).get("duration") or video.get("duration") or 0)
+        return StreamInfo(
+            width=int(video["width"]),
+            height=int(video["height"]),
+            fps=fps,
+            duration_s=duration,
+            has_audio=any(s.get("codec_type") == "audio" for s in streams),
+        )
+
+    def stream_durations(self, path: Path) -> tuple[float, float | None]:
+        """Длительности видео- и аудиопотока (для сверки синхронности, FR-015)."""
+        streams = self.probe(path).get("streams") or []
+        v = next(s for s in streams if s.get("codec_type") == "video")
+        a = next((s for s in streams if s.get("codec_type") == "audio"), None)
+        return float(v.get("duration") or 0), float(a["duration"]) if a else None
+
+    # --- анализ ---------------------------------------------------------------------
+
+    def extract_wav(self, src: Path, dest: Path) -> Path:
+        _run(
+            [
+                self.ffmpeg,
+                "-hide_banner",
+                "-nostdin",
+                "-y",
+                "-i",
+                str(src),
+                "-vn",
+                "-ac",
+                "1",
+                "-ar",
+                "16000",
+                "-c:a",
+                "pcm_s16le",
+                "-f",
+                "wav",
+                str(dest),
+            ]
+        )
+        return dest
+
+    def scenes_and_motion(
+        self, src: Path, window_s: float = 0.5
+    ) -> tuple[list[float], list[float]]:
+        """Один проход: смены сцен ``scdet`` и средняя разница кадров (YDIF) на окно."""
+        flt = (
+            f"fps={ANALYSIS_FPS},scale={ANALYSIS_WIDTH}:-2,"
+            f"scdet=threshold={SCDET_THRESHOLD},signalstats,metadata=mode=print:file=-"
+        )
+        proc = _run(
+            [
+                self.ffmpeg,
+                "-hide_banner",
+                "-nostdin",
+                "-i",
+                str(src),
+                "-an",
+                "-vf",
+                flt,
+                "-f",
+                "null",
+                "-",
+            ]
+        )
+        return parse_frame_metadata(proc.stdout, window_s)
+
+    # --- запись ---------------------------------------------------------------------
+
+    def start_encoder(
+        self,
+        dest: Path,
+        *,
+        width: int,
+        height: int,
+        fps: float,
+        audio_src: Path,
+        start_s: float,
+        duration_s: float,
+        has_audio: bool = True,
+    ) -> subprocess.Popen[bytes]:
+        """ffmpeg читает сырые кадры BGR из stdin, звук берёт из исходника (R7)."""
+        cmd = [
+            self.ffmpeg,
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "bgr24",
+            "-s",
+            f"{width}x{height}",
+            "-r",
+            f"{fps:g}",
+            "-i",
+            "-",
+        ]
+        if has_audio:
+            cmd += ["-ss", f"{start_s:.3f}", "-t", f"{duration_s:.3f}", "-i", str(audio_src)]
+        else:
+            cmd += [
+                "-f",
+                "lavfi",
+                "-t",
+                f"{duration_s:.3f}",
+                "-i",
+                "anullsrc=channel_layout=stereo:sample_rate=48000",
+            ]
+        cmd += [
+            "-map",
+            "0:v:0",
+            "-map",
+            "1:a:0",
+            "-map_metadata",
+            "-1",
+            "-map_chapters",
+            "-1",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-crf",
+            "20",
+            "-profile:v",
+            "high",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "128k",
+            "-ar",
+            "48000",
+            "-movflags",
+            "+faststart",
+            str(dest),
+        ]
+        return subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE)
+
+    @staticmethod
+    def finish_encoder(proc: subprocess.Popen[bytes]) -> None:
+        stdin: IO[bytes] | None = proc.stdin
+        if stdin is not None:
+            stdin.close()
+        err = proc.stderr.read().decode("utf-8", "replace") if proc.stderr else ""
+        if proc.wait() != 0:
+            raise FFmpegError(f"Кодирование клипа не удалось: {err.strip()[-300:]}")
+
+    def remux_clean(self, src: Path, dest: Path, *, creation_time: str, uid: str) -> Path:
+        """Перепаковка без перекодирования с полным сбросом метаданных (R8)."""
+        _run(
+            [
+                self.ffmpeg,
+                "-hide_banner",
+                "-nostdin",
+                "-y",
+                "-i",
+                str(src),
+                "-map",
+                "0:v:0",
+                "-map",
+                "0:a:0",
+                "-c",
+                "copy",
+                "-map_metadata",
+                "-1",
+                "-map_metadata:s",
+                "-1",
+                "-map_chapters",
+                "-1",
+                "-fflags",
+                "+bitexact",
+                "-flags:v",
+                "+bitexact",
+                "-flags:a",
+                "+bitexact",
+                "-metadata",
+                f"creation_time={creation_time}",
+                "-metadata",
+                f"comment={uid}",
+                "-metadata:s:v",
+                "handler_name=VideoHandler",
+                "-metadata:s:a",
+                "handler_name=SoundHandler",
+                "-movflags",
+                "+faststart",
+                str(dest),
+            ]
+        )
+        return dest
+
+
+_PTS = re.compile(r"pts_time:([0-9.]+)")
+_YDIF = re.compile(r"lavfi\.signalstats\.YDIF=([0-9.]+)")
+_SCD = re.compile(r"lavfi\.scd\.time=([0-9.]+)")
+
+
+def parse_frame_metadata(text: str, window_s: float) -> tuple[list[float], list[float]]:
+    """Разбор вывода ``metadata=mode=print``: смены сцен и YDIF, усреднённый по окнам."""
+    cuts: list[float] = []
+    sums: dict[int, list[float]] = {}
+    t = 0.0
+    for line in text.splitlines():
+        if m := _PTS.search(line):
+            t = float(m.group(1))
+        elif m := _YDIF.search(line):
+            sums.setdefault(int(t / window_s), []).append(float(m.group(1)))
+        elif m := _SCD.search(line):
+            cuts.append(float(m.group(1)))
+    if not sums:
+        return cuts, []
+    size = max(sums) + 1
+    motion = [sum(sums[i]) / len(sums[i]) if i in sums else 0.0 for i in range(size)]
+    return cuts, motion

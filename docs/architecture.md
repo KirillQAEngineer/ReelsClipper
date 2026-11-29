@@ -1,7 +1,8 @@
 # Архитектура ReelsClipper
 
-Статус: реализация фичи 001. Готовы Setup и Foundational (T001–T016): пакет, конфиг,
-модели, SQLite-хранилище, JSONL-лог, уведомления, помощники этапов, фикстуры и фейки, CI. Подробности решений:
+Статус: реализация фичи 001. Готовы Setup, Foundational и US1 (MVP, T001–T048):
+`reelsclipper run <ссылка>` проходит все шесть этапов и кладёт клипы 9:16 с новыми
+метаданными и отчётом. Дальше US2 (ручной выбор), US3 (возобновление, status/jobs/stage). Подробности решений:
 [`specs/001-link-to-clips/plan.md`](../specs/001-link-to-clips/plan.md) и
 [`research.md`](../specs/001-link-to-clips/research.md). Порядок реализации (68 задач, MVP = US1):
 [`tasks.md`](../specs/001-link-to-clips/tasks.md).
@@ -36,12 +37,12 @@
 
 ## Код
 
-Готово сейчас отмечено `[+]`, остальное появится в историях US1–US3.
+Готово отмечено `[+]`; команды `pick`, `status`, `jobs`, `stage` появятся в US2 и US3.
 
 ```
 src/reelsclipper/
   __main__.py     [+] python -m reelsclipper
-  cli.py          [+] Typer-приложение (пока --version); run, pick, status, jobs, stage, doctor
+  cli.py          [+] Typer: run, doctor (дальше pick, status, jobs, stage); коды 0/1/2/4/130
   config.py       [+] настройки REELSCLIPPER_* и .env, пороги длительности, только локальный Ollama
   models.py       [+] pydantic-модели data-model.md (Job, StageRun, SourceVideo, Transcript,
                       Signals, MomentCandidate, CandidateList, Clip, MetadataCheck, JobReport)
@@ -49,17 +50,27 @@ src/reelsclipper/
   store.py        [+] SQLite (WAL): задачи, статусы этапов, переходы, проверка выходов на диске
   joblog.py       [+] job.log в JSON Lines + короткие строки в терминал
   notify.py       [+] уведомление на ПК, фолбэк в лог и звуковой сигнал
-  pipeline.py     порядок этапов, возобновление, уведомления
-  core/           чистая логика без I/O (формула N, окна, оценка, выбор,
-                  траектория кропа, сверка метаданных), покрытие ≥ 80%
-  adapters/       yt-dlp, ffmpeg, faster-whisper, Ollama, YuNet, exiftool
-  stages/         [+] __init__: протокол этапа, контекст, атомарная запись, таблица выходов;
-                  модули этапов: download, analyze, select, render, metadata, report
+  pipeline.py     [+] этапы по порядку с первого незавершённого, статусы, прогресс [k/6],
+                      ошибки одной фразой, уведомление об успехе и ошибке
+  core/           [+] чистая логика без I/O, покрытие ≥ 80%:
+    count.py          N = clamp(ceil(D/6 мин), 5, 10), K = ceil(1,5·N)
+    windows.py        окна 30–60 с по границам слов; без речи по паузам, сценам и сетке
+    scoring.py        эвристика 0–100 с причинами, короткий список для LLM, 0,6·llm + 0,4·эвр.
+    selection.py      жадный выбор без пересечений (зазор 1 с), укорачивание к 30 с
+    reframe.py        треки лиц по IoU, говорящий по активности рта, удержание 1,5 с,
+                      мёртвая зона 8%, ограничение скорости; letterbox для вертикали
+    metadata_check.py сверка тегов, глав, обложки, GPS, creation_time, uid и байтов файла
+  adapters/       [+] downloader (yt-dlp), ffmpeg (probe, WAV, scdet+YDIF, кодер из stdin,
+                      перепаковка), transcriber (faster-whisper), llm (Ollama, JSON-схема),
+                      faces (YuNet, SHA-256), exiftool (опционально)
+  stages/         [+] download, analyze, select, render, metadata, report + общие помощники
 tests/
-  conftest.py     [+] синтетические ролики ffmpeg (testsrc2 + sine, теги, главы, обложка),
-                      временные папки, маленькие пороги
+  conftest.py     [+] синтетические ролики ffmpeg (testsrc2 + sine, теги, главы, обложка)
   fakes.py        [+] FakeDownloader, FakeTranscriber, FakeLLM
-  unit/ contract/ integration/
+  harness.py      [+] сборка конвейера с фейками
+  unit/           [+] ядро, модели, хранилище, адаптеры
+  contract/       [+] CLI run/doctor, JSON-схемы report и candidates (боевой прогон 5 мин)
+  integration/    [+] полный конвейер, брак метаданных, вертикальный и немой ролик
 ```
 
 `core/` не знает о внешних инструментах, `adapters/` прячут их за узкими интерфейсами,

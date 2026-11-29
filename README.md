@@ -2,7 +2,7 @@
 
 Автоматическая нарезка Reels (9:16) из длинных роликов по ссылке.
 
-Статус: реализация фичи 001. Готов фундамент (пакет, конфиг, модели, хранилище задач, лог, уведомления, CI); этапы конвейера и команды CLI появляются по историям US1–US3.
+Статус: реализация фичи 001. Работает MVP: `reelsclipper run <ссылка>` делает 5–10 клипов 9:16 с новыми метаданными и отчётом. Ручной выбор моментов (US2) и команды status/jobs/stage (US3) в работе.
 
 Используй только ролики, на которые у тебя есть права.
 
@@ -22,7 +22,7 @@
 
 | № | Фича | Статус | Спека |
 |---|---|---|---|
-| 001 | От ссылки до готовых клипов: загрузка, поиск моментов, 5–10 клипов 9:16, замена метаданных, отчёт | реализация: Setup + Foundational готовы | [`spec.md`](specs/001-link-to-clips/spec.md), [`plan.md`](specs/001-link-to-clips/plan.md), [`tasks.md`](specs/001-link-to-clips/tasks.md), [`quickstart.md`](specs/001-link-to-clips/quickstart.md) |
+| 001 | От ссылки до готовых клипов: загрузка, поиск моментов, 5–10 клипов 9:16, замена метаданных, отчёт | MVP (US1) готов, US2–US3 в работе | [`spec.md`](specs/001-link-to-clips/spec.md), [`plan.md`](specs/001-link-to-clips/plan.md), [`tasks.md`](specs/001-link-to-clips/tasks.md), [`quickstart.md`](specs/001-link-to-clips/quickstart.md) |
 
 Архитектура, папка задачи, способы взаимодействия и CI/CD: [`docs/architecture.md`](docs/architecture.md).
 
@@ -43,16 +43,22 @@ Spec Kit: `/speckit-specify` → `/speckit-plan` → `/speckit-tasks` → `/spec
 
 ### Установка локально
 
-Продукт (для разработки, пока команды конвейера не готовы):
+Продукт:
 
 ```bash
 git clone https://github.com/KirillQAEngineer/ReelsClipper && cd ReelsClipper
 uv sync                      # Python 3.12 + зависимости из uv.lock
 cp .env.example .env         # настройки REELSCLIPPER_* (по желанию)
-uv run reelsclipper --version
+ollama pull qwen2.5:3b       # локальная LLM (необязательно: без неё оценка эвристикой)
+uv run reelsclipper doctor   # проверка ffmpeg, Ollama, моделей, места на диске
+uv run reelsclipper run "https://youtu.be/..."
 ```
 
-Нужен ffmpeg в PATH. Проверки как в CI:
+Нужен ffmpeg в PATH. Модели Whisper и YuNet скачиваются в кэш при первом запуске.
+Результат: папка задачи в `~/Videos/ReelsClipper/<id>/` с `clips/clip_NN_<hex>.mp4`,
+`report.md` и `report.json`; последняя строка вывода это путь к клипам. Коды выхода:
+0 успех, 1 ошибка этапа, 2 неверные аргументы или настройки, 4 ссылка отклонена
+(плейлист, эфир, короче 5 мин, длиннее 3 ч, недоступна). Проверки как в CI:
 
 ```bash
 uv run ruff check . && uv run ruff format --check . && uv run mypy src
