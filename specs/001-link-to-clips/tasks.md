@@ -187,11 +187,11 @@ FR-023, FR-024).
 
 **Purpose**: документация, реальные модели, приёмка по quickstart
 
-- [ ] T063 [P] Тест с реальными моделями в `tests/integration/test_real_models.py` с маркером `@pytest.mark.models`: короткий ролик через настоящие faster-whisper, Ollama и YuNet, без сети кроме локального Ollama; в CI не запускается
-- [ ] T064 [P] Тест локальности в `tests/unit/test_privacy.py`: адаптеры `transcriber`, `llm`, `faces` не открывают сетевых соединений, кроме локального Ollama и разовой загрузки моделей в кэш (FR-005, конституция II)
-- [ ] T065 [P] Обновить `docs/architecture.md`: статус «реализовано», фактическая структура `src/` и `tests/`, CI/CD из `.github/workflows/ci.yml`
-- [ ] T066 [P] Обновить `README.md`: установка и запуск по quickstart.md, статус фичи 001, структура папок с `src/` и `tests/`, предупреждение о правах на ролики
-- [ ] T067 Проверить покрытие `core/` ≥ 80% и зелёный CI (`ruff check`, `ruff format --check`, `mypy src`, `pytest`), дописать недостающие тесты в `tests/unit/`
+- [x] T063 [P] Тест с реальными моделями в `tests/integration/test_real_models.py` с маркером `@pytest.mark.models`: короткий ролик через настоящие faster-whisper, Ollama и YuNet, без сети кроме локального Ollama; в CI не запускается
+- [x] T064 [P] Тест локальности в `tests/unit/test_privacy.py`: адаптеры `transcriber`, `llm`, `faces` не открывают сетевых соединений, кроме локального Ollama и разовой загрузки моделей в кэш (FR-005, конституция II)
+- [x] T065 [P] Обновить `docs/architecture.md`: статус «реализовано», фактическая структура `src/` и `tests/`, CI/CD из `.github/workflows/ci.yml`
+- [x] T066 [P] Обновить `README.md`: установка и запуск по quickstart.md, статус фичи 001, структура папок с `src/` и `tests/`, предупреждение о правах на ролики
+- [x] T067 Проверить покрытие `core/` ≥ 80% и зелёный CI (`ruff check`, `ruff format --check`, `mypy src`, `pytest`), дописать недостающие тесты в `tests/unit/`
 - [ ] T068 Пройти сценарии `specs/001-link-to-clips/quickstart.md` разделы 1–3 на ПК владельца и записать результаты SC-001, SC-004, SC-005 в `specs/001-link-to-clips/checklists/acceptance.md`
 
 ---

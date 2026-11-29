@@ -29,12 +29,13 @@ uv run reelsclipper doctor    # всё обязательное должно б�
 ```bash
 uv run ruff check . && uv run ruff format --check .
 uv run mypy src
-uv run pytest --cov=reelsclipper.core --cov-fail-under=80
+uv run pytest -m "not models" --cov=reelsclipper.core --cov-fail-under=80
 ```
 
 Ожидаемо: всё зелёное. Интеграционные тесты гоняют полный конвейер на синтетическом
 ролике с фейковыми загрузчиком, Whisper и LLM. Тест с реальными моделями:
-`uv run pytest -m models` (нужны Ollama и скачанные модели).
+`uv run pytest -m models -s` (нужны Ollama и модели; свой ролик с речью:
+`REELSCLIPPER_TEST_VIDEO=/путь/к/ролику.mp4`).
 
 ## 3. Сценарии приёмки
 

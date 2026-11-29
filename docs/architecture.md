@@ -1,9 +1,9 @@
 # Архитектура ReelsClipper
 
-Статус: реализация фичи 001. Готовы Setup, Foundational, US1 (MVP), US2 и US3 (T001–T062):
-`reelsclipper run <ссылка>` проходит все шесть этапов и кладёт клипы 9:16 с новыми
-метаданными и отчётом, с ручным выбором моментов и продолжением после сбоя. Осталась
-полировка (тесты с настоящими моделями, приёмка на ПК владельца). Подробности решений:
+Статус: фича 001 реализована (T001–T067): `reelsclipper run <ссылка>` проходит все шесть
+этапов и кладёт клипы 9:16 с новыми метаданными и отчётом, с ручным выбором моментов и
+продолжением после сбоя. Осталась приёмка на ПК владельца (T068,
+[`checklists/acceptance.md`](../specs/001-link-to-clips/checklists/acceptance.md)). Подробности решений:
 [`specs/001-link-to-clips/plan.md`](../specs/001-link-to-clips/plan.md) и
 [`research.md`](../specs/001-link-to-clips/research.md). Порядок реализации (68 задач, MVP = US1):
 [`tasks.md`](../specs/001-link-to-clips/tasks.md).
@@ -74,11 +74,13 @@ tests/
   conftest.py     [+] синтетические ролики ffmpeg (testsrc2 + sine, теги, главы, обложка)
   fakes.py        [+] FakeDownloader, FakeTranscriber, FakeLLM
   harness.py      [+] сборка конвейера с фейками
-  unit/           [+] ядро, модели, хранилище, адаптеры
+  unit/           [+] ядро, модели, хранилище, адаптеры; test_privacy: адаптеры анализа
+                      не ходят в сеть, кроме локального Ollama и разовой загрузки моделей
   contract/       [+] CLI run/pick/status/jobs/stage/doctor, JSON-схемы report и candidates (боевой прогон 5 мин)
   integration/    [+] полный конвейер, режим выбора и перевыбор, возобновление после сбоя,
                       нехватка места, брак метаданных,
-                      вертикальный и немой ролик
+                      вертикальный и немой ролик; test_real_models (маркер models):
+                      настоящие faster-whisper, Ollama и YuNet, только на ПК владельца
 ```
 
 `core/` не знает о внешних инструментах, `adapters/` прячут их за узкими интерфейсами,
@@ -128,5 +130,6 @@ Ollama, уведомления). Ollama принимается только по
 GitHub Actions на ubuntu-latest, ffmpeg из apt, `uv sync --locked` (Python 3.12 из
 `.python-version`), затем `ruff check`, `ruff format --check`, `mypy src` (strict),
 `pytest -m "not models" --cov=reelsclipper.core --cov-fail-under=80`.
-Тесты не ходят в сеть и не скачивают модели. Зелёный CI обязателен перед merge
+Тесты не ходят в сеть и не скачивают модели; тест с настоящими моделями запускается
+вручную: `uv run pytest -m models -s`. Зелёный CI обязателен перед merge
 (конституция, принцип VI). Релизов и деплоя нет: приложение ставится на ПК из git.
