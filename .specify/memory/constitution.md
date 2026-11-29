@@ -1,50 +1,129 @@
-# [PROJECT_NAME] Constitution
-<!-- Example: Spec Constitution, TaskFlow Constitution, etc. -->
+# ReelsClipper Constitution
 
 ## Core Principles
 
-### [PRINCIPLE_1_NAME]
-<!-- Example: I. Library-First -->
-[PRINCIPLE_1_DESCRIPTION]
-<!-- Example: Every feature starts as a standalone library; Libraries must be self-contained, independently testable, documented; Clear purpose required - no organizational-only libraries -->
+### I. Сквозной автоматический конвейер
 
-### [PRINCIPLE_2_NAME]
-<!-- Example: II. CLI Interface -->
-[PRINCIPLE_2_DESCRIPTION]
-<!-- Example: Every library exposes functionality via CLI; Text in/out protocol: stdin/args → stdout, errors → stderr; Support JSON + human-readable formats -->
+Продукт превращает одну ссылку на длинный ролик в готовые и опубликованные Reels без ручных шагов.
 
-### [PRINCIPLE_3_NAME]
-<!-- Example: III. Test-First (NON-NEGOTIABLE) -->
-[PRINCIPLE_3_DESCRIPTION]
-<!-- Example: TDD mandatory: Tests written → User approved → Tests fail → Then implement; Red-Green-Refactor cycle strictly enforced -->
+- Конвейер MUST состоять из независимых этапов: загрузка → транскрипция и анализ → выбор
+  моментов → нарезка и рефрейм в 9:16 → замена метаданных → публикация → уведомление.
+- Каждый этап MUST быть отдельным Python-модулем с CLI-входом, читать вход и писать результат
+  в рабочую папку задачи, чтобы его можно было запустить и проверить отдельно.
+- Этапы MUST быть идемпотентными: повторный запуск задачи продолжает с первого
+  незавершённого этапа и не дублирует публикации.
+- Ручное вмешательство допустимо только как опция (просмотр клипов перед публикацией),
+  но не как обязательный шаг.
 
-### [PRINCIPLE_4_NAME]
-<!-- Example: IV. Integration Testing -->
-[PRINCIPLE_4_DESCRIPTION]
-<!-- Example: Focus areas requiring integration tests: New library contract tests, Contract changes, Inter-service communication, Shared schemas -->
+Зачем: длинные видео обрабатываются долго, и падение на шаге публикации не должно
+заставлять заново скачивать и резать ролик.
 
-### [PRINCIPLE_5_NAME]
-<!-- Example: V. Observability, VI. Versioning & Breaking Changes, VII. Simplicity -->
-[PRINCIPLE_5_DESCRIPTION]
-<!-- Example: Text I/O ensures debuggability; Structured logging required; Or: MAJOR.MINOR.BUILD format; Or: Start simple, YAGNI principles -->
+### II. Локальный запуск и нулевая стоимость по умолчанию
 
-## [SECTION_2_NAME]
-<!-- Example: Additional Constraints, Security Requirements, Performance Standards, etc. -->
+- Продукт MUST запускаться на ПК владельца (Windows/macOS/Linux) без платных сервисов.
+- Все обязательные зависимости MUST быть бесплатными и open source (ffmpeg, yt-dlp, Whisper
+  и т.п.). Выбор вирусных моментов по умолчанию MUST работать локально: транскрипт,
+  аудио- и видеоэвристики, локальная LLM.
+- Облачная LLM по API MAY подключаться только опционально, ключом в конфиге. Без ключа
+  продукт MUST работать полностью.
+- Ограничение, принятое осознанно: публикация по расписанию работает, только пока ПК
+  включён и приложение запущено. Пропущенные публикации MUST выполняться при следующем
+  запуске (catch-up), а не теряться молча.
+- Отклонение от исходного требования «доступно в интернете и не тратит ресурсы ПК»
+  зафиксировано решением владельца от 2026-11-29. Переход на хостинг требует поправки
+  к конституции (MAJOR).
 
-[SECTION_2_CONTENT]
-<!-- Example: Technology stack requirements, compliance standards, deployment policies, etc. -->
+Зачем: бесплатность была исходным требованием продукта, а локальный запуск убирает
+расходы на сервер.
 
-## [SECTION_3_NAME]
-<!-- Example: Development Workflow, Review Process, Quality Gates, etc. -->
+### III. Формат и качество клипов
 
-[SECTION_3_CONTENT]
-<!-- Example: Code review requirements, testing gates, deployment approval process, etc. -->
+- Каждый клип MUST быть вертикальным 9:16 (по умолчанию 1080×1920), H.264 + AAC в MP4,
+  в пределах ограничений Instagram Graph API для Reels.
+- Количество клипов MUST быть от 5 до 10 и зависеть от длительности исходника. Точную
+  формулу и длительность клипа фиксирует спецификация.
+- Клип MUST начинаться и заканчиваться на границе фразы, а не посреди слова.
+- Рефрейм в 9:16 MUST держать в кадре главный объект (лицо или говорящего), а не
+  просто резать центр.
+- Каждый выбранный момент MUST иметь сохранённую оценку и причину выбора, чтобы выбор
+  можно было проверить и улучшить.
+
+### IV. Полная замена метаданных (NON-NEGOTIABLE)
+
+- В каждом выходном файле MUST быть удалены все исходные метаданные контейнера и потоков
+  (title, comment, creation_time, encoder, GPS, данные устройства, главы, теги).
+- Новые метаданные MUST записываться заново и отличаться для каждого клипа (дата создания,
+  уникальные идентификаторы).
+- Проверка MUST быть автоматической: тест сравнивает ffprobe/exiftool исходника и клипа и
+  падает, если хоть одно исходное поле перешло в клип.
+
+Зачем: это явное требование продукта, и его нельзя проверять на глаз.
+
+### V. Официальные API, права и секреты
+
+- Публикация MUST идти только через официальный Instagram Graph API
+  (Business/Creator-аккаунт). Неофициальные API, эмуляция браузера и обход ограничений
+  платформы запрещены.
+- Продукт предназначен для роликов, на которые у владельца есть права. Это MUST быть
+  указано в README.
+- Токены и ключи MUST храниться только в `.env` или системном хранилище секретов и никогда
+  не попадать в git, логи и отчёты. В репозитории лежит только `.env.example`.
+- Ограничения API (лимиты публикаций, размеры файлов) MUST проверяться до загрузки, а не
+  после ошибки.
+
+Зачем: неофициальные пути ведут к бану аккаунта, а утёкший токен даёт доступ к нему.
+
+### VI. Тестирование как обязательный этап
+
+- Каждое изменение логики MUST сопровождаться тестами pytest. Для ядра (выбор моментов,
+  расчёт количества клипов, рефрейм, метаданные, планировщик) тесты пишутся до или вместе
+  с кодом.
+- Интеграционные тесты MUST гонять полный конвейер на коротком тестовом ролике без сети;
+  Instagram API и загрузка по ссылке подменяются фейками.
+- CI MUST быть зелёным перед merge: линтер (ruff), типы (mypy), тесты.
+- Покрытие ядра MUST быть не ниже 80%.
+
+### VII. Наблюдаемость и простота
+
+- Каждая задача MUST писать структурированный лог и итоговый отчёт: какие моменты
+  выбраны и почему, какие клипы созданы, что опубликовано, что упало.
+- Владелец MUST получать уведомление о завершении задачи и о каждой ошибке.
+- Новые зависимости, сервисы и абстракции добавляются только под реальную задачу из
+  спецификации (YAGNI). Сложность MUST обосновываться в плане.
+
+## Технологические ограничения
+
+- Язык: Python 3.12+, зависимости через `uv` и `pyproject.toml`.
+- Видео: ffmpeg/ffprobe. Загрузка по ссылке: yt-dlp. Транскрипция: Whisper
+  (faster-whisper). Локальная LLM: Ollama.
+- Хранилище задач и расписания: SQLite в локальной папке приложения.
+- Интерфейс: CLI обязателен. Локальный веб-интерфейс MAY появиться позже отдельной фичей.
+- Публикация: Instagram Graph API. Уведомления владельцу: канал выбирается в спецификации.
+- Все пути и настройки через конфиг и `.env`, без захардкоженных путей конкретного ПК.
+
+## Процесс разработки
+
+- Каждая фича проходит Spec Kit: `/speckit-specify` → `/speckit-plan` → `/speckit-tasks` →
+  `/speckit-implement`. Спеки лежат в `specs/`.
+- SDLC продукта: агент разработки → агент тестирования → агент-критик (валидация против
+  спеки и этой конституции) → агент-ревьюер → агент-деплоер (релиз) → агент уведомлений
+  (сообщает владельцу о ходе работы).
+- Любое изменение в `main` только через issue → ветка → Pull Request → code review →
+  merge. Прямой пуш в `main` запрещён. Issue закрывается при merge.
+- Каждый PR MUST обновлять документацию (`README.md`, `docs/`): архитектура, иерархия
+  папок и файлов, способы взаимодействия, CI/CD.
+- Навигация по коду через graphify; граф (`graphify-out/`) не коммитится.
 
 ## Governance
-<!-- Example: Constitution supersedes all other practices; Amendments require documentation, approval, migration plan -->
 
-[GOVERNANCE_RULES]
-<!-- Example: All PRs/reviews must verify compliance; Complexity must be justified; Use [GUIDANCE_FILE] for runtime development guidance -->
+- Эта конституция главнее остальных практик проекта. При конфликте спецификации или плана
+  с конституцией правится спецификация или план, либо сначала принимается поправка.
+- Поправка вносится через `/speckit-constitution` отдельным PR с описанием изменения и его
+  влияния на шаблоны и существующие спеки.
+- Версия по semver: MAJOR при удалении или переопределении принципа, MINOR при новом
+  принципе или разделе, PATCH при уточнениях формулировок.
+- Агент-критик и ревьюер MUST проверять каждый PR на соответствие конституции. Отступление
+  MUST быть обосновано в разделе Complexity Tracking плана.
+- Рабочие правила для агента лежат в `CLAUDE.md`.
 
-**Version**: [CONSTITUTION_VERSION] | **Ratified**: [RATIFICATION_DATE] | **Last Amended**: [LAST_AMENDED_DATE]
-<!-- Example: Version: 2.1.1 | Ratified: 2025-06-13 | Last Amended: 2025-07-16 -->
+**Version**: 1.0.0 | **Ratified**: 2026-11-29 | **Last Amended**: 2026-11-29
