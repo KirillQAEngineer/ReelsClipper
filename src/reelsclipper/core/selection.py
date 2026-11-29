@@ -6,7 +6,7 @@ from bisect import bisect_right
 from dataclasses import dataclass, replace
 
 from reelsclipper.core.windows import PAD_AFTER, Window, speech_coverage
-from reelsclipper.models import Confidence, MomentCandidate
+from reelsclipper.models import MAX_CLIPS, MIN_CLIPS, Confidence, MomentCandidate
 
 MIN_GAP_S = 1.0
 
@@ -168,3 +168,51 @@ def to_candidates(
         )
         for rank, s in enumerate(ordered, start=1)
     ]
+
+
+# --- Выбор владельца (US2, FR-012) ----------------------------------------------------
+
+
+class SelectionError(ValueError):
+    """Неверный выбор; ``str(exc)`` это фраза для владельца (код выхода 2)."""
+
+
+def parse_selection(text: str, k: int) -> list[int]:
+    """``"1,3,5-8"`` → ``[1, 3, 5, 6, 7, 8]``; номера из колонки № (rank 1..k)."""
+    ranks: list[int] = []
+    for token in text.replace(";", ",").replace(" ", ",").split(","):
+        token = token.strip()
+        if not token:
+            continue
+        lo_s, sep, hi_s = token.partition("-")
+        if not lo_s.isdigit() or (sep and not hi_s.isdigit()):
+            raise SelectionError(f"Не понял выбор «{token}». Пример: 1,3,5-8")
+        lo, hi = int(lo_s), int(hi_s) if sep else int(lo_s)
+        if lo > hi:
+            raise SelectionError(f"Диапазон «{token}» задан наоборот. Пример: 5-8")
+        for n in range(lo, hi + 1):
+            if not 1 <= n <= k:
+                raise SelectionError(f"Нет кандидата с номером {n}, есть 1–{k}")
+            if n not in ranks:
+                ranks.append(n)
+    return sorted(ranks)
+
+
+def check_count(count: int) -> None:
+    if not MIN_CLIPS <= count <= MAX_CLIPS:
+        raise SelectionError(
+            f"Нужно выбрать от {MIN_CLIPS} до {MAX_CLIPS} клипов, выбрано: {count}"
+        )
+
+
+def apply_selection(
+    candidates: list[MomentCandidate], ranks: list[int] | None, n_clips: int
+) -> list[MomentCandidate]:
+    """Отмечает выбранные номера; ``None`` или пусто = лучшие N (US2-4). 5 ≤ выбрано ≤ 10."""
+    chosen = set(ranks) if ranks else {c.rank for c in candidates if c.rank <= n_clips}
+    check_count(len(chosen))
+    known = {c.rank for c in candidates}
+    missing = sorted(chosen - known)
+    if missing:
+        raise SelectionError(f"Нет кандидата с номером {missing[0]}")
+    return [c.model_copy(update={"selected": c.rank in chosen}) for c in candidates]

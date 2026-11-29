@@ -38,6 +38,10 @@ class StageFailed(RuntimeError):
     """Ошибка этапа с одной понятной фразой для владельца (SC-007)."""
 
 
+class AwaitingSelection(Exception):
+    """Режим pick: кандидаты записаны, нужен выбор владельца (FR-012)."""
+
+
 @dataclass
 class Adapters:
     """Внешние инструменты; в тестах подменяются фейками из ``tests/fakes.py``."""

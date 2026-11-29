@@ -142,16 +142,16 @@ FR-023, FR-024).
 
 ### Tests for User Story 2 ⚠️
 
-- [ ] T049 [P] [US2] Тесты разбора и проверки выбора в `tests/unit/test_selection_pick.py`: `"1,3,5-8"` → номера, неверный синтаксис и номера вне списка → ошибка, меньше 5 или больше 10 → ошибка с текстом из contracts/cli.md, пустой выбор → лучшие N (US2-3, US2-4)
-- [ ] T050 [P] [US2] Контрактный тест команды `pick` в `tests/contract/test_cli_pick.py`: `--select`, `--from-file`, `--default`, ввод номеров в терминале, код 2 и текст «Нужно выбрать от 5 до 10 клипов, выбрано: N», код 3 для `run --pick` без интерактивного терминала, таблица кандидатов отсортирована по оценке
-- [ ] T051 [P] [US2] Интеграционный тест режима выбора в `tests/integration/test_pipeline_pick.py`: `run --pick` → `waiting_selection`, `pick --select` 6 номеров → 6 клипов, совпадающих с отмеченными; перевыбор после готовой задачи сбрасывает `render`, `metadata`, `report` в `pending` и пересобирает клипы (US2-1, US2-2)
+- [x] T049 [P] [US2] Тесты разбора и проверки выбора в `tests/unit/test_selection_pick.py`: `"1,3,5-8"` → номера, неверный синтаксис и номера вне списка → ошибка, меньше 5 или больше 10 → ошибка с текстом из contracts/cli.md, пустой выбор → лучшие N (US2-3, US2-4)
+- [x] T050 [P] [US2] Контрактный тест команды `pick` в `tests/contract/test_cli_pick.py`: `--select`, `--from-file`, `--default`, ввод номеров в терминале, код 2 и текст «Нужно выбрать от 5 до 10 клипов, выбрано: N», код 3 для `run --pick` без интерактивного терминала, таблица кандидатов отсортирована по оценке
+- [x] T051 [P] [US2] Интеграционный тест режима выбора в `tests/integration/test_pipeline_pick.py`: `run --pick` → `waiting_selection`, `pick --select` 6 номеров → 6 клипов, совпадающих с отмеченными; перевыбор после готовой задачи сбрасывает `render`, `metadata`, `report` в `pending` и пересобирает клипы (US2-1, US2-2)
 
 ### Implementation for User Story 2
 
-- [ ] T052 [P] [US2] Добавить в `src/reelsclipper/core/selection.py` разбор строки выбора и проверку диапазона 5–10, применение выбора к data-model.md › MomentCandidate.selected; сужение для `pick`: 5 ≤ `count(selected)` ≤ 10 вместо ровно N (data-model.md › MomentCandidate, Инварианты)
-- [ ] T053 [US2] Доработать `src/reelsclipper/stages/select.py`: в режиме data-model.md › Job.mode = `pick` после записи `candidates.json` этап не завершается, задача переходит в `waiting_selection` (data-model.md › Job.status); выход этапа `done` только после подтверждённого выбора
-- [ ] T054 [US2] Добавить в `src/reelsclipper/pipeline.py` приём выбора: запись выбора в `candidates.json` атомарно, сброс последующих этапов в `pending` при перевыборе, продолжение с `render`
-- [ ] T055 [US2] Добавить в `src/reelsclipper/cli.py` флаг `run --pick` (код 3 в неинтерактивном терминале) и команду `pick <JOB> [--select | --from-file | --default]` с таблицей rich (№, время, длина, оценка, уверенность, причина, начало текста), разрешение `JOB` как id, путь или `last`
+- [x] T052 [P] [US2] Добавить в `src/reelsclipper/core/selection.py` разбор строки выбора и проверку диапазона 5–10, применение выбора к data-model.md › MomentCandidate.selected; сужение для `pick`: 5 ≤ `count(selected)` ≤ 10 вместо ровно N (data-model.md › MomentCandidate, Инварианты)
+- [x] T053 [US2] Доработать `src/reelsclipper/stages/select.py`: в режиме data-model.md › Job.mode = `pick` после записи `candidates.json` этап не завершается, задача переходит в `waiting_selection` (data-model.md › Job.status); выход этапа `done` только после подтверждённого выбора
+- [x] T054 [US2] Добавить в `src/reelsclipper/pipeline.py` приём выбора: запись выбора в `candidates.json` атомарно, сброс последующих этапов в `pending` при перевыборе, продолжение с `render`
+- [x] T055 [US2] Добавить в `src/reelsclipper/cli.py` флаг `run --pick` (код 3 в неинтерактивном терминале) и команду `pick <JOB> [--select | --from-file | --default]` с таблицей rich (№, время, длина, оценка, уверенность, причина, начало текста), разрешение `JOB` как id, путь или `last`
 
 **Checkpoint**: US1 и US2 работают независимо
 
