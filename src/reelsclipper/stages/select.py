@@ -15,8 +15,16 @@ from reelsclipper.core.scoring import (
 )
 from reelsclipper.core.selection import Scored, select_non_overlapping, to_candidates
 from reelsclipper.core.windows import Window, build_windows
-from reelsclipper.models import CandidateList, Job, LLMVerdict, Signals, Stage, Transcript
-from reelsclipper.stages import StageContext, atomic_write_json, read_json
+from reelsclipper.models import (
+    CandidateList,
+    Job,
+    JobMode,
+    LLMVerdict,
+    Signals,
+    Stage,
+    Transcript,
+)
+from reelsclipper.stages import AwaitingSelection, StageContext, atomic_write_json, read_json
 from reelsclipper.stages.download import load_source
 
 STAGE = Stage.SELECT
@@ -109,5 +117,9 @@ def run(job: Job, ctx: StageContext) -> list[Path]:
     weak = [c.id for c in result.candidates if c.selected and c.score < 40]
     if weak:
         ctx.log.warning("select.weak", STAGE, candidates=weak)
+    if job.mode == JobMode.PICK:
+        # Этап завершится только после выбора владельца (pick / run --pick).
+        ctx.log.info("select.waiting", STAGE, candidates=len(result.candidates))
+        raise AwaitingSelection(str(path))
     ctx.log.info("select.done", STAGE, candidates=len(result.candidates), selected=n)
     return [path]

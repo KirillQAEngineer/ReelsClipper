@@ -8,16 +8,19 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from reelsclipper.config import Settings
+from reelsclipper.core.selection import SelectionError, apply_selection
 from reelsclipper.errors import SourceRejected, disk_full_message
 from reelsclipper.joblog import JobLog
-from reelsclipper.models import STAGES, Job, JobStatus, Stage, StageStatus, utcnow
+from reelsclipper.models import STAGES, CandidateList, Job, JobStatus, Stage, StageStatus, utcnow
 from reelsclipper.notify import notify
 from reelsclipper.stages import (
     Adapters,
+    AwaitingSelection,
     StageContext,
     StageFailed,
     StageFn,
     analyze,
+    atomic_write_json,
     download,
     metadata,
     read_json,
@@ -118,6 +121,8 @@ class Pipeline:
         job = self.store.get_job(job.id)
         if job.status == JobStatus.DONE and only is None:
             return job
+        if job.status == JobStatus.WAITING_SELECTION and only is None:
+            raise AwaitingSelection(str(job.job_dir / "candidates.json"))
         log = JobLog(job.job_dir)
         ctx = StageContext(settings=self.settings, log=log, adapters=self.adapters)
         started = time.monotonic()
@@ -167,6 +172,12 @@ class Pipeline:
         t0 = time.monotonic()
         try:
             outputs = STAGE_FUNCS[stage](job, ctx)
+        except AwaitingSelection:
+            self.store.set_stage(job.id, stage, StageStatus.PENDING)
+            self.store.update_job(job.id, status=JobStatus.WAITING_SELECTION, current_stage=stage)
+            log.info("job.waiting_selection", stage.value)
+            self._notify("Кандидаты готовы, задача ждёт выбора моментов", log)
+            raise
         except SourceRejected as exc:
             self._fail(job, stage, str(exc), log)
             raise PipelineError(str(exc), exit_code=4, stage=stage) from exc
@@ -213,6 +224,51 @@ class Pipeline:
         log.error(f"{stage.value}.error", stage.value, exc_info=exc, error=one_line)
         if notify_owner:
             self._notify(f"Ошибка: {one_line}", log)
+
+
+def accept_selection(
+    store: Store,
+    settings: Settings,
+    job: Job,
+    ranks: list[int] | None,
+    *,
+    from_file: bool = False,
+) -> Job:
+    """Принимает выбор владельца: запись в candidates.json, select = done, сброс последующих.
+
+    Перевыбор в готовой задаче сбрасывает render, metadata, report в pending (US2-2).
+    """
+    path = job.job_dir / "candidates.json"
+    if not path.exists():
+        raise PipelineError("Кандидатов ещё нет: дождись этапа выбора моментов", exit_code=2)
+    current = CandidateList.model_validate(read_json(path), context={"settings": settings})
+    if from_file:
+        ranks = [c.rank for c in current.candidates if c.selected]
+        if not ranks:
+            raise PipelineError(
+                "В candidates.json не отмечено ни одного клипа (selected: true)", exit_code=2
+            )
+    try:
+        chosen = apply_selection(current.candidates, ranks, current.n_clips)
+    except SelectionError as exc:
+        raise PipelineError(str(exc), exit_code=2) from exc
+    updated = current.model_copy(update={"candidates": chosen})
+    atomic_write_json(
+        path, CandidateList.model_validate(updated.model_dump(), context={"settings": settings})
+    )
+    store.set_stage(job.id, Stage.SELECT, StageStatus.DONE, outputs=["candidates.json"])
+    store.reset_stages_from(job.id, Stage.RENDER)
+    with JobLog(job.job_dir) as log:
+        log.info(
+            "select.accepted",
+            Stage.SELECT.value,
+            selected=[c.id for c in chosen if c.selected],
+        )
+    if job.status != JobStatus.RUNNING:
+        job = store.update_job(
+            job.id, status=JobStatus.RUNNING, error=None, current_stage=Stage.RENDER
+        )
+    return job
 
 
 def clips_dir(job: Job) -> Path:

@@ -11,13 +11,16 @@ from typing import NoReturn
 import typer
 from pydantic import ValidationError
 from rich.console import Console
+from rich.table import Table
 
 from reelsclipper import __version__
 from reelsclipper.config import Settings, load_settings
-from reelsclipper.models import JobMode
-from reelsclipper.pipeline import Pipeline, PipelineError, fmt_elapsed
-from reelsclipper.stages import Adapters
-from reelsclipper.store import Store
+from reelsclipper.core.selection import SelectionError, parse_selection
+from reelsclipper.errors import fmt_duration
+from reelsclipper.models import JOB_ID_RE, CandidateList, Job, JobMode
+from reelsclipper.pipeline import Pipeline, PipelineError, accept_selection, fmt_elapsed
+from reelsclipper.stages import Adapters, AwaitingSelection, read_json
+from reelsclipper.store import JobNotFound, Store
 
 app = typer.Typer(
     name="reelsclipper",
@@ -88,9 +91,115 @@ def main(
     """Нарезка Reels 9:16 из длинного ролика по ссылке, локально на ПК."""
 
 
+def resolve_job(store: Store, ref: str) -> Job:
+    """``JOB``: id задачи, путь к её папке или ``last``."""
+    if ref == "last":
+        job = store.last_job()
+        if job is None:
+            _fail("Задач ещё нет", EXIT_ARGS)
+        return job
+    if JOB_ID_RE.match(ref):
+        try:
+            return store.get_job(ref)
+        except JobNotFound:
+            _fail(f"Задача не найдена: {ref}", EXIT_ARGS)
+    found = store.find_by_dir(Path(ref).expanduser().resolve())
+    if found is None:
+        found = store.find_by_dir(Path(ref).expanduser())
+    if found is None:
+        _fail(f"Задача не найдена: {ref}", EXIT_ARGS)
+    return found
+
+
+def _load_candidates(job: Job, settings: Settings) -> CandidateList:
+    return CandidateList.model_validate(
+        read_json(job.job_dir / "candidates.json"), context={"settings": settings}
+    )
+
+
+def show_candidates(console: Console, cl: CandidateList) -> None:
+    """Таблица кандидатов по убыванию оценки (№ = rank)."""
+    table = Table(title=f"Кандидаты: выбери от 5 до 10 (по умолчанию лучшие {cl.n_clips})")
+    for col in ("№", "Время", "Длина", "Оценка", "Уверенность", "Причина", "Начало текста"):
+        table.add_column(col)
+    for c in sorted(cl.candidates, key=lambda x: x.rank):
+        text = c.text.strip()
+        table.add_row(
+            str(c.rank),
+            f"{fmt_duration(c.start_s)}–{fmt_duration(c.end_s)}",
+            f"{round(c.end_s - c.start_s)} с",
+            str(c.score),
+            c.confidence.value,
+            c.reason,
+            (text[:40] + "…") if len(text) > 40 else text,
+        )
+    console.print(table)
+
+
+def _ask_selection(console: Console, job: Job, settings: Settings) -> list[int] | None:
+    cl = _load_candidates(job, settings)
+    show_candidates(console, cl)
+    answer = typer.prompt(
+        f"Номера клипов (например 1,3,5-8), Enter = лучшие {cl.n_clips}",
+        default="",
+        show_default=False,
+    )
+    try:
+        return parse_selection(answer, len(cl.candidates)) or None
+    except SelectionError as exc:
+        _fail(str(exc), EXIT_ARGS)
+
+
+def _accept(store: Store, settings: Settings, job: Job, ranks: list[int] | None, **kw: bool) -> Job:
+    try:
+        return accept_selection(store, settings, job, ranks, **kw)
+    except PipelineError as exc:
+        _fail(str(exc), exc.exit_code)
+
+
+def _drive(
+    store: Store,
+    settings: Settings,
+    adapters: Adapters,
+    job: Job,
+    console: Console,
+    *,
+    interactive: bool,
+) -> Job:
+    """Гоняет конвейер; в режиме выбора спрашивает номера или выходит с кодом 3."""
+    pipeline = Pipeline(store, settings, adapters, progress=console.print)
+    while True:
+        try:
+            return pipeline.run(job)
+        except AwaitingSelection:
+            job = store.get_job(job.id)
+            if not interactive:
+                console.print(
+                    f"Задача ждёт выбора моментов: reelsclipper pick {job.id} "
+                    f"(кандидаты в {job.job_dir / 'candidates.json'})"
+                )
+                raise typer.Exit(EXIT_WAITING) from None
+            ranks = _ask_selection(console, job, settings)
+            job = _accept(store, settings, job, ranks)
+        except PipelineError as exc:
+            _fail(str(exc), exc.exit_code)
+        except KeyboardInterrupt:
+            _fail("Прервано. Запусти ту же команду, чтобы продолжить.", EXIT_INTERRUPTED)
+
+
+def _finish(console: Console, job: Job, started: float) -> None:
+    clips = job.job_dir / "clips"
+    console.print(f"Готово за {fmt_elapsed(time.monotonic() - started)}. Клипы: {clips}")
+
+
+def _is_interactive() -> bool:
+    return sys.stdin.isatty() and sys.stdout.isatty()
+
+
 @app.command()
 def run(
     url: str = typer.Argument(..., help="Ссылка на один записанный ролик."),
+    pick: bool = typer.Option(False, "--pick", help="Выбрать моменты из кандидатов вручную."),
     new: bool = typer.Option(False, "--new", help="Всегда новая задача для той же ссылки."),
     jobs_dir: Path | None = typer.Option(None, "--jobs-dir", help="Папка для задач."),
 ) -> None:
@@ -101,17 +210,49 @@ def run(
         _fail("Не найден ffmpeg. Установи его и проверь окружение: reelsclipper doctor", 1)
     console = Console(highlight=False, soft_wrap=True)
     started = time.monotonic()
+    mode = JobMode.PICK if pick else JobMode.AUTO
     with Store(settings.db_path) as store:
-        job = store.create_job(url, settings.jobs_dir, JobMode.AUTO)
-        pipeline = Pipeline(store, settings, adapters, progress=console.print)
-        try:
-            job = pipeline.run(job)
-        except PipelineError as exc:
-            _fail(str(exc), exc.exit_code)
-        except KeyboardInterrupt:
-            _fail("Прервано. Запусти ту же команду, чтобы продолжить.", EXIT_INTERRUPTED)
-    clips = job.job_dir / "clips"
-    console.print(f"Готово за {fmt_elapsed(time.monotonic() - started)}. Клипы: {clips}")
+        job = store.create_job(url, settings.jobs_dir, mode)
+        job = _drive(store, settings, adapters, job, console, interactive=_is_interactive())
+    _finish(console, job, started)
+
+
+@app.command(name="pick")
+def pick_cmd(
+    job_ref: str = typer.Argument(..., metavar="JOB", help="id задачи, путь к папке или last."),
+    select: str | None = typer.Option(None, "--select", help="Номера: 1,3,5-8."),
+    from_file: bool = typer.Option(
+        False, "--from-file", help="Взять selected: true из candidates.json."
+    ),
+    default: bool = typer.Option(False, "--default", help="Лучшие N по оценке."),
+) -> None:
+    """Принять выбор моментов (5–10) и продолжить нарезку."""
+    if sum([select is not None, from_file, default]) > 1:
+        _fail("Укажи только один способ: --select, --from-file или --default", EXIT_ARGS)
+    settings = _settings()
+    adapters = make_adapters(settings)
+    console = Console(highlight=False, soft_wrap=True)
+    started = time.monotonic()
+    with Store(settings.db_path) as store:
+        job = resolve_job(store, job_ref)
+        if not (job.job_dir / "candidates.json").exists():
+            _fail("Кандидатов ещё нет: дождись этапа выбора моментов", EXIT_ARGS)
+        ranks: list[int] | None
+        if select is not None:
+            k = len(_load_candidates(job, settings).candidates)
+            try:
+                ranks = parse_selection(select, k)
+            except SelectionError as exc:
+                _fail(str(exc), EXIT_ARGS)
+            if not ranks:
+                _fail("Нужно выбрать от 5 до 10 клипов, выбрано: 0", EXIT_ARGS)
+        elif from_file or default:
+            ranks = None
+        else:
+            ranks = _ask_selection(console, job, settings)
+        job = _accept(store, settings, job, ranks, from_file=from_file)
+        job = _drive(store, settings, adapters, job, console, interactive=False)
+    _finish(console, job, started)
 
 
 @app.command()
