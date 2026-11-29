@@ -1,6 +1,7 @@
 # Архитектура ReelsClipper
 
-Статус: спроектирована, план и задачи фичи 001 приняты, кода пока нет. Подробности решений:
+Статус: реализация фичи 001. Готовы Setup и Foundational (T001–T016): пакет, конфиг,
+модели, SQLite-хранилище, JSONL-лог, уведомления, помощники этапов, фикстуры и фейки, CI. Подробности решений:
 [`specs/001-link-to-clips/plan.md`](../specs/001-link-to-clips/plan.md) и
 [`research.md`](../specs/001-link-to-clips/research.md). Порядок реализации (68 задач, MVP = US1):
 [`tasks.md`](../specs/001-link-to-clips/tasks.md).
@@ -33,21 +34,32 @@
 
 Количество клипов: N = min(10, max(5, ⌈длина в минутах / 6⌉)).
 
-## Код (план)
+## Код
+
+Готово сейчас отмечено `[+]`, остальное появится в историях US1–US3.
 
 ```
 src/reelsclipper/
-  cli.py          команды Typer: run, pick, status, jobs, stage, doctor
-  config.py       настройки REELSCLIPPER_* и .env
-  models.py       модели данных (data-model.md)
-  store.py        SQLite: задачи и статусы этапов
+  __main__.py     [+] python -m reelsclipper
+  cli.py          [+] Typer-приложение (пока --version); run, pick, status, jobs, stage, doctor
+  config.py       [+] настройки REELSCLIPPER_* и .env, пороги длительности, только локальный Ollama
+  models.py       [+] pydantic-модели data-model.md (Job, StageRun, SourceVideo, Transcript,
+                      Signals, MomentCandidate, CandidateList, Clip, MetadataCheck, JobReport)
+  errors.py       [+] тексты отказа из contracts/cli.md
+  store.py        [+] SQLite (WAL): задачи, статусы этапов, переходы, проверка выходов на диске
+  joblog.py       [+] job.log в JSON Lines + короткие строки в терминал
+  notify.py       [+] уведомление на ПК, фолбэк в лог и звуковой сигнал
   pipeline.py     порядок этапов, возобновление, уведомления
   core/           чистая логика без I/O (формула N, окна, оценка, выбор,
                   траектория кропа, сверка метаданных), покрытие ≥ 80%
   adapters/       yt-dlp, ffmpeg, faster-whisper, Ollama, YuNet, exiftool
-  stages/         по модулю на этап: download, analyze, select, render,
-                  metadata, report
-tests/            unit, contract, integration (без сети, с фейками)
+  stages/         [+] __init__: протокол этапа, контекст, атомарная запись, таблица выходов;
+                  модули этапов: download, analyze, select, render, metadata, report
+tests/
+  conftest.py     [+] синтетические ролики ffmpeg (testsrc2 + sine, теги, главы, обложка),
+                      временные папки, маленькие пороги
+  fakes.py        [+] FakeDownloader, FakeTranscriber, FakeLLM
+  unit/ contract/ integration/
 ```
 
 `core/` не знает о внешних инструментах, `adapters/` прячут их за узкими интерфейсами,
@@ -93,8 +105,9 @@ Ollama, уведомления). Ollama принимается только по
 
 ## CI/CD
 
-Пока не настроен, появится вместе с первым кодом (`/speckit-implement` фичи 001, задача T005):
-GitHub Actions на ubuntu-latest, ffmpeg из apt, `uv sync`, затем `ruff check`,
-`ruff format --check`, `mypy src`, `pytest --cov=reelsclipper.core --cov-fail-under=80`.
+`.github/workflows/ci.yml`, запускается на каждый pull request и push в `main`:
+GitHub Actions на ubuntu-latest, ffmpeg из apt, `uv sync --locked` (Python 3.12 из
+`.python-version`), затем `ruff check`, `ruff format --check`, `mypy src` (strict),
+`pytest -m "not models" --cov=reelsclipper.core --cov-fail-under=80`.
 Тесты не ходят в сеть и не скачивают модели. Зелёный CI обязателен перед merge
 (конституция, принцип VI). Релизов и деплоя нет: приложение ставится на ПК из git.
