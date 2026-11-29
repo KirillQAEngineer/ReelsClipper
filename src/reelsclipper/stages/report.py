@@ -106,5 +106,5 @@ def run(job: Job, ctx: StageContext) -> list[Path]:
     report = build_report(job, ctx)
     json_path = atomic_write_json(job.job_dir / "report.json", report)
     md_path = atomic_write_text(job.job_dir / "report.md", render_markdown(report))
-    ctx.log.info("report.done", STAGE, clips=report.n_clips, warnings=len(report.warnings))
+    ctx.log.info("report.written", STAGE, clips=report.n_clips, warnings=len(report.warnings))
     return [json_path, md_path]

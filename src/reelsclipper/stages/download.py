@@ -39,7 +39,7 @@ def run(job: Job, ctx: StageContext) -> list[Path]:
     src = job.job_dir / "source"
     video = src / "video.mp4"
     info = probe(job, ctx)
-    ctx.log.info("download.start", STAGE, url=job.url)
+    ctx.log.info("download.fetch", STAGE, url=job.url)
     downloaded: dict[str, Any] = ctx.adapters.downloader.download(job.url, video)
     info = info | {k: v for k, v in downloaded.items() if v is not None}
     stream = ctx.adapters.ffmpeg.stream_info(video)
@@ -68,7 +68,7 @@ def run(job: Job, ctx: StageContext) -> list[Path]:
     info_path = atomic_write_json(src / "info.json", info)
     source_path = atomic_write_json(src / "source.json", source)
     ctx.log.info(
-        "download.done",
+        "download.saved",
         STAGE,
         size_mb=round(video.stat().st_size / 1e6, 1),
         duration_s=duration,

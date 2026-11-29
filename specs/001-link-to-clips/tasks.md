@@ -168,16 +168,16 @@ FR-023, FR-024).
 
 ### Tests for User Story 3 ⚠️
 
-- [ ] T056 [P] [US3] Интеграционный тест возобновления в `tests/integration/test_resume.py`: прерывание после `download` и во время `render` (исключение из фейка), повторный `run` без повторной загрузки и без пересоздания готовых клипов, итог совпадает с непрерванным запуском, повторный `run` готовой задачи без дубликатов, `--new` создаёт вторую задачу (US3-1, US3-2, SC-006, Edge Cases «одна и та же ссылка»)
-- [ ] T057 [P] [US3] Тесты состояния в `tests/unit/test_resume_state.py`: первый не `done` этап, этап `done` без файлов выходов считается незавершённым, задача в `running` без живого процесса при новом `run` считается `failed` с причиной «Прервано» (data-model.md › Job, Переходы статуса)
-- [ ] T058 [P] [US3] Контрактный тест команд `status`, `jobs`, `stage` в `tests/contract/test_cli_status.py`: `status` показывает статус, этапы с временем, текущий этап и причину ошибки, `--json` по модели `Job` + `stages[]`; `jobs --limit`; `stage` с неготовым предыдущим этапом → код 2, `--force` сбрасывает последующие этапы (US3-3, FR-021)
+- [x] T056 [P] [US3] Интеграционный тест возобновления в `tests/integration/test_resume.py`: прерывание после `download` и во время `render` (исключение из фейка), повторный `run` без повторной загрузки и без пересоздания готовых клипов, итог совпадает с непрерванным запуском, повторный `run` готовой задачи без дубликатов, `--new` создаёт вторую задачу (US3-1, US3-2, SC-006, Edge Cases «одна и та же ссылка»)
+- [x] T057 [P] [US3] Тесты состояния в `tests/unit/test_resume_state.py`: первый не `done` этап, этап `done` без файлов выходов считается незавершённым, задача в `running` без живого процесса при новом `run` считается `failed` с причиной «Прервано» (data-model.md › Job, Переходы статуса)
+- [x] T058 [P] [US3] Контрактный тест команд `status`, `jobs`, `stage` в `tests/contract/test_cli_status.py`: `status` показывает статус, этапы с временем, текущий этап и причину ошибки, `--json` по модели `Job` + `stages[]`; `jobs --limit`; `stage` с неготовым предыдущим этапом → код 2, `--force` сбрасывает последующие этапы (US3-3, FR-021)
 
 ### Implementation for User Story 3
 
-- [ ] T059 [US3] Доработать `src/reelsclipper/pipeline.py`: старт с первого этапа, у которого нет `done` или не хватает файлов из data-model.md › StageRun.outputs; `done`-задача ничего не делает; задачи в `running` при старте помечаются `failed` «Прервано»; обработчик Ctrl+C оставляет этап незавершённым, задача `failed` «Прервано», код 130
-- [ ] T060 [US3] Доработать `src/reelsclipper/cli.py` команду `run`: поиск существующей задачи по data-model.md › Job.source_key (после `probe`), продолжение или «Задача уже готова: <путь>», флаг `--new`
-- [ ] T061 [P] [US3] Обработать нехватку места и обрыв загрузки в `src/reelsclipper/stages/download.py` и `src/reelsclipper/pipeline.py`: `OSError` ENOSPC → текст «Закончилось место на диске в <папка>...» из contracts/cli.md, докачка через `continuedl` при перезапуске
-- [ ] T062 [US3] Добавить в `src/reelsclipper/cli.py` команды `status [JOB] [--json]`, `jobs [--limit]`, `stage <STAGE> <JOB> [--force]` по contracts/cli.md (FR-021, FR-023)
+- [x] T059 [US3] Доработать `src/reelsclipper/pipeline.py`: старт с первого этапа, у которого нет `done` или не хватает файлов из data-model.md › StageRun.outputs; `done`-задача ничего не делает; задачи в `running` при старте помечаются `failed` «Прервано»; обработчик Ctrl+C оставляет этап незавершённым, задача `failed` «Прервано», код 130
+- [x] T060 [US3] Доработать `src/reelsclipper/cli.py` команду `run`: поиск существующей задачи по data-model.md › Job.source_key (после `probe`), продолжение или «Задача уже готова: <путь>», флаг `--new`
+- [x] T061 [P] [US3] Обработать нехватку места и обрыв загрузки в `src/reelsclipper/stages/download.py` и `src/reelsclipper/pipeline.py`: `OSError` ENOSPC → текст «Закончилось место на диске в <папка>...» из contracts/cli.md, докачка через `continuedl` при перезапуске
+- [x] T062 [US3] Добавить в `src/reelsclipper/cli.py` команды `status [JOB] [--json]`, `jobs [--limit]`, `stage <STAGE> <JOB> [--force]` по contracts/cli.md (FR-021, FR-023)
 
 **Checkpoint**: все три истории работают независимо
 

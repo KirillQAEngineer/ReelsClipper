@@ -208,6 +208,24 @@ class Store:
             )
         return updated
 
+    def fail_stale_running(self, message: str) -> list[str]:
+        """Задачи в ``running`` без живого процесса (одна задача за раз) → ``failed``.
+
+        Вызывается при старте команды: процесс, который их вёл, уже завершился.
+        """
+        stale = [
+            r["id"]
+            for r in self._conn.execute(
+                "SELECT id FROM jobs WHERE status = ?", (JobStatus.RUNNING.value,)
+            ).fetchall()
+        ]
+        for job_id in stale:
+            for run in self.get_stages(job_id):
+                if run.status == StageStatus.RUNNING:
+                    self.set_stage(job_id, run.stage, StageStatus.FAILED, error=message)
+            self.update_job(job_id, status=JobStatus.FAILED, error=message)
+        return stale
+
     # --- этапы ----------------------------------------------------------------------
 
     def get_stages(self, job_id: str) -> list[StageRun]:
