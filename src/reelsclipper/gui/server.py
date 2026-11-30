@@ -1,0 +1,903 @@
+"""Локальный HTTP API окна (contracts/gui-api.md).
+
+Bottle-приложение, которое pywebview поднимает на 127.0.0.1. Каждый запрос к ``/api``
+несёт секрет сессии в ``X-RC-Token``, к ``/media`` и ``/thumb`` в параметре ``t``. Логика
+берётся из ``services.py`` (как у CLI), тяжёлые операции уходят в воркеры.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import hmac
+import json
+import shutil
+import subprocess
+import sys
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import datetime
+from functools import wraps
+from importlib import resources
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlparse
+
+import bottle
+from bottle import Bottle, HTTPResponse, request, response, static_file
+
+from reelsclipper import envfile, services, worker
+from reelsclipper.assets import ICON_PNG
+from reelsclipper.config import Settings, load_settings
+from reelsclipper.locks import is_locked, job_lock_path
+from reelsclipper.models import (
+    MAX_CLIPS,
+    MIN_CLIPS,
+    STAGES,
+    Job,
+    JobStatus,
+    Publication,
+    PublicationStatus,
+    Stage,
+    utcnow,
+)
+from reelsclipper.pipeline import LABELS
+from reelsclipper.progress import eta_seconds, stage_progress
+from reelsclipper.secrets import can_store, mask
+from reelsclipper.services import QUEUE_LABELS, TYPE_LABELS, ServiceError
+from reelsclipper.store import JobNotFound, Store
+
+STATIC = resources.files("reelsclipper.gui") / "static"
+JOB_LIMIT = 50
+SCHEDULER_TTL_S = 20.0
+STATUS_LABELS = {
+    "created": "в очереди обработки",
+    "running": "идёт",
+    "waiting_selection": "ждёт выбора",
+    "done": "готово",
+    "failed": "ошибка",
+    "interrupted": "прервана",
+}
+
+
+def _cli() -> Any:
+    from reelsclipper import cli
+
+    return cli
+
+
+@dataclass
+class GuiContext:
+    """Всё, что серверу нужно снаружи; тесты подменяют поля фейками."""
+
+    token: str
+    settings_loader: Callable[[], Settings] = load_settings
+    spawner: worker.Spawner | None = None
+    client_factory: Callable[..., Any] = field(
+        default=lambda *a, **kw: _cli().make_instagram(*a, **kw)
+    )
+    adapters_factory: Callable[[Settings], Any] = field(default=lambda s: _cli().make_adapters(s))
+    now: Callable[[], datetime] = utcnow
+    opener: Callable[[Path], None] | None = None
+    workdir: Path = field(default_factory=Path.cwd)
+    _sched_cache: tuple[float, dict[str, Any]] | None = None
+
+    def settings(self) -> Settings:
+        return self.settings_loader()
+
+
+class ApiError(Exception):
+    def __init__(self, status: int, message: str, field: str | None = None, code: int = 2):
+        super().__init__(message)
+        self.status, self.message, self.field, self.code = status, message, field, code
+
+
+def _json(data: Any, status: int = 200) -> HTTPResponse:
+    body = json.dumps(data, ensure_ascii=False, default=str)
+    return HTTPResponse(
+        body=body,
+        status=status,
+        headers={"Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store"},
+    )
+
+
+def _error(status: int, message: str, field: str | None = None, code: int = 2) -> HTTPResponse:
+    return _json({"error": mask(message), "field": field, "code": code}, status)
+
+
+_SERVICE_STATUS = {1: 502, 2: 422, 5: 409}
+
+
+def _service_status(exc: ServiceError) -> int:
+    return _SERVICE_STATUS.get(exc.code, 422)
+
+
+def _local(settings: Settings, when: datetime | None) -> str | None:
+    return f"{when.astimezone(settings.tz):%d.%m %H:%M}" if when else None
+
+
+def _read_json(path: Path) -> Any:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def make_app(ctx: GuiContext) -> Bottle:
+    app = Bottle()
+    bottle.BaseRequest.MEMFILE_MAX = 1024 * 1024
+
+    def media_token_ok() -> bool:
+        return hmac.compare_digest(str(request.query.get("t") or ""), ctx.token)
+
+    def api(fn: Callable[..., Any]) -> Callable[..., Any]:
+        @wraps(fn)
+        def wrapper(*args: Any, **kwargs: Any) -> Any:
+            if not hmac.compare_digest(request.get_header("X-RC-Token") or "", ctx.token):
+                return _error(403, "Нет доступа")
+            if request.method in ("POST", "PUT", "DELETE"):
+                ctype = (request.content_type or "").split(";")[0].strip()
+                if ctype != "application/json":
+                    return _error(400, "Нужен JSON")
+            try:
+                result = fn(*args, **kwargs)
+            except ApiError as exc:
+                return _error(exc.status, exc.message, exc.field, exc.code)
+            except ServiceError as exc:
+                return _error(_service_status(exc), exc.message, exc.field, exc.code)
+            except envfile.SettingsError as exc:
+                return _error(422, exc.message, exc.field)
+            except JobNotFound:
+                return _error(404, "Задача не найдена")
+            if isinstance(result, HTTPResponse):
+                return result
+            return _json(result, response.status_code)
+
+        return wrapper
+
+    def body() -> dict[str, Any]:
+        data = request.json
+        return data if isinstance(data, dict) else {}
+
+    def store() -> Store:
+        return Store(ctx.settings().db_path)
+
+    def get_job(s: Store, job_id: str) -> Job:
+        try:
+            return s.get_job(job_id)
+        except JobNotFound:
+            raise ApiError(404, f"Задача не найдена: {job_id}") from None
+
+    def spawn(op: worker.Op, args: dict[str, Any], job_id: str | None = None) -> dict[str, Any]:
+        run = worker.spawn(ctx.settings().data_dir, op, args, job_id, spawner=ctx.spawner)
+        return {"worker": worker_view(run)}
+
+    def busy_with(job_id: str) -> worker.WorkerRun | None:
+        for run in worker.list_runs(ctx.settings().data_dir):
+            if run.job_id == job_id and run.status in worker.ACTIVE and worker.pid_alive(run.pid):
+                return run
+        return None
+
+    # --- представления --------------------------------------------------------------
+
+    def worker_view(run: worker.WorkerRun) -> dict[str, Any]:
+        return {
+            "id": run.id,
+            "op": run.op,
+            "label": worker.LABELS.get(run.op, run.op),
+            "job_id": run.job_id,
+            "status": run.status,
+            "message": mask(run.message) if run.message else None,
+            "created_at": run.created_at,
+            "finished_at": run.finished_at,
+            "exit_code": run.exit_code,
+        }
+
+    def job_title(job: Job) -> str:
+        info = _read_json(job.job_dir / "source" / "info.json")
+        if isinstance(info, dict) and info.get("title"):
+            return str(info["title"])
+        return job.url
+
+    def source_duration(job: Job) -> float | None:
+        src = _read_json(job.job_dir / "source" / "source.json")
+        if isinstance(src, dict) and src.get("duration_s"):
+            return float(src["duration_s"])
+        return None
+
+    def effective_status(job: Job) -> str:
+        if job.status == JobStatus.RUNNING and not is_locked(job_lock_path(job.job_dir)):
+            return "interrupted"
+        return job.status.value
+
+    def job_summary(s: Store, job: Job, settings: Settings) -> dict[str, Any]:
+        status = effective_status(job)
+        pubs = s.job_publications(job.id)
+        out: dict[str, Any] = {
+            "id": job.id,
+            "title": job_title(job),
+            "url": job.url,
+            "mode": job.mode.value,
+            "created_at": job.created_at,
+            "created_local": _local(settings, job.created_at),
+            "status": status,
+            "status_label": STATUS_LABELS.get(status, status),
+            "current_stage": job.current_stage.value if job.current_stage else None,
+            "current_label": LABELS[job.current_stage] if job.current_stage else None,
+            "error": job.error,
+            "clips": len(list((job.job_dir / "clips").glob("clip_*.mp4"))),
+            "queued": sum(1 for p in pubs if p.status != PublicationStatus.REMOVED),
+            "published": sum(1 for p in pubs if p.status == PublicationStatus.PUBLISHED),
+            "progress": None,
+        }
+        if status == "running" and job.current_stage is not None:
+            prog = stage_progress(job.job_dir, job.current_stage)
+            out["progress"] = {
+                "stage": job.current_stage.value,
+                "label": LABELS[job.current_stage],
+                "index": job.current_stage.order + 1,
+                "total": len(STAGES),
+                "fraction": round(prog.fraction, 3) if prog else None,
+                "eta_s": eta_seconds(job.current_stage, prog, source_duration(job)),
+            }
+        return out
+
+    def media_url(job: Job, rel: str | None) -> str | None:
+        if not rel:
+            return None
+        return f"/media/{job.id}/{rel}?t={ctx.token}"
+
+    def thumb_url(job: Job, kind: str, n: int) -> str:
+        return f"/thumb/{job.id}/{kind}/{n}?t={ctx.token}"
+
+    def clips_view(job: Job) -> list[dict[str, Any]]:
+        report = _read_json(job.job_dir / "report.json")
+        clips: list[dict[str, Any]] = []
+        if isinstance(report, dict) and isinstance(report.get("clips"), list):
+            for c in report["clips"]:
+                clips.append(
+                    {
+                        "index": c.get("index"),
+                        "file": c.get("file"),
+                        "duration_s": c.get("duration_s"),
+                        "start_s": c.get("start_s"),
+                        "score": c.get("score"),
+                        "reason": c.get("reason"),
+                        "text": c.get("text", ""),
+                    }
+                )
+        else:
+            cand = _read_json(job.job_dir / "candidates.json") or {}
+            by_rank = {c.get("id"): c for c in cand.get("candidates", []) if isinstance(c, dict)}
+            for meta in sorted((job.job_dir / "clips").glob("clip_*.json")):
+                m = _read_json(meta) or {}
+                info = by_rank.get(m.get("candidate_id"), {})
+                clips.append(
+                    {
+                        "index": m.get("index"),
+                        "file": m.get("file"),
+                        "duration_s": m.get("duration_s"),
+                        "start_s": m.get("start_s"),
+                        "score": info.get("score"),
+                        "reason": info.get("reason"),
+                        "text": info.get("text", ""),
+                    }
+                )
+        for c in clips:
+            c["url"] = media_url(job, c.get("file"))
+            c["thumb"] = thumb_url(job, "clip", int(c.get("index") or 0))
+        return [c for c in clips if c.get("file") and (job.job_dir / c["file"]).exists()]
+
+    def reels_view(s: Store, job: Job) -> list[dict[str, Any]] | None:
+        from reelsclipper.stages.prepare import captions_path, load_assets, load_captions
+
+        if not captions_path(job).exists():
+            return None
+        captions = {c.index: c for c in load_captions(job).clips}
+        pubs = {p.clip_index: p for p in s.job_publications(job.id)}
+        out = []
+        for a in load_assets(job):
+            entry = captions.get(a.clip_index)
+            pub = pubs.get(a.clip_index)
+            out.append(
+                {
+                    "index": a.clip_index,
+                    "url": media_url(job, a.file),
+                    "cover": media_url(job, a.cover_preview),
+                    "hook": entry.hook if entry else a.hook,
+                    "text": entry.text if entry else a.caption,
+                    "hashtags": list(entry.hashtags) if entry else list(a.hashtags),
+                    "caption": a.caption,
+                    "source": "owner" if entry and entry.edited else a.text_source.value,
+                    "has_subtitles": a.has_subtitles,
+                    "duration_s": a.duration_s,
+                    "publication": pub_view(ctx.settings(), pub, job) if pub else None,
+                }
+            )
+        return out
+
+    def pub_view(
+        settings: Settings, p: Publication, job: Job | None, hook: str = "", caption: str = ""
+    ) -> dict[str, Any]:
+        when = p.published_at if p.status == PublicationStatus.PUBLISHED else p.slot_at
+        return {
+            "id": p.id,
+            "job_id": p.job_id,
+            "clip": p.clip_index,
+            "slot_at": p.slot_at,
+            "when_local": _local(settings, when),
+            "status": p.status.value,
+            "status_label": QUEUE_LABELS[p.status.value],
+            "hook": hook,
+            "caption_start": " ".join(caption.split())[:90],
+            "permalink": p.permalink,
+            "error": p.error,
+            "attempts": p.attempts,
+            "cover": thumb_url(job, "reel", p.clip_index) if job else None,
+            "job_title": job_title(job) if job else p.job_id,
+        }
+
+    def account_view(settings: Settings) -> dict[str, Any] | None:
+        acc = services.get_account(settings)
+        if acc is None:
+            return None
+        return {
+            "username": acc.username,
+            "type": TYPE_LABELS.get(acc.account_type.value, acc.account_type.value),
+            "status": acc.status.value,
+            "expires_at": acc.token_expires_at,
+            "expires_local": f"{acc.token_expires_at.astimezone(settings.tz):%d.%m.%Y}",
+            "expired": acc.token_expires_at <= ctx.now(),
+        }
+
+    def scheduler_view(settings: Settings, fresh: bool = False) -> dict[str, Any]:
+        cached = ctx._sched_cache
+        if cached and not fresh and time.monotonic() - cached[0] < SCHEDULER_TTL_S:
+            return cached[1]
+        try:
+            st = services.scheduler_state(settings)
+            data: dict[str, Any] = {
+                "installed": st.installed,
+                "kind": st.kind,
+                "kind_label": services.KIND_LABELS.get(st.kind, st.kind),
+                "last_pass": _local(settings, st.last_pass),
+                "next_publication": _local(
+                    settings, st.next_publication.slot_at if st.next_publication else None
+                ),
+                "error": None,
+            }
+        except Exception as exc:  # планировщик ОС недоступен: окно не падает
+            data = {
+                "installed": False,
+                "kind": None,
+                "kind_label": None,
+                "last_pass": None,
+                "next_publication": None,
+                "error": str(exc)[:200],
+            }
+        ctx._sched_cache = (time.monotonic(), data)
+        return data
+
+    # --- страница и медиа -----------------------------------------------------------
+
+    @app.get("/")
+    def index() -> Any:
+        html = (STATIC / "index.html").read_text(encoding="utf-8")
+        response.set_header("Cache-Control", "no-store")
+        response.content_type = "text/html; charset=utf-8"
+        return html.replace("__RC_TOKEN__", ctx.token)
+
+    @app.get("/static/<name>")
+    def static(name: str) -> Any:
+        if name not in ("app.js", "app.css", "icon.png"):
+            return _error(404, "Нет такого файла")
+        if name == "icon.png":
+            return static_file(ICON_PNG.name, root=str(ICON_PNG.parent))
+        with resources.as_file(STATIC / name) as path:
+            return static_file(path.name, root=str(path.parent))
+
+    @app.get("/media/<job_id>/<rel:path>")
+    def media(job_id: str, rel: str) -> Any:
+        if not media_token_ok():
+            return _error(403, "Нет доступа")
+        with store() as s:
+            try:
+                job = s.get_job(job_id)
+            except JobNotFound:
+                return _error(404, "Задача не найдена")
+        root = job.job_dir.resolve()
+        target = (root / rel).resolve()
+        if not target.is_relative_to(root) or not target.is_file():
+            return _error(404, "Файл не найден")
+        return static_file(str(target.relative_to(root)), root=str(root))
+
+    @app.get("/thumb/<job_id>/<kind>/<n:int>")
+    def thumb(job_id: str, kind: str, n: int) -> Any:
+        if not media_token_ok():
+            return _error(403, "Нет доступа")
+        with store() as s:
+            try:
+                job = s.get_job(job_id)
+            except JobNotFound:
+                return _error(404, "Задача не найдена")
+        path = ensure_thumb(job, kind, n)
+        if path is None:
+            return _error(404, "Превью нет")
+        return static_file(path.name, root=str(path.parent), mimetype="image/jpeg")
+
+    # --- состояние ------------------------------------------------------------------
+
+    @app.get("/api/state")
+    @api
+    def state() -> dict[str, Any]:
+        settings = ctx.settings()
+        worker.reap(settings.data_dir)
+        runs = worker.list_runs(settings.data_dir)
+        active = [r for r in runs if r.status in worker.ACTIVE]
+        jobs: list[dict[str, Any]] = []
+        if settings.db_path.exists():
+            with store() as s:
+                jobs = [job_summary(s, j, settings) for j in s.list_jobs(JOB_LIMIT)]
+        account = account_view(settings)
+        warnings = []
+        if account and (account["status"] != "active" or account["expired"]):
+            warnings.append("Доступ к Instagram истёк или отключён: переподключи аккаунт")
+        return {
+            "busy": bool(active) or any(j["status"] == "running" for j in jobs),
+            "workers": [worker_view(r) for r in active + [r for r in runs if r not in active][:10]],
+            "jobs": jobs,
+            "account": account,
+            "scheduler": scheduler_view(settings),
+            "warnings": warnings,
+            "now": ctx.now(),
+        }
+
+    @app.get("/api/doctor")
+    @api
+    def doctor() -> list[dict[str, Any]]:
+        settings = ctx.settings()
+        checks = services.doctor_checks(settings, ctx.adapters_factory(settings))
+        out = [{"name": c.name, "status": c.status, "text": c.text} for c in checks]
+        acc = account_view(settings)
+        out.append(
+            {
+                "name": "instagram",
+                "status": "ok"
+                if acc and acc["status"] == "active" and not acc["expired"]
+                else "warn",
+                "text": f"Instagram: @{acc['username']}, доступ до {acc['expires_local']}"
+                if acc
+                else "Instagram не подключён: раздел Instagram",
+            }
+        )
+        sch = scheduler_view(settings, fresh=True)
+        out.append(
+            {
+                "name": "scheduler",
+                "status": "ok" if sch["installed"] else "warn",
+                "text": "Автопубликация включена"
+                if sch["installed"]
+                else "Автопубликация выключена: раздел Публикации",
+            }
+        )
+        return out
+
+    # --- задачи (US1, US3) ----------------------------------------------------------
+
+    @app.get("/api/jobs")
+    @api
+    def jobs_list() -> list[dict[str, Any]]:
+        settings = ctx.settings()
+        if not settings.db_path.exists():
+            return []
+        with store() as s:
+            return [job_summary(s, j, settings) for j in s.list_jobs(200)]
+
+    @app.post("/api/jobs")
+    @api
+    def jobs_create() -> dict[str, Any]:
+        data = body()
+        url = str(data.get("url") or "").strip()
+        parsed = urlparse(url)
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            raise ApiError(400, "Это не похоже на ссылку на ролик", "url")
+        result = spawn(
+            "run", {"url": url, "pick": bool(data.get("pick")), "new": bool(data.get("new"))}
+        )
+        response.status = 202
+        return result
+
+    @app.get("/api/jobs/<job_id>")
+    @api
+    def job_detail(job_id: str) -> dict[str, Any]:
+        settings = ctx.settings()
+        with store() as s:
+            job = get_job(s, job_id)
+            out = job_summary(s, job, settings)
+            out["stages"] = [
+                {
+                    "stage": r.stage.value,
+                    "label": LABELS[r.stage],
+                    "status": r.status.value,
+                    "error": r.error,
+                    "started_at": r.started_at,
+                    "finished_at": r.finished_at,
+                }
+                for r in s.get_stages(job.id)
+            ]
+            out["clips"] = clips_view(job)
+            out["reels"] = reels_view(s, job)
+            out["prepared"] = s.stage_is_done(job, Stage.PREPARE)
+            out["in_queue"] = out["queued"] > 0
+            out["duration_s"] = source_duration(job)
+            out["folder"] = str(job.job_dir)
+            run = busy_with(job.id)
+            out["worker"] = worker_view(run) if run else None
+            last = [r for r in worker.list_runs(settings.data_dir) if r.job_id == job.id]
+            out["last_worker"] = worker_view(last[0]) if last else None
+        return out
+
+    @app.post("/api/jobs/<job_id>/resume")
+    @api
+    def job_resume(job_id: str) -> dict[str, Any]:
+        with store() as s:
+            job = get_job(s, job_id)
+            if effective_status(job) == "running" or busy_with(job.id):
+                raise ApiError(409, "Задача уже идёт")
+        response.status = 202
+        return spawn("resume", {}, job_id)
+
+    @app.post("/api/jobs/<job_id>/stages/<name>")
+    @api
+    def job_stage(job_id: str, name: str) -> dict[str, Any]:
+        try:
+            stage = Stage(name)
+        except ValueError:
+            raise ApiError(404, f"Нет такого этапа: {name}") from None
+        with store() as s:
+            job = get_job(s, job_id)
+            if effective_status(job) == "running" or busy_with(job.id):
+                raise ApiError(409, "Задача уже идёт")
+        response.status = 202
+        return spawn("stage", {"stage": stage.value, "force": bool(body().get("force"))}, job_id)
+
+    @app.post("/api/jobs/<job_id>/reveal")
+    @api
+    def job_reveal(job_id: str) -> HTTPResponse:
+        with store() as s:
+            job = get_job(s, job_id)
+        (ctx.opener or open_folder)(job.job_dir)
+        return HTTPResponse(status=204)
+
+    @app.get("/api/jobs/<job_id>/candidates")
+    @api
+    def job_candidates(job_id: str) -> dict[str, Any]:
+        with store() as s:
+            job = get_job(s, job_id)
+        data = _read_json(job.job_dir / "candidates.json")
+        if not isinstance(data, dict):
+            raise ApiError(404, "Кандидатов ещё нет")
+        items = sorted(
+            (c for c in data.get("candidates", []) if isinstance(c, dict)),
+            key=lambda c: int(c.get("rank", 0)),
+        )
+        return {
+            "n_clips": data.get("n_clips"),
+            "min": MIN_CLIPS,
+            "max": MAX_CLIPS,
+            "source": media_url(job, "source/video.mp4"),
+            "candidates": [
+                {
+                    "rank": c.get("rank"),
+                    "start_s": c.get("start_s"),
+                    "end_s": c.get("end_s"),
+                    "score": c.get("score"),
+                    "reason": c.get("reason"),
+                    "text": c.get("text", ""),
+                    "confidence": c.get("confidence"),
+                    "selected": bool(c.get("selected")),
+                }
+                for c in items
+            ],
+        }
+
+    @app.post("/api/jobs/<job_id>/pick")
+    @api
+    def job_pick(job_id: str) -> dict[str, Any]:
+        data = body()
+        with store() as s:
+            job = get_job(s, job_id)
+            if busy_with(job.id):
+                raise ApiError(409, "Задача уже идёт")
+        cand = _read_json(job.job_dir / "candidates.json")
+        if not isinstance(cand, dict):
+            raise ApiError(409, "Кандидатов ещё нет: дождись этапа выбора моментов")
+        if data.get("default"):
+            response.status = 202
+            return spawn("pick", {"default": True}, job_id)
+        k = len(cand.get("candidates", []))
+        try:
+            ranks = sorted({int(x) for x in data.get("select") or []})
+        except (TypeError, ValueError):
+            raise ApiError(400, "Номера кандидатов должны быть числами", "select") from None
+        if not MIN_CLIPS <= len(ranks) <= MAX_CLIPS:
+            raise ApiError(
+                422,
+                f"Нужно выбрать от {MIN_CLIPS} до {MAX_CLIPS} клипов, выбрано: {len(ranks)}",
+                "select",
+            )
+        if any(not 1 <= r <= k for r in ranks):
+            raise ApiError(422, f"Номера кандидатов от 1 до {k}", "select")
+        response.status = 202
+        return spawn("pick", {"select": ranks}, job_id)
+
+    @app.get("/api/workers/<worker_id>/log")
+    @api
+    def worker_log(worker_id: str) -> dict[str, Any]:
+        settings = ctx.settings()
+        if worker.read(settings.data_dir, worker_id) is None:
+            raise ApiError(404, "Нет такой операции")
+        path = worker.log_path(settings.data_dir, worker_id)
+        lines = (
+            path.read_text(encoding="utf-8", errors="replace").splitlines() if path.exists() else []
+        )
+        return {"lines": [mask(x) for x in lines[-200:]]}
+
+    # --- публикации (US2) -----------------------------------------------------------
+
+    @app.post("/api/jobs/<job_id>/prepare")
+    @api
+    def job_prepare(job_id: str) -> dict[str, Any]:
+        with store() as s:
+            job = get_job(s, job_id)
+            if busy_with(job.id) or effective_status(job) == "running":
+                raise ApiError(409, "Задача уже идёт")
+            if not s.stage_is_done(job, Stage.METADATA):
+                raise ApiError(409, "Сначала дождись готовых клипов")
+        response.status = 202
+        return spawn("prepare", {"force": bool(body().get("force"))}, job_id)
+
+    @app.put("/api/jobs/<job_id>/clips/<n:int>/caption")
+    @api
+    def clip_caption(job_id: str, n: int) -> dict[str, Any]:
+        data = body()
+        tags = data.get("tags")
+        if tags is not None and not isinstance(tags, list):
+            raise ApiError(400, "Хэштеги списком", "tags")
+        with store() as s:
+            job = get_job(s, job_id)
+            if busy_with(job.id):
+                raise ApiError(409, "Задача сейчас занята, подожди")
+            try:
+                entry = services.update_caption(
+                    s,
+                    job,
+                    n,
+                    hook=data.get("hook"),
+                    text=data.get("text"),
+                    tags=[str(t) for t in tags] if tags is not None else None,
+                )
+            except ServiceError as exc:
+                status = 409 if "опубликован" in exc.message else 422
+                raise ApiError(status, exc.message, exc.field) from None
+        response.status = 202
+        out = spawn("caption", {"clip": n}, job_id)
+        out["caption"] = entry.model_dump(mode="json")
+        return out
+
+    @app.post("/api/jobs/<job_id>/queue")
+    @api
+    def job_queue(job_id: str) -> dict[str, Any]:
+        settings = ctx.settings()
+        with store() as s:
+            job = get_job(s, job_id)
+            try:
+                added = services.queue_add(s, settings, job, ctx.now())
+            except ServiceError as exc:
+                raise ApiError(409, exc.message) from None
+            if not added:
+                raise ApiError(409, "Задача уже в очереди")
+            return {"added": [pub_view(settings, p, job) for p in added]}
+
+    @app.get("/api/queue")
+    @api
+    def queue() -> list[dict[str, Any]]:
+        settings = ctx.settings()
+        if not settings.db_path.exists():
+            return []
+        with store() as s:
+            pubs = services.list_plan(s, str(request.query.get("all") or "0") == "1")
+            return [
+                pub_view(settings, r["pub"], r["job"], str(r["hook"] or ""), str(r["caption"]))
+                for r in services.plan_rows(s, pubs)
+            ]
+
+    def _pub_action(fn: Callable[[Store, Settings], Publication]) -> dict[str, Any]:
+        settings = ctx.settings()
+        with store() as s:
+            pub = fn(s, settings)
+            job = None
+            with contextlib.suppress(JobNotFound):
+                job = s.get_job(pub.job_id)
+            return pub_view(settings, pub, job)
+
+    @app.post("/api/queue/<pub_id:int>/move")
+    @api
+    def queue_move(pub_id: int) -> dict[str, Any]:
+        when = str(body().get("when") or "")
+        return _pub_action(lambda s, st: services.queue_move(s, st, pub_id, when, ctx.now()))
+
+    @app.post("/api/queue/<pub_id:int>/remove")
+    @api
+    def queue_remove(pub_id: int) -> dict[str, Any]:
+        return _pub_action(lambda s, st: services.queue_remove(s, pub_id))
+
+    @app.post("/api/queue/<pub_id:int>/restore")
+    @api
+    def queue_restore(pub_id: int) -> dict[str, Any]:
+        return _pub_action(lambda s, st: services.queue_restore(s, st, pub_id, ctx.now()))
+
+    @app.post("/api/queue/<pub_id:int>/retry")
+    @api
+    def queue_retry(pub_id: int) -> dict[str, Any]:
+        return _pub_action(lambda s, st: services.queue_retry(s, pub_id, ctx.now()))
+
+    @app.post("/api/queue/<pub_id:int>/now")
+    @api
+    def queue_now(pub_id: int) -> dict[str, Any]:
+        settings = ctx.settings()
+        existing = worker.find_active(settings.data_dir, "publish_now", pub=pub_id)
+        if existing is not None:
+            response.status = 202
+            return {"worker": worker_view(existing)}
+        with store() as s:
+            pub = services.get_pub(s, pub_id)
+            services.ensure_editable(pub)
+            acc = s.get_account()
+            if acc is None or acc.status.value != "active":
+                raise ApiError(409, "Instagram не подключён: раздел Instagram", code=5)
+        response.status = 202
+        return spawn("publish_now", {"pub": pub_id}, pub.job_id)
+
+    # --- Instagram и планировщик (US2) ----------------------------------------------
+
+    @app.get("/api/ig")
+    @api
+    def ig() -> dict[str, Any]:
+        settings = ctx.settings()
+        account = account_view(settings)
+        quota = None
+        problem = None
+        if account is not None:
+            try:
+                _, used, total = services.ig_check(settings, ctx.client_factory, ctx.now())
+                quota = {"used": used, "total": total}
+            except ServiceError as exc:
+                problem = exc.message.replace(
+                    ": reelsclipper ig login", ". Подключи Instagram заново"
+                )
+        return {
+            "account": account,
+            "quota": quota,
+            "problem": problem,
+            "can_store_secret": can_store(),
+        }
+
+    @app.post("/api/ig/login")
+    @api
+    def ig_login() -> dict[str, Any]:
+        token = str(body().get("token") or "")
+        settings = ctx.settings()
+        try:
+            account, resumed = services.ig_login(settings, token, ctx.client_factory, ctx.now())
+        except ServiceError as exc:
+            status = 422 if exc.code == 2 else 401 if exc.field == "token" else 502
+            raise ApiError(status, exc.message, exc.field, exc.code) from None
+        del token
+        return {"account": account_view(settings), "resumed": resumed, "username": account.username}
+
+    @app.post("/api/ig/logout")
+    @api
+    def ig_logout() -> dict[str, Any]:
+        return {"paused": services.ig_logout(ctx.settings())}
+
+    @app.get("/api/scheduler")
+    @api
+    def scheduler_get() -> dict[str, Any]:
+        return scheduler_view(ctx.settings(), fresh=True)
+
+    @app.post("/api/scheduler")
+    @api
+    def scheduler_set() -> dict[str, Any]:
+        settings = ctx.settings()
+        if bool(body().get("enabled")):
+            services.scheduler_install(settings)
+        else:
+            services.scheduler_uninstall(settings)
+        return scheduler_view(settings, fresh=True)
+
+    # --- настройки (US4) ------------------------------------------------------------
+
+    @app.get("/api/settings")
+    @api
+    def settings_get() -> dict[str, Any]:
+        settings = ctx.settings()
+        return {
+            "values": envfile.current(settings),
+            "env_path": str(envfile.env_path(ctx.workdir)),
+            "whisper_models": list(envfile.WHISPER_MODELS),
+        }
+
+    @app.put("/api/settings")
+    @api
+    def settings_put() -> dict[str, Any]:
+        settings = ctx.settings()
+        patch = {k: v for k, v in body().items() if k in envfile.PATCHABLE}
+        envfile.write_patch(envfile.env_path(ctx.workdir), patch, envfile.current(settings))
+        ctx._sched_cache = None
+        return {"values": envfile.current(ctx.settings())}
+
+    return app
+
+
+def open_folder(path: Path) -> None:
+    """Открыть папку в Finder / Проводнике / файловом менеджере."""
+    if sys.platform == "darwin":
+        cmd = ["open", str(path)]
+    elif sys.platform == "win32":
+        cmd = ["explorer", str(path)]
+    else:
+        cmd = ["xdg-open", str(path)]
+    subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def ensure_thumb(job: Job, kind: str, n: int) -> Path | None:
+    """Кадр-превью клипа (1 с) или обложка Reel; делается один раз ffmpeg-ом."""
+    if kind == "reel":
+        from reelsclipper.stages.prepare import load_asset
+
+        asset = load_asset(job, n)
+        if asset is None:
+            kind = "clip"
+        else:
+            cover = job.job_dir / asset.cover_preview
+            return cover if cover.is_file() else None
+    if kind != "clip":
+        return None
+    files = sorted((job.job_dir / "clips").glob(f"clip_{n:02d}_*.mp4"))
+    if not files:
+        return None
+    out = job.job_dir / "work" / "thumbs" / f"clip_{n:02d}.jpg"
+    if out.is_file() and out.stat().st_mtime >= files[0].stat().st_mtime:
+        return out
+    ffmpeg = shutil.which("ffmpeg")
+    if ffmpeg is None:
+        return None
+    out.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out.with_suffix(".tmp.jpg")
+    cmd = [
+        ffmpeg,
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-y",
+        "-ss",
+        "1",
+        "-i",
+        str(files[0]),
+        "-frames:v",
+        "1",
+        "-vf",
+        "scale=360:-2",
+        "-q:v",
+        "4",
+        str(tmp),
+    ]
+    if sys.platform != "win32" and shutil.which("nice"):
+        cmd = ["nice", "-n", "10", *cmd]
+    try:
+        subprocess.run(cmd, check=True, timeout=30, capture_output=True)
+    except (subprocess.SubprocessError, OSError):
+        return None
+    tmp.replace(out)
+    return out

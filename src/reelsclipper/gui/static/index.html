@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="rc-token" content="__RC_TOKEN__">
+  <meta name="color-scheme" content="light dark">
+  <title>ReelsClipper</title>
+  <link rel="icon" href="/static/icon.png">
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+  <div class="app">
+    <nav class="side" aria-label="Разделы">
+      <div class="brand"><img src="/static/icon.png" alt=""><span>ReelsClipper</span></div>
+      <a href="#/jobs" data-nav="jobs">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="3" width="10" height="18" rx="2.5"/><path d="M10.5 9.5v5l4-2.5z" class="fill"/></svg>
+        <span>Задачи</span>
+      </a>
+      <a href="#/queue" data-nav="queue">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="15" rx="2.5"/><path d="M3.5 9.5h17M8 3v4M16 3v4"/></svg>
+        <span>Публикации</span>
+      </a>
+      <a href="#/ig" data-nav="ig">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="3.5" width="17" height="17" rx="5"/><circle cx="12" cy="12" r="4"/><circle cx="17" cy="7" r="1" class="fill"/></svg>
+        <span>Instagram</span>
+      </a>
+      <a href="#/settings" data-nav="settings">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg>
+        <span>Настройки</span>
+      </a>
+      <div class="side-foot" id="side-foot"></div>
+    </nav>
+    <main id="main" tabindex="-1"></main>
+  </div>
+  <div id="banner" class="banner" hidden></div>
+  <div id="modal" class="modal" hidden></div>
+  <div id="toasts" class="toasts" aria-live="polite"></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>

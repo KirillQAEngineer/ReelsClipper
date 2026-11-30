@@ -89,9 +89,27 @@ metadata -> prepare   субтитры 2–4 слова (ASS, libass) + хук �
 ```
 src/reelsclipper/
   __main__.py     [+] python -m reelsclipper
-  cli.py          [+] Typer: run [--pick] [--new], pick, status [--json], jobs, stage [--force],
-                      doctor, caption, ig login/status/logout, queue add/list/move/remove/
-                      restore/retry/now, publish --due; коды 0/1/2/3/4/5/130
+  cli.py          [+] Typer: run [--pick] [--new], resume, pick, status [--json], jobs,
+                      stage [--force], doctor, caption, ig login/status/logout, queue add/list/
+                      move/remove/restore/retry/now, publish --due, gui, app install/uninstall;
+                      коды 0/1/2/3/4/5/130
+  services.py     [003] общая логика CLI и окна: задачи, Instagram, очередь, описания,
+                      планировщик, doctor; возвращает данные, ServiceError(message, code, field)
+  locks.py        [003] файловые замки (fcntl/msvcrt): heavy.lock воркеров, publish.lock,
+                      замок задачи work/.running.lock на время Pipeline.run
+  worker.py       [003] фоновые операции окна: python -m reelsclipper.worker <id>, nice 10,
+                      очередь тяжёлых через heavy.lock, запись workers/<id>.json и лог с маской
+                      токена; внутри та же команда CLI, поэтому результат как в терминале
+  progress.py     [003] прогресс этапа и «≈ N мин» по событиям <stage>.progress в job.log
+  envfile.py      [003] правка .env из окна: только разрешённые поля, проверка через Settings,
+                      атомарная запись с сохранением остальных строк
+  gui/            [003] окно:
+    server.py         bottle-приложение на 127.0.0.1: /api/* (токен сессии), /media, /thumb
+    app.py            окно pywebview (Cocoa + WKWebView) или --browser; имя и иконка в Dock
+    single.py         один экземпляр: gui.lock + сокет gui.sock, второй запуск показывает окно
+    bundle.py         ReelsClipper.app в ~/Applications (Info.plist, скрипт запуска .venv)
+    demo.py           демо-задачи для --demo (настоящий конвейер на фейках, без сети)
+    static/           index.html, app.css, app.js: 4 раздела, светлая и тёмная тема
   publisher.py    [002] очередь (queue_job, пауза), проход publish --due: блокировка
                       publish.lock, продление токена, восстановление, шаги R2, повторы
   secrets.py      [002] токен в keyring с фолбэком на .env, маскирование в логах
@@ -109,7 +127,8 @@ src/reelsclipper/
                       режим pick: waiting_selection и accept_selection (сброс render..report);
                       возобновление: зависшие running → failed «Прервано», готовые клипы
                       при перезапуске нарезки не пересоздаются
-  assets/         [+] шрифт Montserrat ExtraBold (OFL) для субтитров и хука, SHA-256
+  assets/         [+] шрифт Montserrat ExtraBold (OFL) для субтитров и хука, SHA-256;
+                      иконка приложения icon.png/icon.icns (scripts/make_icon.py) [003]
   core/           [+] чистая логика без I/O, покрытие ≥ 80%:
     subtitles.py      [002] фрагменты 2–4 слова, перенос, ASS со стилями Sub и Hook
     caption.py        [002] проверка ответа LLM, шаблон, хэштеги, лимиты Instagram
@@ -145,6 +164,14 @@ tests/
                       нехватка места, брак метаданных,
                       вертикальный и немой ролик; test_real_models (маркер models):
                       настоящие faster-whisper, Ollama и YuNet, только на ПК владельца
+  gui_client.py   [003] вызов WSGI-приложения окна без сервера
+  contract/test_gui_api.py      [003] весь HTTP API окна на фейках
+  integration/test_gui_worker.py [003] воркер даёт те же клипы, что CLI; «сейчас» публикует один раз
+  gui/            [003] smoke в браузере (маркер gui, вне CI): все разделы, обе темы, без
+                      ошибок консоли; скриншоты в tests/gui/out/
+scripts/
+  make_icon.py    [003] генерация иконки (uv run --with pillow)
+  measure_idle.py [003] CPU и память окна в простое (uv run --with psutil)
 ```
 
 `core/` не знает о внешних инструментах, `adapters/` прячут их за узкими интерфейсами,
@@ -176,7 +203,7 @@ tests/
 
 ## Способы взаимодействия
 
-Только командная строка (полный контракт:
+Окно `ReelsClipper.app` (фича 003, раздел ниже) или командная строка (полный контракт:
 [`contracts/cli.md`](../specs/001-link-to-clips/contracts/cli.md)):
 
 | Команда | Что делает |
@@ -194,6 +221,9 @@ tests/
 | `reelsclipper publish --due` | один проход планировщика (его вызывает ОС каждые 5 минут) |
 | `reelsclipper scheduler install [--dry-run]` / `uninstall` / `status` | автозапуск публикации каждые 5 минут, последний проход, ближайшая публикация |
 | `reelsclipper doctor` | проверка ffmpeg (и libass), шрифта, Ollama, моделей, места |
+| `reelsclipper resume [задача]` | продолжить задачу с первого незавершённого этапа без вопросов (фича 003) |
+| `reelsclipper gui [--browser] [--demo] [--port N]` | открыть окно; `--browser` в браузере, `--demo` на демо-данных |
+| `reelsclipper app install` / `app uninstall` | поставить или убрать ReelsClipper.app в ~/Applications (macOS) |
 
 Настройки через переменные `REELSCLIPPER_*` или `.env` (папка задач, модели Whisper и
 Ollama, уведомления). Ollama принимается только по локальному адресу.
@@ -201,7 +231,8 @@ Ollama, уведомления). Ollama принимается только по
 Контракт команд публикации: [`contracts/cli.md`](../specs/002-instagram-publishing/contracts/cli.md).
 Код выхода 5: публиковать нельзя (аккаунт не подключён, доступ истёк, нет права).
 Лог проходов: `<data_dir>/publish.log`, отметка последнего прохода `<data_dir>/publish.last`.
-Графический интерфейс: будущая фича.
+Контракт окна: [`contracts/gui-api.md`](../specs/003-desktop-gui/contracts/gui-api.md),
+экраны: [`contracts/screens.md`](../specs/003-desktop-gui/contracts/screens.md).
 
 ## CI/CD
 
@@ -209,14 +240,15 @@ Ollama, уведомления). Ollama принимается только по
 GitHub Actions на ubuntu-latest, ffmpeg из apt, `uv sync --locked` (Python 3.12 из
 `.python-version`), затем `ruff check`, `ruff format --check`, `mypy src` (strict),
 проверка, что ffmpeg собран с libass (фильтр `ass` для субтитров),
-`pytest -m "not models and not instagram" --cov=reelsclipper.core --cov-fail-under=80`.
+`pytest -m "not models and not instagram and not gui" --cov=reelsclipper.core --cov-fail-under=80`.
 Тесты не ходят в сеть и не скачивают модели (декодер faster-whisper проверяется без модели,
 это ловит несовместимую версию `av`, она ограничена `av<17`); тест с настоящими моделями запускается
 вручную: `uv run pytest -m models -s`, боевая публикация в Instagram тоже только вручную
-(`-m instagram`). Зелёный CI обязателен перед merge
+(`-m instagram`). Smoke окна в браузере (`-m gui`) требует node с Playwright и запускается
+вручную или в облачной сессии. Зелёный CI обязателен перед merge
 (конституция, принцип VI). Релизов и деплоя нет: приложение ставится на ПК из git.
 
-## Приложение для ПК (фича 003, план)
+## Приложение для ПК (фича 003)
 
 Окно ReelsClipper поверх того же ядра: pywebview (нативное окно Cocoa с системным
 WKWebView), интерфейс на HTML/CSS/JS без сборки в `src/reelsclipper/gui/static/`. Решения:
@@ -232,3 +264,10 @@ ReelsClipper.app (~/Applications, скрипт запускает .venv прое
                            data_dir/workers/<id>.json), живут после закрытия окна
   интерфейс опрашивает /api/state: 1 с при работе, 15 с в простое, не опрашивает свернутым
 ```
+
+Задачи, запущенные из терминала, видны в окне как идущие: пока идёт `Pipeline.run`, задача
+держит замок `work/.running.lock`. Задача в статусе «идёт» без замка показывается как
+прерванная с кнопкой «Продолжить» (`reelsclipper resume`).
+
+Установка: `uv run reelsclipper app install`, затем ReelsClipper в Launchpad или
+`~/Applications`. Нагрузка в простое: `uv run --with psutil python scripts/measure_idle.py`.

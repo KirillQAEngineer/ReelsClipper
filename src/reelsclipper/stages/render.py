@@ -255,6 +255,7 @@ def run(job: Job, ctx: StageContext) -> list[Path]:
             stale.unlink()
     outputs: list[Path] = []
     for index, cand in enumerate(selected, start=1):
+        ctx.log.info("render.progress", STAGE, done=index - 1, total=len(selected))
         speech = [
             (w.start - cand.start_s, w.end - cand.start_s)
             for w in words
