@@ -148,7 +148,7 @@ description: "Задачи реализации фичи 002 «Публикац�
 - [x] T048 [P] Обновить `README.md`: статус фичи 002, подключение Instagram (кратко, со ссылкой на quickstart), команды очереди, предупреждение о правах на ролики
 - [x] T049 [P] Боевой тест `tests/integration/test_real_instagram.py` (маркер `instagram`): `ig status`, публикация одного Reel в аккаунт владельца, проверка permalink; запускается только вручную на ПК владельца
 - [x] T050 Покрытие `core/` ≥ 80%, ruff, mypy, полный прогон `pytest -m "not models and not instagram"`; `graphify update .`
-- [ ] T051 Приёмка на ПК владельца по [quickstart.md](quickstart.md) через Remote Control: подключение аккаунта, `stage prepare` на задаче 001, публикация одного Reel, установка планировщика; итоги в `specs/002-instagram-publishing/checklists/acceptance.md`
+- [ ] T051 (отложено до GUI, решение владельца 30.11.2026, см. [checklists/acceptance.md](checklists/acceptance.md)) Приёмка на ПК владельца по [quickstart.md](quickstart.md) через Remote Control: подключение аккаунта, `stage prepare` на задаче 001, публикация одного Reel, установка планировщика; итоги в `specs/002-instagram-publishing/checklists/acceptance.md`
 
 ---
 
