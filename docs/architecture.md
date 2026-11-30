@@ -269,5 +269,7 @@ ReelsClipper.app (~/Applications, скрипт запускает .venv прое
 держит замок `work/.running.lock`. Задача в статусе «идёт» без замка показывается как
 прерванная с кнопкой «Продолжить» (`reelsclipper resume`).
 
-Установка: `uv run reelsclipper app install`, затем ReelsClipper в Launchpad или
-`~/Applications`. Нагрузка в простое: `uv run --with psutil python scripts/measure_idle.py`.
+Установка: `uv run reelsclipper app install` (заодно прогревает байткод окна, чтобы
+первый запуск не тратил секунды на компиляцию), затем ReelsClipper в Launchpad или
+`~/Applications`. Нагрузка в простое: `uv run --with psutil python scripts/measure_idle.py` (окно, его
+дочерние процессы и XPC-процессы WebKit, запущенные вместе с ним).
