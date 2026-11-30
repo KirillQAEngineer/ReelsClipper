@@ -14,3 +14,6 @@ __pycache__/
 .ruff_cache/
 .coverage
 htmlcov/
+
+# Скриншоты smoke-теста окна (tests/gui/test_smoke.py)
+tests/gui/out/

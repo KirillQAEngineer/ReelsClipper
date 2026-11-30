@@ -24,7 +24,7 @@
 |---|---|---|---|
 | 001 | От ссылки до готовых клипов: загрузка, поиск моментов, 5–10 клипов 9:16, замена метаданных, отчёт | готова, принята | [`spec.md`](specs/001-link-to-clips/spec.md), [`plan.md`](specs/001-link-to-clips/plan.md), [`tasks.md`](specs/001-link-to-clips/tasks.md), [`quickstart.md`](specs/001-link-to-clips/quickstart.md) |
 | 002 | Публикация Reels в Instagram по расписанию: вшитые субтитры, обложка с заголовком, описание, очередь и догон пропущенного | готово в коде (US1–US3); приёмка на ПК владельца отложена до GUI | [`spec.md`](specs/002-instagram-publishing/spec.md), [`plan.md`](specs/002-instagram-publishing/plan.md), [`tasks.md`](specs/002-instagram-publishing/tasks.md), [`quickstart.md`](specs/002-instagram-publishing/quickstart.md) |
-| 003 | Минималистичное приложение для Mac: окно с задачами, клипами, подготовкой, очередью публикаций, входом в Instagram и настройками | задачи (42, в работе MVP) | [`spec.md`](specs/003-desktop-gui/spec.md), [`plan.md`](specs/003-desktop-gui/plan.md), [`tasks.md`](specs/003-desktop-gui/tasks.md), [`quickstart.md`](specs/003-desktop-gui/quickstart.md) |
+| 003 | Минималистичное приложение для Mac: окно с задачами, клипами, подготовкой, очередью публикаций, входом в Instagram и настройками | реализовано (US1–US5); совместная приёмка 001+002+003 на Mac впереди | [`spec.md`](specs/003-desktop-gui/spec.md), [`plan.md`](specs/003-desktop-gui/plan.md), [`tasks.md`](specs/003-desktop-gui/tasks.md), [`quickstart.md`](specs/003-desktop-gui/quickstart.md) |
 
 Архитектура, папка задачи, способы взаимодействия и CI/CD: [`docs/architecture.md`](docs/architecture.md).
 
@@ -55,6 +55,16 @@ ollama pull qwen2.5:3b       # локальная LLM (необязательн�
 uv run reelsclipper doctor   # проверка ffmpeg, Ollama, моделей, места на диске
 uv run reelsclipper run "https://youtu.be/..."
 ```
+
+Приложение для Mac (фича 003): `uv run reelsclipper app install` кладёт `ReelsClipper.app`
+в `~/Applications` (запускается из Launchpad или Dock). В окне четыре раздела: «Задачи»
+(вставить ссылку, «Нарезать», этапы с оценкой времени, клипы с плеером, выбор моментов,
+подготовка Reels и правка описаний), «Публикации» (план очереди, перенос, «Опубликовать
+сейчас», автопубликация вкл/выкл), «Instagram» (подключение по ключу, ключ хранится в
+Keychain) и «Настройки» (время публикаций, хэштеги, папка задач, модель речи, проверка
+окружения). Тяжёлая работа идёт в фоне с пониженным приоритетом и не прерывается при
+закрытии окна. Без установки: `uv run reelsclipper gui`; в браузере `--browser`,
+демо-данные `--demo`. Всё, что делает окно, доступно и командами ниже.
 
 Reels для Instagram (фича 002): после нарезки этап «Подготовка» кладёт в
 `publish/` папки задачи Reels с крупными субтитрами по 2–4 слова, заголовком-хуком в первые
@@ -95,7 +105,8 @@ Meta вводится скрыто и хранится в Keychain), потом 
 
 ```bash
 uv run ruff check . && uv run ruff format --check . && uv run mypy src
-uv run pytest -m "not models" --cov=reelsclipper.core --cov-fail-under=80
+uv run pytest -m "not models and not instagram and not gui" --cov=reelsclipper.core --cov-fail-under=80
+uv run pytest -m gui          # smoke окна в браузере, нужен node с Playwright
 ```
 
 С настоящими моделями (нужен запущенный Ollama; модели Whisper и YuNet скачаются в кэш):
@@ -119,7 +130,8 @@ CLAUDE.md           правила для агента
 .github/workflows/ci.yml          CI: ruff, mypy, pytest + покрытие core/
 pyproject.toml, uv.lock           пакет reelsclipper и зависимости
 .env.example        все настройки REELSCLIPPER_* с комментариями
-src/reelsclipper/   код приложения (см. docs/architecture.md)
+src/reelsclipper/   код приложения (см. docs/architecture.md); gui/ окно (фича 003)
+scripts/            иконка приложения, замер нагрузки окна
 tests/              unit, contract, integration; фикстуры ffmpeg и фейки
 docs/               архитектура, взаимодействие, CI/CD
 specs/NNN-<фича>/   спецификации фич: spec.md, plan.md, research.md, data-model.md,

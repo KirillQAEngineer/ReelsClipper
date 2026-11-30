@@ -154,7 +154,8 @@ def run(job: Job, ctx: StageContext) -> list[Path]:
     rejected: list[int] = []
     outputs: list[Path] = [captions_path(job), publish_dir(job)]
     stats = {"rebuilt": 0, "reused": 0}
-    for index, cand in clips:
+    for n, (index, cand) in enumerate(clips):
+        ctx.log.info("prepare.progress", STAGE, done=n, total=len(clips))
         entry = captions.get(index)
         assert entry is not None
         clip_file = job.job_dir / load_meta(job, index)["file"]

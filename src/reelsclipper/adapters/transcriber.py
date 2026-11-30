@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -31,6 +32,8 @@ class WhisperTranscriber:
         self.device, self.compute_type = _device(device)
         self.download_root = download_root
         self._model: Any = None
+        # Прогресс распознавания (секунды речи, всего секунд): окно приложения (фича 003).
+        self.on_progress: Callable[[float, float], None] | None = None
 
     def _load(self) -> Any:
         if self._model is None:
@@ -70,7 +73,10 @@ class WhisperTranscriber:
                     str(wav), language=detected.value, word_timestamps=True, vad_filter=True
                 )
         segments = []
+        total = float(getattr(info, "duration", 0.0) or 0.0)
         for seg in segments_iter:
+            if self.on_progress is not None and total > 0:
+                self.on_progress(min(float(seg.end), total), total)
             words = [
                 Word(
                     start=max(0.0, w.start),

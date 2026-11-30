@@ -1,0 +1,286 @@
+"""Демо-данные для ``reelsclipper gui --browser --demo`` (smoke-тесты интерфейса, T014).
+
+Во временной папке настоящий конвейер прогоняется на синтетическом ролике ffmpeg с
+фейковыми загрузкой, распознаванием и LLM: сети и моделей не нужно. Получаются задачи во
+всех основных состояниях: готовая и подготовленная с очередью, ждущая выбора, упавшая.
+Действия, которые запускают воркеры, в демо ничего не делают.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import shutil
+import subprocess
+import sys
+import tempfile
+from dataclasses import dataclass, field
+from datetime import timedelta
+from pathlib import Path
+from typing import Any
+
+from reelsclipper.config import Settings
+from reelsclipper.gui.server import GuiContext
+from reelsclipper.models import (
+    IgAccount,
+    IgAccountType,
+    JobMode,
+    JobStatus,
+    Language,
+    LLMVerdict,
+    PublicationStatus,
+    Segment,
+    Stage,
+    Transcript,
+    Word,
+    utcnow,
+)
+from reelsclipper.stages import Adapters, AwaitingSelection
+
+PHRASES = (
+    "Ты знаешь, почему это работает?",
+    "Вот главный секрет, который все упускают.",
+    "Это было невероятно смешно!",
+    "Три простых шага, и всё готово.",
+    "Дальше идёт спокойное объяснение деталей.",
+    "И в конце случился настоящий поворот!",
+)
+
+
+@dataclass
+class _Downloader:
+    source: Path
+    duration: float
+    title: str
+
+    def probe(self, url: str) -> dict[str, Any]:
+        vid = hashlib.sha1(url.encode()).hexdigest()[:11]
+        return {
+            "id": vid,
+            "extractor": "youtube",
+            "extractor_key": "Youtube",
+            "title": self.title,
+            "duration": self.duration,
+            "is_live": False,
+            "live_status": "not_live",
+            "webpage_url": url,
+            "original_url": url,
+        }
+
+    def download(self, url: str, dest: Path) -> dict[str, Any]:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(self.source, dest)
+        return self.probe(url)
+
+
+@dataclass
+class _Transcriber:
+    duration: float
+
+    def transcribe(self, wav: Path, language: Language | None = None) -> Transcript:
+        segments, t, i = [], 0.3, 0
+        while t + 1.6 < self.duration - 0.3:
+            text = PHRASES[i % len(PHRASES)]
+            tokens = text.split()
+            step = 1.6 / len(tokens)
+            words = [
+                Word(start=t + k * step, end=t + (k + 1) * step - 0.05, word=w, prob=0.9)
+                for k, w in enumerate(tokens)
+            ]
+            segments.append(Segment(start=t, end=t + 1.6, text=text, words=words))
+            t += 2.0
+            i += 1
+        return Transcript(language=Language.RU, segments=segments)
+
+
+@dataclass
+class _LLM:
+    model: str = "demo"
+    n: int = field(default=0)
+
+    def available(self) -> bool:
+        return True
+
+    def score(self, text: str, language: Language | None = None) -> LLMVerdict | None:
+        d = hashlib.sha256(text.encode()).digest()
+        return LLMVerdict(
+            score=45 + d[0] % 50,
+            reason="Законченная мысль с сильной концовкой",
+            hook="?" in text or "!" in text,
+            complete=True,
+        )
+
+    def caption(self, text: str, language: Language | None = None) -> dict[str, Any] | None:
+        self.n += 1
+        hooks = [
+            "Главная ошибка новичков",
+            "Секрет, о котором молчат",
+            "Три шага к результату",
+            "Неожиданный поворот",
+            "Смешнее не бывает",
+            "Почему это работает",
+        ]
+        return {
+            "hook": hooks[self.n % len(hooks)],
+            "caption": "Короткая мысль из ролика, которую стоит досмотреть до конца.",
+            "hashtags": ["советы", "мотивация", "reels"],
+        }
+
+
+@dataclass
+class _Instagram:
+    def publishing_limit(self) -> tuple[int, int]:
+        return 1, 50
+
+    def me(self) -> dict[str, Any]:
+        return {"user_id": "1", "username": "demo.reels", "account_type": "MEDIA_CREATOR"}
+
+
+def _video(path: Path, duration: float) -> None:
+    ffmpeg = shutil.which("ffmpeg")
+    if ffmpeg is None:
+        raise RuntimeError("Для демо нужен ffmpeg")
+    subprocess.run(
+        [
+            ffmpeg,
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            f"testsrc2=size=640x360:rate=24:duration={duration}",
+            "-f",
+            "lavfi",
+            "-t",
+            str(duration),
+            "-i",
+            "sine=frequency=330:sample_rate=48000",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-shortest",
+            str(path),
+        ],
+        check=True,
+    )
+
+
+def build(root: Path) -> Settings:
+    """Создаёт демо-задачи в ``root`` и возвращает настройки для них."""
+    from reelsclipper.pipeline import Pipeline, PipelineError
+    from reelsclipper.publisher import queue_job
+    from reelsclipper.store import Store
+
+    settings = Settings(
+        _env_file=None,
+        jobs_dir=root / "jobs",
+        data_dir=root / "data",
+        notify=False,
+        llm_model="demo",
+        min_source_s=20.0,
+        max_source_s=600.0,
+        clip_min_s=4.0,
+        clip_max_s=7.0,
+        reel_preset="ultrafast",
+        hashtags=["demo"],
+        timezone="Europe/Moscow",
+    )
+    duration = 60.0
+    src = root / "source.mp4"
+    _video(src, duration)
+
+    def adapters(title: str) -> Adapters:
+        from reelsclipper.adapters.ffmpeg import FFmpeg
+
+        return Adapters(
+            downloader=_Downloader(src, duration, title),
+            ffmpeg=FFmpeg(),
+            transcriber=_Transcriber(duration),
+            llm=_LLM(),
+            faces=None,
+            exiftool=None,
+        )
+
+    def log(msg: str) -> None:
+        sys.stdout.write(f"  демо: {msg}\n")
+        sys.stdout.flush()
+
+    now = utcnow()
+    with Store(settings.db_path) as store:
+        store.upsert_account(
+            IgAccount(
+                ig_user_id="1",
+                username="demo.reels",
+                account_type=IgAccountType.MEDIA_CREATOR,
+                token_issued_at=now,
+                token_expires_at=now + timedelta(days=55),
+            )
+        )
+
+        log("готовая задача с очередью")
+        job = store.create_job("https://youtu.be/demoReady01", settings.jobs_dir, JobMode.AUTO)
+        job = Pipeline(store, settings, adapters("Как начать бегать и не бросить")).run(job)
+        pubs = queue_job(store, settings, job, now)
+        if pubs:
+            store.update_publication(
+                pubs[0].id,
+                status=PublicationStatus.PUBLISHED,
+                published_at=now - timedelta(hours=3),
+                media_id="1",
+                permalink="https://www.instagram.com/reel/demo/",
+            )
+        if len(pubs) > 1:
+            store.update_publication(
+                pubs[1].id,
+                status=PublicationStatus.FAILED,
+                attempts=3,
+                error="Instagram не ответил вовремя, попробуй позже",
+            )
+
+        log("задача ждёт выбора моментов")
+        job2 = store.create_job("https://youtu.be/demoPick002", settings.jobs_dir, JobMode.PICK)
+        with contextlib.suppress(AwaitingSelection):
+            Pipeline(store, settings, adapters("Интервью с тренером: ошибки новичков")).run(job2)
+
+        log("упавшая задача")
+        job3 = store.create_job("https://youtu.be/demoFail003", settings.jobs_dir, JobMode.AUTO)
+        with contextlib.suppress(PipelineError):
+            Pipeline(store, settings, adapters("Подкаст про питание, выпуск 12")).run(
+                job3, until=Stage.ANALYZE
+            )
+        store.set_stage(job3.id, Stage.SELECT, store.get_stage(job3.id, Stage.SELECT).status)
+        store.update_job(
+            job3.id,
+            status=JobStatus.FAILED,
+            current_stage=Stage.SELECT,
+            error="Ошибка этапа выбор моментов: Ollama не ответила за 60 с",
+        )
+    return settings
+
+
+def demo_context(token: str) -> GuiContext:
+    root = Path(tempfile.mkdtemp(prefix="reelsclipper-demo-"))
+    settings = build(root)
+    return GuiContext(
+        token=token,
+        settings_loader=lambda: settings,
+        spawner=lambda argv: 0,
+        client_factory=lambda *a, **kw: _Instagram(),
+        adapters_factory=lambda s: Adapters(
+            downloader=None,
+            ffmpeg=__import__("reelsclipper.adapters.ffmpeg", fromlist=["FFmpeg"]).FFmpeg(),
+            transcriber=None,
+            llm=_LLM(),
+            faces=None,
+            exiftool=None,
+        ),
+        opener=lambda path: None,
+        workdir=root,
+    )

@@ -1,0 +1,514 @@
+"""Логика команд, общая для CLI и окна приложения (фича 003, research.md R6).
+
+Функции возвращают данные и бросают :class:`ServiceError` с фразой для человека и кодом
+выхода CLI. Печать и разбор аргументов остаются в ``cli.py``, HTTP в ``gui/server.py``.
+Внешние зависимости (клиент Instagram, адаптеры, часы) передаются параметрами, чтобы
+тесты подменяли их так же, как раньше в CLI.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import shutil
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any, Literal
+
+from pydantic import ValidationError
+
+from reelsclipper import osscheduler
+from reelsclipper.config import Settings
+from reelsclipper.core.publish_state import error_phrase
+from reelsclipper.core.schedule import ScheduleError, parse_when
+from reelsclipper.errors import IgAuthError, IgError
+from reelsclipper.models import (
+    JOB_ID_RE,
+    CaptionEntry,
+    Captions,
+    IgAccount,
+    IgAccountStatus,
+    IgAccountType,
+    Job,
+    Publication,
+    PublicationStatus,
+)
+from reelsclipper.publisher import ACTIVE as ACTIVE_STATUSES
+from reelsclipper.publisher import QueueError, next_free_slot, pause_queue, queue_job, resume_queue
+from reelsclipper.secrets import delete_token, get_token, remember, set_token
+from reelsclipper.stages import Adapters, atomic_write_json
+from reelsclipper.store import INFLIGHT, JobNotFound, Store, StoreError
+
+EXIT_STAGE = 1
+EXIT_ARGS = 2
+EXIT_PUBLISH = 5
+
+TYPE_LABELS = {"BUSINESS": "Business", "MEDIA_CREATOR": "Creator"}
+TOKEN_DAYS = 60  # токен из панели Meta живёт 60 дней (002 research.md R11)
+QUEUE_LABELS = {
+    "queued": "в очереди",
+    "uploading": "загрузка",
+    "processing": "обработка",
+    "publishing": "публикация",
+    "published": "опубликован",
+    "failed": "ошибка",
+    "paused": "пауза",
+    "removed": "снят",
+}
+KIND_LABELS = {
+    "launchd": "macOS LaunchAgent",
+    "systemd": "systemd user timer",
+    "schtasks": "Планировщик заданий Windows",
+}
+
+ClientFactory = Callable[..., Any]
+
+
+class ServiceError(Exception):
+    """Ошибка для человека: одна фраза, код выхода CLI и, если есть, поле ввода."""
+
+    def __init__(self, message: str, code: int = EXIT_ARGS, field: str | None = None) -> None:
+        super().__init__(message)
+        self.message = message
+        self.code = code
+        self.field = field
+
+
+# --- задачи ---------------------------------------------------------------------------
+
+
+def resolve_job(store: Store, ref: str) -> Job:
+    """``JOB``: id задачи, путь к её папке или ``last``."""
+    if ref == "last":
+        job = store.last_job()
+        if job is None:
+            raise ServiceError("Задач ещё нет")
+        return job
+    if JOB_ID_RE.match(ref):
+        try:
+            return store.get_job(ref)
+        except JobNotFound:
+            raise ServiceError(f"Задача не найдена: {ref}") from None
+    found = store.find_by_dir(Path(ref).expanduser().resolve())
+    if found is None:
+        found = store.find_by_dir(Path(ref).expanduser())
+    if found is None:
+        raise ServiceError(f"Задача не найдена: {ref}")
+    return found
+
+
+# --- Instagram ------------------------------------------------------------------------
+
+
+def ig_login(
+    settings: Settings, token: str, client_factory: ClientFactory, now: datetime
+) -> tuple[IgAccount, int]:
+    """Проверяет токен через ``GET /me``, кладёт его в хранилище секретов.
+
+    Возвращает аккаунт и число публикаций, снятых с паузы.
+    """
+    token = (token or "").strip()
+    if not token:
+        raise ServiceError("Токен пустой", EXIT_ARGS, "token")
+    remember(token)
+    client = client_factory(settings, token)
+    try:
+        me = client.me()
+    except IgAuthError as exc:
+        raise ServiceError(
+            f"Токен не подошёл: {error_phrase(exc)}", EXIT_PUBLISH, "token"
+        ) from None
+    except IgError as exc:
+        raise ServiceError(f"Instagram не ответил: {error_phrase(exc)}", EXIT_STAGE) from None
+    username = str(me.get("username") or "")
+    kind = str(me.get("account_type") or "")
+    if kind not in TYPE_LABELS:
+        raise ServiceError(
+            f"Аккаунт @{username} личный. Переключи его на Business или Creator "
+            "в настройках Instagram.",
+            EXIT_ARGS,
+            "token",
+        )
+    stored = set_token(token)
+    env_token = settings.ig_access_token.get_secret_value() if settings.ig_access_token else ""
+    if not stored and env_token != token:
+        raise ServiceError(
+            "Системного хранилища секретов нет. Положи токен в .env "
+            "(REELSCLIPPER_IG_ACCESS_TOKEN) и повтори ig login без --token.",
+            EXIT_ARGS,
+        )
+    account = IgAccount(
+        ig_user_id=str(me.get("user_id") or me.get("id") or ""),
+        username=username,
+        account_type=IgAccountType(kind),
+        token_issued_at=now,
+        token_expires_at=now + timedelta(days=TOKEN_DAYS),
+    )
+    with Store(settings.db_path) as store:
+        store.upsert_account(account)
+        resumed = resume_queue(store)
+    return account, resumed
+
+
+def ig_logout(settings: Settings) -> int:
+    """Удаляет токен и ставит очередь на паузу. Возвращает число приостановленных."""
+    delete_token()
+    with Store(settings.db_path) as store:
+        if store.get_account() is not None:
+            store.set_account_status(IgAccountStatus.REVOKED)
+        return pause_queue(store)
+
+
+def get_account(settings: Settings) -> IgAccount | None:
+    if not settings.db_path.exists():
+        return None
+    with Store(settings.db_path) as store:
+        return store.get_account()
+
+
+def ig_check(
+    settings: Settings, client_factory: ClientFactory, now: datetime
+) -> tuple[IgAccount, int, int]:
+    """Аккаунт активен и может публиковать: аккаунт, использовано и всего за сутки."""
+    account = get_account(settings)
+    if account is None:
+        raise ServiceError("Instagram не подключён: reelsclipper ig login", EXIT_PUBLISH)
+    token = get_token(settings)
+    if account.status != IgAccountStatus.ACTIVE or not token:
+        raise ServiceError("Доступа нет: reelsclipper ig login", EXIT_PUBLISH)
+    if account.token_expires_at <= now:
+        raise ServiceError("Доступ истёк: reelsclipper ig login", EXIT_PUBLISH)
+    try:
+        used, total = client_factory(settings, token, account.ig_user_id).publishing_limit()
+    except IgAuthError as exc:
+        raise ServiceError(f"Нет права на публикацию: {error_phrase(exc)}", EXIT_PUBLISH) from None
+    except IgError as exc:
+        raise ServiceError(f"Instagram не ответил: {error_phrase(exc)}", EXIT_STAGE) from None
+    return account, int(used), int(total)
+
+
+# --- очередь --------------------------------------------------------------------------
+
+
+def plan_rows(store: Store, pubs: list[Publication]) -> list[dict[str, Any]]:
+    """Публикации с хуком и началом описания их Reel-версии."""
+    from reelsclipper.stages.prepare import load_asset
+
+    jobs: dict[str, Job | None] = {}
+    rows = []
+    for p in pubs:
+        if p.job_id not in jobs:
+            try:
+                jobs[p.job_id] = store.get_job(p.job_id)
+            except JobNotFound:
+                jobs[p.job_id] = None
+        job = jobs[p.job_id]
+        asset = load_asset(job, p.clip_index) if job is not None else None
+        rows.append(
+            {
+                "pub": p,
+                "hook": asset.hook if asset else "",
+                "caption": asset.caption if asset else "",
+                "asset": asset,
+                "job": job,
+            }
+        )
+    return rows
+
+
+def list_plan(store: Store, show_all: bool = False) -> list[Publication]:
+    return store.list_publications(
+        None if show_all else (*ACTIVE_STATUSES, PublicationStatus.FAILED)
+    )
+
+
+def queue_add(store: Store, settings: Settings, job: Job, now: datetime) -> list[Publication]:
+    try:
+        return queue_job(store, settings, job, now)
+    except QueueError as exc:
+        raise ServiceError(str(exc)) from None
+
+
+def get_pub(store: Store, pub_id: int) -> Publication:
+    try:
+        return store.get_publication(pub_id)
+    except StoreError:
+        raise ServiceError(f"Публикация не найдена: {pub_id}") from None
+
+
+def ensure_editable(pub: Publication) -> None:
+    if pub.status == PublicationStatus.PUBLISHED:
+        raise ServiceError(f"Публикация {pub.id} уже вышла, её нельзя менять.")
+    if pub.status in INFLIGHT:
+        raise ServiceError(f"Публикация {pub.id} загружается прямо сейчас, подожди.")
+
+
+def queue_move(
+    store: Store, settings: Settings, pub_id: int, when: str, now: datetime
+) -> Publication:
+    pub = get_pub(store, pub_id)
+    ensure_editable(pub)
+    try:
+        slot = parse_when(when, now, settings.tz)
+    except ScheduleError as exc:
+        raise ServiceError(str(exc), EXIT_ARGS, "when") from None
+    return store.update_publication(pub.id, slot_at=slot, next_attempt_at=None)
+
+
+def queue_remove(store: Store, pub_id: int) -> Publication:
+    pub = get_pub(store, pub_id)
+    ensure_editable(pub)
+    if pub.status != PublicationStatus.REMOVED:
+        pub = store.update_publication(pub.id, status=PublicationStatus.REMOVED)
+    return pub
+
+
+def queue_restore(store: Store, settings: Settings, pub_id: int, now: datetime) -> Publication:
+    pub = get_pub(store, pub_id)
+    if pub.status != PublicationStatus.REMOVED:
+        raise ServiceError(f"Публикация {pub.id} не снята с очереди.")
+    slot = next_free_slot(store, settings, now, exclude=pub.id)
+    return store.update_publication(
+        pub.id, status=PublicationStatus.QUEUED, slot_at=slot, next_attempt_at=None
+    )
+
+
+def requeue(store: Store, pub: Publication, slot: datetime) -> Publication:
+    return store.update_publication(
+        pub.id,
+        status=PublicationStatus.QUEUED,
+        slot_at=slot,
+        attempts=0,
+        error=None,
+        container_id=None,
+        next_attempt_at=None,
+    )
+
+
+def queue_retry(store: Store, pub_id: int, now: datetime) -> Publication:
+    pub = get_pub(store, pub_id)
+    if pub.status != PublicationStatus.FAILED:
+        raise ServiceError(f"Публикация {pub.id} не упала, повторять нечего.")
+    return requeue(store, pub, max(pub.slot_at, now))
+
+
+def prepare_publish_now(store: Store, pub_id: int, now: datetime) -> Publication:
+    """Проверки перед «опубликовать сейчас»: публикация меняется, аккаунт активен."""
+    pub = get_pub(store, pub_id)
+    ensure_editable(pub)
+    account = store.get_account()
+    if account is None or account.status != IgAccountStatus.ACTIVE:
+        raise ServiceError("Instagram не подключён: reelsclipper ig login", EXIT_PUBLISH)
+    return requeue(store, pub, now)
+
+
+# --- описание Reel --------------------------------------------------------------------
+
+
+def update_caption(
+    store: Store,
+    job: Job,
+    index: int,
+    *,
+    hook: str | None = None,
+    text: str | None = None,
+    tags: list[str] | None = None,
+) -> CaptionEntry:
+    """Проверяет и сохраняет правку текста клипа. Пересборку делает этап ``prepare``."""
+    from reelsclipper.core.caption import normalize_hashtags
+    from reelsclipper.stages.prepare import captions_path, load_captions
+
+    if not captions_path(job).exists():
+        raise ServiceError(f"Сначала подготовь задачу: reelsclipper stage prepare {job.id}")
+    captions = load_captions(job)
+    entry = captions.get(index)
+    if entry is None:
+        raise ServiceError(f"Клипа {index} нет в задаче {job.id}")
+    published = [
+        p
+        for p in store.job_publications(job.id)
+        if p.clip_index == index and p.status == PublicationStatus.PUBLISHED
+    ]
+    if published:
+        raise ServiceError(f"Клип {index} уже опубликован, правка не применится.")
+    update: dict[str, object] = {"edited": True}
+    if hook is not None:
+        update["hook"] = hook
+    if text is not None:
+        update["text"] = text
+    if tags is not None:
+        update["hashtags"] = normalize_hashtags(tags)
+    try:
+        new_entry = CaptionEntry.model_validate(entry.model_dump() | update)
+    except ValidationError as exc:
+        err = exc.errors()[0]
+        msg = str(err.get("msg", exc)).removeprefix("Value error, ")
+        loc = err.get("loc") or ()
+        field = {"hashtags": "tags"}.get(str(loc[0]), str(loc[0])) if loc else None
+        raise ServiceError(f"Не подходит: {msg}", EXIT_ARGS, field) from None
+    clips = [new_entry if c.index == index else c for c in captions.clips]
+    atomic_write_json(captions_path(job), Captions(clips=clips))
+    return new_entry
+
+
+# --- планировщик ОС -------------------------------------------------------------------
+
+
+def scheduler_plan(settings: Settings, workdir: Path | None = None) -> osscheduler.Plan:
+    return osscheduler.render(
+        osscheduler.platform_kind(),
+        cmd=osscheduler.command(),
+        workdir=(workdir or Path.cwd()).resolve(),
+        data_dir=settings.data_dir,
+    )
+
+
+@dataclass
+class SchedulerState:
+    installed: bool
+    kind: str
+    last_pass: datetime | None
+    next_publication: Publication | None
+
+
+def scheduler_state(settings: Settings) -> SchedulerState:
+    plan = scheduler_plan(settings)
+    nearest = None
+    if settings.db_path.exists():
+        with Store(settings.db_path) as store:
+            queued = store.list_publications((PublicationStatus.QUEUED,))
+            nearest = queued[0] if queued else None
+    return SchedulerState(
+        installed=osscheduler.installed(plan),
+        kind=plan.kind,
+        last_pass=osscheduler.last_pass(settings.data_dir),
+        next_publication=nearest,
+    )
+
+
+def scheduler_install(settings: Settings) -> osscheduler.Plan:
+    plan = scheduler_plan(settings)
+    settings.data_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        osscheduler.install(plan)
+    except osscheduler.SchedulerError as exc:
+        raise ServiceError(str(exc), EXIT_STAGE) from None
+    return plan
+
+
+def scheduler_uninstall(settings: Settings) -> None:
+    osscheduler.uninstall(scheduler_plan(settings))
+
+
+# --- проверка окружения ---------------------------------------------------------------
+
+
+@dataclass
+class Check:
+    """Пункт проверки: ``ok``, ``warn`` (необязательное) или ``fail`` (обязательное)."""
+
+    name: str
+    status: Literal["ok", "warn", "fail"]
+    text: str
+
+    @property
+    def mark(self) -> str:
+        return {"ok": "ok", "warn": "--", "fail": "!!"}[self.status]
+
+
+def doctor_checks(settings: Settings, adapters: Adapters) -> list[Check]:
+    """ffmpeg и libass, Ollama, кэш моделей, шрифт, exiftool, место на диске."""
+    out: list[Check] = []
+    version = adapters.ffmpeg.version() if adapters.ffmpeg is not None else None
+    if version:
+        out.append(Check("ffmpeg", "ok", f"ffmpeg/ffprobe: {version}"))
+    else:
+        out.append(
+            Check("ffmpeg", "fail", "ffmpeg/ffprobe не найдены: установи ffmpeg (обязательно)")
+        )
+
+    if not settings.llm_model:
+        out.append(
+            Check(
+                "llm",
+                "warn",
+                "LLM отключена (REELSCLIPPER_LLM_MODEL пусто): оценка только эвристикой",
+            )
+        )
+    elif adapters.llm is not None and adapters.llm.available():
+        out.append(
+            Check("llm", "ok", f"Ollama {settings.ollama_host}: модель {settings.llm_model} есть")
+        )
+    else:
+        out.append(
+            Check(
+                "llm",
+                "warn",
+                f"Ollama или модель недоступны: запусти Ollama и выполни "
+                f"`ollama pull {settings.llm_model}` (без неё оценка только эвристикой)",
+            )
+        )
+
+    whisper_dir = settings.models_dir / "whisper"
+    has_whisper = whisper_dir.exists() and any(whisper_dir.iterdir())
+    out.append(
+        Check(
+            "whisper",
+            "ok" if has_whisper else "warn",
+            f"Whisper {settings.whisper_model}: "
+            + ("в кэше" if has_whisper else "скачается при первом запуске"),
+        )
+    )
+    faces_cached = adapters.faces is not None and adapters.faces.cached()
+    out.append(
+        Check(
+            "faces",
+            "ok" if faces_cached else "warn",
+            "YuNet (лица): " + ("в кэше" if faces_cached else "скачается при первом запуске"),
+        )
+    )
+    if version:
+        if adapters.ffmpeg.has_filter("ass"):
+            out.append(Check("libass", "ok", "ffmpeg: фильтр ass (libass) для субтитров есть"))
+        else:
+            out.append(
+                Check(
+                    "libass",
+                    "fail",
+                    "ffmpeg собран без libass: субтитры не вшить, поставь полный ffmpeg",
+                )
+            )
+    from reelsclipper.assets import FONT_FILE, FONT_SHA256
+
+    font_ok = (
+        FONT_FILE.exists() and hashlib.sha256(FONT_FILE.read_bytes()).hexdigest() == FONT_SHA256
+    )
+    out.append(
+        Check(
+            "font",
+            "ok" if font_ok else "fail",
+            f"Шрифт субтитров: {FONT_FILE.name}"
+            + ("" if font_ok else " повреждён или отсутствует"),
+        )
+    )
+    has_exif = adapters.exiftool is not None and adapters.exiftool.available()
+    out.append(
+        Check(
+            "exiftool",
+            "ok" if has_exif else "warn",
+            "exiftool: " + ("есть" if has_exif else "не установлен (необязательно)"),
+        )
+    )
+    target = settings.jobs_dir
+    while not target.exists() and target.parent != target:
+        target = target.parent
+    free_gb = shutil.disk_usage(target).free / 1e9
+    out.append(
+        Check(
+            "disk",
+            "ok" if free_gb >= 5 else "warn",
+            f"Свободно в {settings.jobs_dir}: {free_gb:.1f} ГБ",
+        )
+    )
+    return out

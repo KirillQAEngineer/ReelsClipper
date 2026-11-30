@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 import wave
 from pathlib import Path
 
@@ -67,7 +68,18 @@ def run(job: Job, ctx: StageContext) -> list[Path]:
         ctx.adapters.ffmpeg.extract_wav(video, tmp)
         tmp.replace(wav)
     ctx.log.info("analyze.transcribe.start", STAGE)
-    transcript: Transcript = ctx.adapters.transcriber.transcribe(wav)
+    transcriber = ctx.adapters.transcriber
+    if hasattr(transcriber, "on_progress"):
+        last = [0.0]
+
+        def report(done: float, total: float) -> None:
+            now = time.monotonic()
+            if now - last[0] >= 2.0:
+                last[0] = now
+                ctx.log.info("analyze.progress", STAGE, done=round(done, 1), total=round(total, 1))
+
+        transcriber.on_progress = report
+    transcript: Transcript = transcriber.transcribe(wav)
     ctx.log.info(
         "analyze.transcribe.done",
         STAGE,

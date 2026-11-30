@@ -11,6 +11,7 @@ from reelsclipper.config import Settings
 from reelsclipper.core.selection import SelectionError, apply_selection
 from reelsclipper.errors import SourceRejected, disk_full_message
 from reelsclipper.joblog import JobLog
+from reelsclipper.locks import job_lock
 from reelsclipper.models import (
     STAGES,
     CandidateList,
@@ -155,6 +156,10 @@ class Pipeline:
         log = JobLog(job.job_dir)
         ctx = StageContext(settings=self.settings, log=log, adapters=self.adapters)
         started = time.monotonic()
+        # Пока задача идёт, её блокировку держит этот процесс: окно и другие команды
+        # видят, что задача жива, и не считают её прерванной (фича 003, R3).
+        held = job_lock(job.job_dir)
+        held.__enter__()
         try:
             job = self.store.update_job(
                 job.id,
@@ -188,6 +193,7 @@ class Pipeline:
                 )
             return job
         finally:
+            held.__exit__(None, None, None)
             log.close()
 
     def _auto_queue(self, job: Job, log: JobLog) -> None:

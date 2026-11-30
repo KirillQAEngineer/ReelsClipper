@@ -9,10 +9,9 @@
 from __future__ import annotations
 
 import json
-import os
 import time
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import Callable
+from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -32,6 +31,7 @@ from reelsclipper.core.reels_limits import publish_problems
 from reelsclipper.core.schedule import assign_slots, next_slots, plan_catch_up
 from reelsclipper.errors import IgAuthError, IgError, IgTransientError
 from reelsclipper.joblog import JobLog
+from reelsclipper.locks import try_lock
 from reelsclipper.models import (
     IgAccountStatus,
     Job,
@@ -71,27 +71,9 @@ class _Stop(Exception):
 # --- блокировка ---------------------------------------------------------------------------
 
 
-@contextmanager
-def publish_lock(path: Path) -> Iterator[bool]:
+def publish_lock(path: Path) -> AbstractContextManager[bool]:
     """Файловая блокировка прохода: ``False``, если другой проход уже идёт (R8)."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    f = path.open("a+b")
-    try:
-        try:
-            if os.name == "nt":
-                import msvcrt
-
-                msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)  # type: ignore[attr-defined]
-            else:
-                import fcntl
-
-                fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            yield False
-            return
-        yield True
-    finally:
-        f.close()
+    return try_lock(path)
 
 
 # --- очередь ------------------------------------------------------------------------------

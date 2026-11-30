@@ -283,15 +283,20 @@ class Store:
         return updated
 
     def fail_stale_running(self, message: str) -> list[str]:
-        """Задачи в ``running`` без живого процесса (одна задача за раз) → ``failed``.
+        """Задачи в ``running`` без живого процесса → ``failed``.
+
+        Живой процесс держит блокировку ``job_dir/work/.running.lock`` (Pipeline.run).
 
         Вызывается при старте команды: процесс, который их вёл, уже завершился.
         """
+        from reelsclipper.locks import is_locked, job_lock_path
+
         stale = [
             r["id"]
             for r in self._conn.execute(
-                "SELECT id FROM jobs WHERE status = ?", (JobStatus.RUNNING.value,)
+                "SELECT id, job_dir FROM jobs WHERE status = ?", (JobStatus.RUNNING.value,)
             ).fetchall()
+            if not is_locked(job_lock_path(Path(r["job_dir"])))
         ]
         for job_id in stale:
             for run in self.get_stages(job_id):

@@ -34,4 +34,4 @@ jobs:
         run: uv run mypy src
 
       - name: Pytest + coverage core/
-        run: uv run pytest -m "not models and not instagram" --cov=reelsclipper.core --cov-report=term-missing --cov-fail-under=80
+        run: uv run pytest -m "not models and not instagram and not gui" --cov=reelsclipper.core --cov-report=term-missing --cov-fail-under=80
