@@ -53,3 +53,19 @@ def test_install_needs_project_with_venv(tmp_path: Path) -> None:
     (tmp_path / "pyproject.toml").write_text("", encoding="utf-8")
     with pytest.raises(bundle.BundleError, match="uv sync"):
         bundle.install(tmp_path, dest=tmp_path / "Apps")
+
+
+def test_warm_up_imports_window_modules_and_never_raises(tmp_path: Path) -> None:
+    calls: list[list[str]] = []
+
+    def run(argv: list[str], **kw: object) -> None:
+        calls.append(argv)
+
+    bundle.warm_up(tmp_path, run=run)
+    assert calls[0][0] == str(tmp_path.resolve() / ".venv" / "bin" / "python")
+    assert "reelsclipper.gui.app" in calls[0][2]
+
+    def boom(argv: list[str], **kw: object) -> None:
+        raise OSError("нет python")
+
+    bundle.warm_up(tmp_path, run=boom)

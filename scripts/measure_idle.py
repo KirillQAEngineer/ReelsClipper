@@ -5,8 +5,9 @@
     uv run --with psutil python scripts/measure_idle.py            # ищет процесс окна
     uv run --with psutil python scripts/measure_idle.py --pid 1234 --seconds 60
 
-Суммирует процесс окна (``reelsclipper gui``) и его дочерние процессы, включая WebKit,
-если они дочерние. Печатает средний и пиковый CPU и память.
+Суммирует процесс окна (``reelsclipper gui``), его дочерние процессы и процессы WebKit
+(на macOS это XPC-сервисы ``com.apple.WebKit.*`` с родителем launchd; берутся те, что
+запущены не раньше окна). Печатает средний и пиковый CPU и память (RSS).
 """
 
 from __future__ import annotations
@@ -26,9 +27,23 @@ def find_gui() -> psutil.Process | None:
     return None
 
 
+def webkit_after(root: psutil.Process) -> list[psutil.Process]:
+    """WebKit-процессы, запущенные не раньше окна: их не видно среди дочерних."""
+    try:
+        since = root.create_time() - 1
+    except psutil.NoSuchProcess:
+        return []
+    out = []
+    for proc in psutil.process_iter(["name", "create_time"]):
+        name = proc.info["name"] or ""
+        if name.startswith("com.apple.WebKit") and (proc.info["create_time"] or 0) >= since:
+            out.append(proc)
+    return out
+
+
 def tree(root: psutil.Process) -> list[psutil.Process]:
     try:
-        return [root, *root.children(recursive=True)]
+        return [root, *root.children(recursive=True), *webkit_after(root)]
     except psutil.NoSuchProcess:
         return []
 

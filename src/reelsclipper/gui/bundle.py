@@ -6,10 +6,13 @@
 
 from __future__ import annotations
 
+import contextlib
 import plistlib
 import shlex
 import shutil
 import stat
+import subprocess
+from collections.abc import Callable
 from pathlib import Path
 
 from reelsclipper import __version__
@@ -85,6 +88,29 @@ def install(project_dir: Path, dest: Path | None = None) -> Path:
     exe.chmod(exe.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
     shutil.copyfile(ICON_ICNS, contents / "Resources" / f"{APP_NAME}.icns")
     return target
+
+
+# Импорт всего, что грузит окно: Python один раз пишет .pyc, и первый запуск из Dock
+# не тратит секунды на компиляцию (на Mac холодный старт был 5 с против 1,5–2,4 с).
+WARM_UP = (
+    "import contextlib, reelsclipper.gui.app, reelsclipper.gui.server, webview\n"
+    "with contextlib.suppress(ImportError):\n"
+    "    import AppKit, Foundation, objc\n"
+)
+
+
+def warm_up(project_dir: Path, run: Callable[..., object] = subprocess.run) -> None:
+    """Прогревает байткод окна в ``.venv`` проекта; ошибка не мешает установке."""
+    python = project_dir.resolve() / ".venv" / "bin" / "python"
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        run(
+            [str(python), "-c", WARM_UP],
+            cwd=project_dir,
+            check=False,
+            timeout=300,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
 
 
 def uninstall(dest: Path | None = None) -> Path | None:

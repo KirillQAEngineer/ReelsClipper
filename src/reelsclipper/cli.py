@@ -864,6 +864,8 @@ def app_install(
         path = bundle.install(project_dir=Path.cwd(), dest=dest)
     except bundle.BundleError as exc:
         _fail(str(exc), EXIT_ARGS)
+    typer.echo("Готовлю быстрый первый запуск…")
+    bundle.warm_up(Path.cwd())
     typer.echo(f"Готово: {path}")
     typer.echo("Открой из Spotlight: ReelsClipper")
 
