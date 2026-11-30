@@ -260,67 +260,6 @@ def test_queue_now_publishes_and_published_is_frozen(
         assert _run(runner, "queue", cmd[0], str(last.id), *cmd[1:]).exit_code == 2
 
 
-def test_queue_now_retries_transient_upload_error_itself(
-    runner: CliRunner,
-    ig: FakeInstagram,
-    cfg: Settings,
-    db: Store,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """503 при загрузке: «сейчас» повторяет сам, без автопубликации (приёмка 003)."""
-    from reelsclipper import cli
-    from reelsclipper.errors import IgTransientError
-
-    job = prepared_job(db, cfg)
-    _run(runner, "queue", "add", job.id)
-    pub = db.list_publications()[0]
-    connect(db)
-    import keyring
-
-    keyring.set_password("reelsclipper", "instagram", SECRET_TOKEN)
-    slept: list[float] = []
-    monkeypatch.setattr(cli, "_sleep", slept.append)
-    ig.fail["upload"] = IgTransientError("Instagram ответил HTTP 503")
-    result = _run(runner, "queue", "now", str(pub.id))
-    assert result.exit_code == 0, result.output
-    assert "повтор в" in result.output and "Опубликовано:" in result.output
-    assert slept == [60.0]
-    assert ig.published_count == 1
-    assert db.get_publication(pub.id).status == S.PUBLISHED
-
-
-def test_queue_now_on_publication_waiting_for_retry(
-    runner: CliRunner,
-    ig: FakeInstagram,
-    cfg: Settings,
-    db: Store,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Публикация застряла в «загрузке» с повтором: «сейчас» повторяет сразу."""
-    from reelsclipper import cli
-    from reelsclipper.errors import IgTransientError
-
-    job = prepared_job(db, cfg)
-    _run(runner, "queue", "add", job.id)
-    pub = db.list_publications()[0]
-    connect(db)
-    import keyring
-
-    keyring.set_password("reelsclipper", "instagram", SECRET_TOKEN)
-    monkeypatch.setattr(cli, "_sleep", lambda s: None)
-    # Как было на Mac: сбой загрузки, а повторять некому (автопубликация выключена).
-    monkeypatch.setattr(cli, "NOW_RETRIES", 0)
-    ig.fail["upload"] = IgTransientError("Instagram ответил HTTP 503")
-    assert _run(runner, "queue", "now", str(pub.id)).exit_code == 1
-    stuck = db.get_publication(pub.id)
-    assert stuck.status == S.UPLOADING and stuck.next_attempt_at is not None
-    monkeypatch.setattr(cli, "NOW_RETRIES", 2)
-    result = _run(runner, "queue", "now", str(pub.id))
-    assert result.exit_code == 0, result.output
-    assert db.get_publication(pub.id).status == S.PUBLISHED
-    assert ig.published_count == 1
-
-
 # --- publish ----------------------------------------------------------------------------
 
 

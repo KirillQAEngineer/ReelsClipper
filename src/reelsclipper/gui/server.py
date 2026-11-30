@@ -10,7 +10,6 @@ from __future__ import annotations
 import contextlib
 import hmac
 import json
-import re
 import shutil
 import subprocess
 import sys
@@ -33,7 +32,6 @@ from reelsclipper.config import Settings, load_settings
 from reelsclipper.locks import is_locked, job_lock_path
 from reelsclipper.models import (
     MAX_CLIPS,
-    MAX_PUBLISH_ATTEMPTS,
     MIN_CLIPS,
     STAGES,
     Job,
@@ -45,7 +43,6 @@ from reelsclipper.models import (
 )
 from reelsclipper.pipeline import LABELS
 from reelsclipper.progress import eta_seconds, stage_progress
-from reelsclipper.publisher import read_progress
 from reelsclipper.secrets import can_store, mask
 from reelsclipper.services import QUEUE_LABELS, TYPE_LABELS, ServiceError
 from reelsclipper.store import JobNotFound, Store
@@ -83,7 +80,6 @@ class GuiContext:
     now: Callable[[], datetime] = utcnow
     opener: Callable[[Path], None] | None = None
     workdir: Path = field(default_factory=Path.cwd)
-    stop_worker: Callable[[Path, worker.WorkerRun], bool] = worker.stop
     _sched_cache: tuple[float, dict[str, Any]] | None = None
 
     def settings(self) -> Settings:
@@ -114,49 +110,6 @@ _SERVICE_STATUS = {1: 502, 2: 422, 5: 409}
 
 def _service_status(exc: ServiceError) -> int:
     return _SERVICE_STATUS.get(exc.code, 422)
-
-
-STEP_LABELS = {
-    "uploading": "Загрузка видео в Instagram",
-    "processing": "Instagram обрабатывает видео",
-    "publishing": "Публикация",
-}
-
-
-def readable_error(text: str) -> str:
-    """Причина ошибки публикации человеческими словами (просьба владельца, приёмка 003)."""
-    low = text.lower()
-    m = re.search(r"http (\d{3})", low)
-    if m and m.group(1).startswith("5"):
-        return f"Сервер Instagram временно недоступен (код {m.group(1)}). Это сбой на их стороне."
-    if (m and m.group(1) == "429") or "лимит" in low or "limit" in low:
-        return "Instagram ограничил число запросов или публикаций."
-    if "вовремя" in low or "timeout" in low:
-        return "Instagram не ответил вовремя. Проверь интернет."
-    if "нет связи" in low or "обрыв" in low:
-        return "Нет связи с Instagram. Проверь интернет."
-    if "не обработал" in low:
-        return f"Instagram не принял видео: {text.split(':', 1)[-1].strip()}"
-    if "слишком долго" in low:
-        return "Instagram слишком долго обрабатывает видео. Попробуй опубликовать заново."
-    if "не найден" in low:
-        return "Файл Reel не найден на диске. Подготовь задачу заново."
-    return text
-
-
-def publish_progress(settings: Settings, p: Publication) -> dict[str, Any] | None:
-    """Шаг идущей публикации, с какого времени и процент загрузки."""
-    if p.status.value not in STEP_LABELS:
-        return None
-    data = read_progress(settings.data_dir, p.id) or {}
-    step = p.status.value
-    pct = None
-    if data.get("step") == step and step == "uploading":
-        done, total = data.get("done"), data.get("total")
-        if isinstance(done, int) and isinstance(total, int) and total > 0:
-            pct = min(100, round(done * 100 / total))
-    since = data.get("since") if data.get("step") == step else None
-    return {"step": step, "label": STEP_LABELS[step], "percent": pct, "since": since}
 
 
 def _local(settings: Settings, when: datetime | None) -> str | None:
@@ -380,10 +333,6 @@ def make_app(ctx: GuiContext) -> Bottle:
             "permalink": p.permalink,
             "error": p.error,
             "attempts": p.attempts,
-            "retry_local": _local(settings, p.next_attempt_at) if p.next_attempt_at else None,
-            "error_text": readable_error(p.error) if p.error else None,
-            "max_attempts": MAX_PUBLISH_ATTEMPTS,
-            "progress": publish_progress(settings, p),
             "cover": thumb_url(job, "reel", p.clip_index) if job else None,
             "job_title": job_title(job) if job else p.job_id,
         }
@@ -805,39 +754,12 @@ def make_app(ctx: GuiContext) -> Bottle:
             return {"worker": worker_view(existing)}
         with store() as s:
             pub = services.get_pub(s, pub_id)
-            waiting_retry = (
-                pub.status.value
-                in (
-                    "uploading",
-                    "processing",
-                    "publishing",
-                )
-                and pub.next_attempt_at is not None
-            )
-            if not waiting_retry:
-                services.ensure_editable(pub)
+            services.ensure_editable(pub)
             acc = s.get_account()
             if acc is None or acc.status.value != "active":
                 raise ApiError(409, "Instagram не подключён: раздел Instagram", code=5)
         response.status = 202
         return spawn("publish_now", {"pub": pub_id}, pub.job_id)
-
-    @app.post("/api/queue/<pub_id:int>/cancel")
-    @api
-    def queue_cancel(pub_id: int) -> dict[str, Any]:
-        """Отмена загрузки: останавливает «опубликовать сейчас» и возвращает Reel в план."""
-        settings = ctx.settings()
-        with store() as s:
-            pub = services.get_pub(s, pub_id)
-            if pub.status == PublicationStatus.PUBLISHING:
-                raise ApiError(409, "Reel уже публикуется, отменить нельзя: дождись результата.")
-        run = worker.find_active(settings.data_dir, "publish_now", pub=pub_id)
-        if run is not None:
-            if not ctx.stop_worker(settings.data_dir, run):
-                raise ApiError(409, "Загрузка не остановилась, попробуй ещё раз.")
-        elif is_locked(settings.publish_lock):
-            raise ApiError(409, "Идёт публикация по расписанию, дождись её окончания.")
-        return _pub_action(lambda s, st: services.queue_cancel(s, st, pub_id, ctx.now()))
 
     # --- Instagram и планировщик (US2) ----------------------------------------------
 

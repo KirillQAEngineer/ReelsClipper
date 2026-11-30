@@ -736,24 +736,6 @@ def queue_now(pub_id: int = typer.Argument(..., metavar="PUB")) -> None:
                 if not locked:
                     _fail("Идёт другой проход публикации, повтори через минуту.", EXIT_STAGE)
                 result = _publisher(store, settings, log).run(now, only=pub.id)
-                # Временный сбой (например, 503 при загрузке): повторяем здесь же, не
-                # дожидаясь автопубликации, которая может быть выключена.
-                for _ in range(NOW_RETRIES):
-                    pub = store.get_publication(pub.id)
-                    retry_at = pub.next_attempt_at
-                    if pub.status not in INFLIGHT_NOW or retry_at is None:
-                        break
-                    wait = (retry_at - _now()).total_seconds()
-                    if wait > NOW_MAX_WAIT_S:
-                        break
-                    typer.echo(
-                        f"Instagram временно недоступен ({pub.error}), "
-                        f"повтор в {retry_at.astimezone(settings.tz):%H:%M}"
-                    )
-                    _sleep(max(0.0, wait))
-                    result = _publisher(store, settings, log).run(
-                        max(_now(), retry_at), only=pub.id
-                    )
         finally:
             log.close()
         pub = store.get_publication(pub.id)
@@ -763,21 +745,6 @@ def queue_now(pub_id: int = typer.Argument(..., metavar="PUB")) -> None:
     if result.paused:
         _fail(PAUSE_TEXT, EXIT_PUBLISH)
     _fail(f"Не опубликовано: {pub.error or QUEUE_LABELS[pub.status.value]}", EXIT_STAGE)
-
-
-NOW_RETRIES = 2  # после первой попытки, паузы 1 и 5 мин (core.publish_state.RETRY_DELAYS)
-NOW_MAX_WAIT_S = 6 * 60
-INFLIGHT_NOW = (
-    PublicationStatus.QUEUED,
-    PublicationStatus.UPLOADING,
-    PublicationStatus.PROCESSING,
-    PublicationStatus.PUBLISHING,
-)
-
-
-def _sleep(seconds: float) -> None:
-    """Пауза между повторами «опубликовать сейчас»; тесты подменяют её."""
-    time.sleep(seconds)
 
 
 @app.command("publish")

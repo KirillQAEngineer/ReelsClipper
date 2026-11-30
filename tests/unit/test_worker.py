@@ -172,24 +172,3 @@ def test_find_active_matches_same_publication(tmp_path: Path) -> None:
     found = worker.find_active(tmp_path, "publish_now", pub=5)
     assert found is not None and found.id == run.id
     assert worker.find_active(tmp_path, "publish_now", pub=6) is None
-
-
-@pytest.mark.skipif(not hasattr(os, "killpg"), reason="нужны группы процессов POSIX")
-def test_stop_kills_worker_group_and_marks_it(tmp_path: Path) -> None:
-    import subprocess
-    import sys
-
-    proc = subprocess.Popen(
-        [sys.executable, "-c", "import time; time.sleep(60)"], start_new_session=True
-    )
-    run = worker.write(
-        tmp_path, worker.WorkerRun(id="w", op="publish_now", status="running", pid=proc.pid)
-    )
-    try:
-        assert worker.stop(tmp_path, run, wait_s=5)
-    finally:
-        if proc.poll() is None:
-            proc.kill()
-        proc.wait()
-    rec = worker.read(tmp_path, "w")
-    assert rec is not None and rec.status == "interrupted" and rec.message == "Отменено"

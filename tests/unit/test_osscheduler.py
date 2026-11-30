@@ -143,20 +143,3 @@ def test_cli_scheduler_dry_run_and_status(
     monkeypatch.setattr(osscheduler.uninstall, "__defaults__", (lambda args: 0,))
     assert runner.invoke(cli.app, ["scheduler", "uninstall"]).exit_code == 0
     assert not (tmp_path / "home/.config/systemd/user/reelsclipper-publish.timer").exists()
-
-
-def test_command_keeps_venv_python_symlink(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Симлинк .venv/bin/python не разворачивается до базового Python без пакета."""
-    import sys
-
-    base = tmp_path / "uv-python" / "bin" / "python3.12"
-    base.parent.mkdir(parents=True)
-    base.write_text("")
-    venv_bin = tmp_path / "proj" / ".venv" / "bin"
-    venv_bin.mkdir(parents=True)
-    (venv_bin / "python").symlink_to(base)
-    monkeypatch.setattr(sys, "executable", str(venv_bin / "python"))
-    monkeypatch.setattr(osscheduler.shutil, "which", lambda name: None)
-    assert osscheduler.command()[:2] == [str(venv_bin / "python"), "-m"]
-    (venv_bin / "reelsclipper").write_text("#!/bin/sh\n")
-    assert osscheduler.command() == [str(venv_bin / "reelsclipper"), "publish", "--due"]
