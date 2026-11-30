@@ -215,3 +215,20 @@ GitHub Actions на ubuntu-latest, ffmpeg из apt, `uv sync --locked` (Python 3
 вручную: `uv run pytest -m models -s`, боевая публикация в Instagram тоже только вручную
 (`-m instagram`). Зелёный CI обязателен перед merge
 (конституция, принцип VI). Релизов и деплоя нет: приложение ставится на ПК из git.
+
+## Приложение для ПК (фича 003, план)
+
+Окно ReelsClipper поверх того же ядра: pywebview (нативное окно Cocoa с системным
+WKWebView), интерфейс на HTML/CSS/JS без сборки в `src/reelsclipper/gui/static/`. Решения:
+[`research.md`](../specs/003-desktop-gui/research.md), план:
+[`plan.md`](../specs/003-desktop-gui/plan.md).
+
+```
+ReelsClipper.app (~/Applications, скрипт запускает .venv проекта)
+  -> reelsclipper gui: pywebview-окно + bottle на 127.0.0.1 (секрет сессии)
+       /api/*  -> services.py (общий с CLI): задачи, очередь, Instagram, планировщик, настройки
+       /media/* -> клипы и превью из папки задачи (Range для перемотки)
+       тяжёлые операции -> python -m reelsclipper.worker <op> (nice 10, heavy.lock,
+                           data_dir/workers/<id>.json), живут после закрытия окна
+  интерфейс опрашивает /api/state: 1 с при работе, 15 с в простое, не опрашивает свернутым
+```
