@@ -142,8 +142,9 @@ def _imported_modules(path: Path) -> set[str]:
 
 CLOUD_CLIENTS = {"openai", "anthropic", "google", "cohere", "mistralai", "groq", "replicate"}
 NETWORK_LIBS = {"requests", "httpx", "aiohttp", "urllib3", "socket", "http"}
-# Сеть разрешена только загрузчику ролика и разовой загрузке модели лиц.
-NETWORK_ALLOWED = {"adapters/downloader.py", "adapters/faces.py"}
+# Сеть разрешена только загрузчику ролика, разовой загрузке модели лиц и официальному
+# Instagram Graph API для публикации (фича 002, конституция, принцип V).
+NETWORK_ALLOWED = {"adapters/downloader.py", "adapters/faces.py", "adapters/instagram.py"}
 
 
 def test_no_cloud_ai_clients_in_source() -> None:

@@ -176,6 +176,8 @@ class Pipeline:
                 n = len(list((job.job_dir / "clips").glob("clip_*.mp4")))
                 log.info("job.done", clips=n, elapsed_s=round(time.monotonic() - started, 1))
                 self._notify(f"Готово: {n} клипов. Папка: {job.job_dir / 'clips'}", log)
+                if self.settings.auto_queue:
+                    self._auto_queue(job, log)
             elif only is not None:
                 done = self.store.first_unfinished_stage(job) is None
                 job = self.store.update_job(
@@ -187,6 +189,20 @@ class Pipeline:
             return job
         finally:
             log.close()
+
+    def _auto_queue(self, job: Job, log: JobLog) -> None:
+        """``REELSCLIPPER_AUTO_QUEUE``: задача сразу встаёт в очередь (FR-015)."""
+        from reelsclipper.publisher import QueueError, queue_job
+
+        try:
+            added = queue_job(self.store, self.settings, job, utcnow())
+        except QueueError as exc:
+            log.warning("queue.skipped", message=str(exc))
+            return
+        tz = self.settings.tz
+        for p in added:
+            self._emit(f"В очереди: клип {p.clip_index} → {p.slot_at.astimezone(tz):%d.%m %H:%M}")
+        log.info("queue.added", count=len(added))
 
     def _pending(self, job: Job, until: Stage | None) -> list[Stage]:
         first = self.store.first_unfinished_stage(job)

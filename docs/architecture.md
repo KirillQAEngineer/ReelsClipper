@@ -48,7 +48,15 @@
 Qwen 3B, мусор отбрасывается, тогда шаблон из первой фразы. Повторный `prepare` перекодирует
 только клипы с изменённым хуком или субтитрами; правка текста видео не трогает. Задачи
 фичи 001 после обновления получают этап `prepare` (миграция `PRAGMA user_version`), `run`
-догоняет его. Дальше: US2 публикация (таблицы `ig_account`, `publications` уже есть).
+догоняет его.
+
+US2 публикация по расписанию (T025–T040) готова: `ig login` проверяет токен через
+`GET /me` и кладёт его в системное хранилище секретов (keyring), `queue add` ставит Reels
+задачи по убыванию оценки в свободные слоты общей очереди, `publish --due` публикует то,
+чему пора. Ошибки Graph API разведены: временные повторяются через 1 и 5 мин (3 попытки),
+код 190 ставит очередь на паузу до `ig login`, суточный лимит переносит Reel на следующий
+слот, остальное помечается ошибкой одной фразой. Токен вырезается из логов, отчётов,
+уведомлений и текстов ошибок. Дальше: US3 догон пропусков и установка планировщика ОС.
 
 Решения: [`research.md`](../specs/002-instagram-publishing/research.md). Порядок реализации (51 задача, MVP = US1 подготовка Reels): [`tasks.md`](../specs/002-instagram-publishing/tasks.md).
 
@@ -73,7 +81,11 @@ metadata -> prepare   субтитры 2–4 слова (ASS, libass) + хук �
 src/reelsclipper/
   __main__.py     [+] python -m reelsclipper
   cli.py          [+] Typer: run [--pick] [--new], pick, status [--json], jobs, stage [--force],
-                      doctor; коды 0/1/2/3/4/130; повторная ссылка ищется по extractor:id
+                      doctor, caption, ig login/status/logout, queue add/list/move/remove/
+                      restore/retry/now, publish --due; коды 0/1/2/3/4/5/130
+  publisher.py    [002] очередь (queue_job, пауза), проход publish --due: блокировка
+                      publish.lock, продление токена, восстановление, шаги R2, повторы
+  secrets.py      [002] токен в keyring с фолбэком на .env, маскирование в логах
   config.py       [+] настройки REELSCLIPPER_* и .env, пороги длительности, только локальный Ollama
   models.py       [+] pydantic-модели data-model.md (Job, StageRun, SourceVideo, Transcript,
                       Signals, MomentCandidate, CandidateList, Clip, MetadataCheck, JobReport)
@@ -81,7 +93,7 @@ src/reelsclipper/
   store.py        [+] SQLite (WAL): задачи, статусы этапов, переходы, проверка выходов на диске
   joblog.py       [+] job.log в JSON Lines + короткие строки в терминал
   notify.py       [+] уведомление на ПК (macOS: osascript), фолбэк в лог и звуковой сигнал
-  pipeline.py     [+] этапы по порядку с первого незавершённого, статусы, прогресс [k/6],
+  pipeline.py     [+] этапы по порядку с первого незавершённого, статусы, прогресс [k/7],
                       ошибки одной фразой, уведомление об успехе и ошибке;
                       режим pick: waiting_selection и accept_selection (сброс render..report);
                       возобновление: зависшие running → failed «Прервано», готовые клипы
@@ -90,6 +102,10 @@ src/reelsclipper/
   core/           [+] чистая логика без I/O, покрытие ≥ 80%:
     subtitles.py      [002] фрагменты 2–4 слова, перенос, ASS со стилями Sub и Hook
     caption.py        [002] проверка ответа LLM, шаблон, хэштеги, лимиты Instagram
+    schedule.py       [002] слоты по REELSCLIPPER_PUBLISH_TIMES в часовом поясе, перенос,
+                      разбор «01.12 18:00 / +2d», план догона
+    publish_state.py  [002] переходы статуса публикации, решение после сбоя, классы ошибок
+    reels_limits.py   [002] требования Instagram к файлу и описанию до загрузки
     count.py          N = clamp(ceil(D/6 мин), 5, 10), K = ceil(1,5·N)
     windows.py        окна 30–60 с по границам слов; без речи по паузам, сценам и сетке
     scoring.py        эвристика 0–100 с причинами, короткий список для LLM, 0,6·llm + 0,4·эвр.
@@ -101,15 +117,18 @@ src/reelsclipper/
     metadata_check.py сверка тегов, глав, обложки, GPS, creation_time, uid и байтов файла
   adapters/       [+] downloader (yt-dlp), ffmpeg (probe, WAV, scdet+YDIF, кодер из stdin,
                       перепаковка), transcriber (faster-whisper), llm (Ollama, JSON-схема),
-                      faces (YuNet, SHA-256), exiftool (опционально)
+                      faces (YuNet, SHA-256), exiftool (опционально),
+                      instagram [002] (httpx, graph.instagram.com, rupload.facebook.com)
   stages/         [+] download, analyze, select, render, metadata, prepare [002], report
                       + общие помощники; metadata.clean_and_check общая для клипов и Reels
 tests/
   conftest.py     [+] синтетические ролики ffmpeg (testsrc2 + sine, теги, главы, обложка)
   fakes.py        [+] FakeDownloader, FakeTranscriber, FakeLLM
   harness.py      [+] сборка конвейера с фейками
-  unit/           [+] ядро, модели, хранилище, адаптеры; test_privacy: адаптеры анализа
-                      не ходят в сеть, кроме локального Ollama и разовой загрузки моделей
+  unit/           [+] ядро, модели, хранилище, адаптеры; test_privacy: в сеть ходят только
+                      загрузчик, разовая загрузка моделей и клиент Instagram Graph API;
+                      test_instagram на httpx.MockTransport, test_secrets
+  publish_helpers.py  [002] подготовленная задача без ffmpeg и подключённый аккаунт
   contract/       [+] CLI run/pick/status/jobs/stage/doctor, JSON-схемы report и candidates (боевой прогон 5 мин)
   integration/    [+] полный конвейер, режим выбора и перевыбор, возобновление после сбоя,
                       нехватка места, брак метаданных,
@@ -157,13 +176,20 @@ tests/
 | `reelsclipper jobs` | список задач |
 | `reelsclipper stage <этап> <задача> [--force]` | один этап отдельно |
 | `reelsclipper caption <задача> <№> [--hook …] [--text …] [--tags …]` | показать или поправить хук, описание и хэштеги Reel (фича 002) |
+| `reelsclipper ig login [--token …]` / `ig status` / `ig logout` | подключить аккаунт Instagram (токен скрытым вводом), проверить доступ и квоту, отключить |
+| `reelsclipper queue add <задача>` | поставить Reels задачи в очередь по слотам |
+| `reelsclipper queue [list] [--all] [--json]` | план публикаций в местном времени |
+| `reelsclipper queue move <№> <когда>` / `remove` / `restore` / `retry` / `now` | перенести, снять, вернуть, повторить, опубликовать сразу |
+| `reelsclipper publish --due` | один проход планировщика (его вызывает ОС каждые 5 минут) |
 | `reelsclipper doctor` | проверка ffmpeg (и libass), шрифта, Ollama, моделей, места |
 
 Настройки через переменные `REELSCLIPPER_*` или `.env` (папка задач, модели Whisper и
 Ollama, уведомления). Ollama принимается только по локальному адресу.
 
-Публикация в Instagram (очередь, расписание): фича 002, в работе. Графический интерфейс:
-будущая фича.
+Контракт команд публикации: [`contracts/cli.md`](../specs/002-instagram-publishing/contracts/cli.md).
+Код выхода 5: публиковать нельзя (аккаунт не подключён, доступ истёк, нет права).
+Лог проходов: `<data_dir>/publish.log`. Установка запуска по расписанию в ОС: US3, в
+работе. Графический интерфейс: будущая фича.
 
 ## CI/CD
 
