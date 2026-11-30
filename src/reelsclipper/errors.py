@@ -45,3 +45,27 @@ class SourceRejected(Exception):
 
 def disk_full_message(folder: object) -> str:
     return f"Закончилось место на диске в {folder}. Освободи место и запусти ту же команду снова."
+
+
+# --- Instagram (фича 002, research.md R10) ------------------------------------------
+
+
+class IgError(RuntimeError):
+    """Ошибка Graph API, после которой повтор бессмыслен; текст одной фразой."""
+
+    def __init__(self, message: str, code: int | None = None, subcode: int | None = None) -> None:
+        super().__init__(message)
+        self.code = code
+        self.subcode = subcode
+
+
+class IgTransientError(IgError):
+    """Сеть, 5xx, лимит частоты запросов: можно повторить позже."""
+
+
+class IgAuthError(IgError):
+    """Токен недействителен, истёк или отозван (код 190): очередь на паузу."""
+
+
+class IgQuotaError(IgError):
+    """Суточный лимит публикаций исчерпан: перенос на следующий слот."""

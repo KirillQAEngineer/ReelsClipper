@@ -6,8 +6,9 @@ from datetime import tzinfo
 from pathlib import Path
 from typing import Any
 
+from reelsclipper.config import Settings
 from reelsclipper.errors import fmt_duration
-from reelsclipper.models import Job, JobReport, Stage, utcnow
+from reelsclipper.models import Job, JobReport, Publication, ReportPublication, Stage, utcnow
 from reelsclipper.stages import StageContext, atomic_write_json, atomic_write_text
 from reelsclipper.stages.download import load_source
 from reelsclipper.stages.metadata import load_meta
@@ -96,6 +97,59 @@ def _publish_fields(job: Job, index: int, publication: dict[str, Any] | None) ->
 
 
 SOURCE_LABELS = {"llm": "LLM", "template": "шаблон", "owner": "владелец"}
+STATE_LABELS = {
+    "queued": "в очереди",
+    "uploading": "загрузка",
+    "processing": "обработка в Instagram",
+    "publishing": "публикация",
+    "published": "опубликован",
+    "failed": "ошибка",
+    "paused": "пауза",
+    "removed": "снят с очереди",
+}
+
+
+def publication_view(p: Publication) -> dict[str, Any]:
+    """Поля публикации для отчёта (data-model.md › Clip в отчёте, FR-026)."""
+    return {
+        "status": p.status,
+        "slot_at": p.slot_at,
+        "published_at": p.published_at,
+        "permalink": p.permalink,
+        "error": p.error,
+    }
+
+
+def job_publication_views(settings: Settings, job_id: str) -> dict[int, dict[str, Any]]:
+    from reelsclipper.store import Store
+
+    if not settings.db_path.exists():
+        return {}
+    with Store(settings.db_path) as store:
+        return {p.clip_index: publication_view(p) for p in store.job_publications(job_id)}
+
+
+def update_publications(
+    job: Job, settings: Settings, publications: list[Publication]
+) -> Path | None:
+    """Обновляет статусы публикации в готовом отчёте без пересчёта клипов (T040)."""
+    path = job.job_dir / "report.json"
+    if not path.exists():
+        return None
+    report = JobReport.model_validate_json(
+        path.read_text(encoding="utf-8"), context={"settings": settings}
+    )
+    by_index = {p.clip_index: publication_view(p) for p in publications}
+    clips = [
+        c.model_copy(update={"publication": ReportPublication.model_validate(by_index[c.index])})
+        if c.index in by_index
+        else c
+        for c in report.clips
+    ]
+    report = report.model_copy(update={"clips": clips})
+    atomic_write_json(path, report)
+    atomic_write_text(job.job_dir / "report.md", render_markdown(report, settings.tz))
+    return path
 
 
 def _mmss(seconds: float) -> str:
@@ -138,19 +192,19 @@ def render_markdown(report: JobReport, tz: tzinfo | None = None) -> str:
             ]
         if c.publication:
             p = c.publication
-            state = {"published": "опубликован", "queued": "в очереди", "failed": "ошибка"}.get(
-                p.status.value, p.status.value
-            )
             when = p.published_at or p.slot_at
+            stamp = ""
+            if when is not None:
+                stamp = f" · {when.astimezone(tz):%d.%m %H:%M}" + ("" if tz else " UTC")
             tail = f" · {p.permalink}" if p.permalink else (f" · {p.error}" if p.error else "")
             lines.append(
-                f"Публикация: {state}" + (f" · {when:%d.%m %H:%M} UTC" if when else "") + tail
+                f"Публикация: {STATE_LABELS.get(p.status.value, p.status.value)}{stamp}{tail}"
             )
     return "\n".join(lines) + "\n"
 
 
 def run(job: Job, ctx: StageContext) -> list[Path]:
-    report = build_report(job, ctx)
+    report = build_report(job, ctx, job_publication_views(ctx.settings, job.id))
     json_path = atomic_write_json(job.job_dir / "report.json", report)
     md_path = atomic_write_text(job.job_dir / "report.md", render_markdown(report, ctx.settings.tz))
     ctx.log.info("report.written", STAGE, clips=report.n_clips, warnings=len(report.warnings))

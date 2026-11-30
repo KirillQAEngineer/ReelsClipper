@@ -13,6 +13,8 @@ from typing import Any
 
 from rich.console import Console
 
+from reelsclipper.secrets import mask
+
 LOG_NAME = "job.log"
 _RESERVED = frozenset(logging.makeLogRecord({}).__dict__) | {"message", "asctime"}
 
@@ -32,15 +34,16 @@ class JsonLinesFormatter(logging.Formatter):
             payload.update(fields)
         if record.exc_info:
             payload["exc"] = self.formatException(record.exc_info)
-        return json.dumps(payload, ensure_ascii=False, default=str)
+        # Токен Instagram не попадает в лог ни в каком поле (FR-012, research.md R11).
+        return mask(json.dumps(payload, ensure_ascii=False, default=str))
 
 
 class JobLog:
     """Лог одной задачи. ``console=None`` отключает вывод в терминал."""
 
-    def __init__(self, job_dir: Path, console: Console | None = None) -> None:
+    def __init__(self, job_dir: Path, console: Console | None = None, name: str = LOG_NAME) -> None:
         job_dir.mkdir(parents=True, exist_ok=True)
-        self.path = job_dir / LOG_NAME
+        self.path = job_dir / name
         self.console = console
         self._logger = logging.getLogger(f"reelsclipper.job.{job_dir.name}.{id(self)}")
         self._logger.setLevel(logging.DEBUG)

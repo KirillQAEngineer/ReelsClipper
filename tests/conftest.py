@@ -12,6 +12,7 @@ import pytest
 
 from reelsclipper.config import Settings
 from reelsclipper.store import Store
+from tests.fakes import MemoryKeyring
 
 pytest_plugins = ["tests.cli_fixtures"]
 
@@ -213,3 +214,16 @@ def settings(jobs_dir: Path, data_dir: Path, monkeypatch: pytest.MonkeyPatch) ->
 def store(settings: Settings) -> Iterator[Store]:
     with Store(settings.db_path) as s:
         yield s
+
+
+@pytest.fixture(autouse=True)
+def memory_keyring(monkeypatch: pytest.MonkeyPatch) -> Iterator[MemoryKeyring]:
+    """Каждый тест со своим хранилищем секретов в памяти и без токена в окружении."""
+    import keyring
+
+    monkeypatch.delenv("REELSCLIPPER_IG_ACCESS_TOKEN", raising=False)
+    previous = keyring.get_keyring()
+    backend = MemoryKeyring()
+    keyring.set_keyring(backend)
+    yield backend
+    keyring.set_keyring(previous)

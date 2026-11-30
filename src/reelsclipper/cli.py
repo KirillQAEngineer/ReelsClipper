@@ -7,8 +7,10 @@ import json
 import shutil
 import sys
 import time
+from collections.abc import Callable
+from datetime import datetime, timedelta
 from pathlib import Path
-from typing import NoReturn
+from typing import Any, NoReturn
 
 import typer
 from pydantic import ValidationError
@@ -18,22 +20,30 @@ from rich.table import Table
 from reelsclipper import __version__
 from reelsclipper.adapters.downloader import source_key
 from reelsclipper.config import Settings, load_settings
+from reelsclipper.core.publish_state import error_phrase
+from reelsclipper.core.schedule import ScheduleError, parse_when
 from reelsclipper.core.selection import SelectionError, parse_selection
-from reelsclipper.errors import SourceRejected, fmt_duration
+from reelsclipper.errors import IgAuthError, IgError, SourceRejected, fmt_duration
+from reelsclipper.joblog import JobLog
 from reelsclipper.models import (
     JOB_ID_RE,
     STAGES,
     CandidateList,
     CaptionEntry,
     Captions,
+    IgAccount,
+    IgAccountStatus,
+    IgAccountType,
     Job,
     JobMode,
     JobStatus,
+    Publication,
     PublicationStatus,
     PublishAsset,
     Stage,
     StageStatus,
     TextSource,
+    utcnow,
 )
 from reelsclipper.pipeline import (
     INTERRUPTED,
@@ -43,9 +53,24 @@ from reelsclipper.pipeline import (
     accept_selection,
     fmt_elapsed,
 )
+from reelsclipper.publisher import (
+    ACTIVE as ACTIVE_STATUSES,
+)
+from reelsclipper.publisher import (
+    PAUSE_TEXT,
+    PUBLISH_LOG,
+    Publisher,
+    QueueError,
+    next_free_slot,
+    pause_queue,
+    publish_lock,
+    queue_job,
+    resume_queue,
+)
+from reelsclipper.secrets import delete_token, get_token, mask, remember, set_token
 from reelsclipper.stages import Adapters, AwaitingSelection, atomic_write_json, read_json
 from reelsclipper.stages.download import check_probe
-from reelsclipper.store import JobNotFound, Store
+from reelsclipper.store import INFLIGHT, JobNotFound, Store, StoreError
 
 app = typer.Typer(
     name="reelsclipper",
@@ -59,6 +84,7 @@ EXIT_STAGE = 1
 EXIT_ARGS = 2
 EXIT_WAITING = 3
 EXIT_REJECTED = 4
+EXIT_PUBLISH = 5
 EXIT_INTERRUPTED = 130
 
 
@@ -81,6 +107,13 @@ def make_adapters(settings: Settings) -> Adapters:
         faces=YuNetFaces(settings.models_dir),
         exiftool=ExifTool(),
     )
+
+
+def make_instagram(settings: Settings, token: str, user_id: str | None = None) -> Any:
+    """Настоящий клиент Instagram. Тесты подменяют эту функцию фейком."""
+    from reelsclipper.adapters.instagram import InstagramClient
+
+    return InstagramClient(token, settings.ig_api_version, user_id=user_id)
 
 
 def _err(message: str) -> None:
@@ -337,7 +370,7 @@ def status(
         if r.started_at and r.finished_at:
             took = f" ({fmt_elapsed((r.finished_at - r.started_at).total_seconds())})"
         line = (
-            f"  [{r.stage.order + 1}/6] {LABELS[r.stage]:<15} {r.status.value:<8} "
+            f"  [{r.stage.order + 1}/{len(STAGES)}] {LABELS[r.stage]:<15} {r.status.value:<8} "
             f"{_fmt_time(r.started_at)} → {_fmt_time(r.finished_at)}{took}"
         )
         typer.echo(line)
@@ -545,3 +578,372 @@ def doctor() -> None:
     free_gb = shutil.disk_usage(target).free / 1e9
     line("ok" if free_gb >= 5 else "--", f"Свободно в {settings.jobs_dir}: {free_gb:.1f} ГБ")
     raise typer.Exit(EXIT_OK if ok else EXIT_STAGE)
+
+
+# --- Instagram: аккаунт, очередь, публикация (фича 002, contracts/cli.md) --------------
+
+ig_app = typer.Typer(help="Аккаунт Instagram для публикации.", no_args_is_help=True)
+queue_app = typer.Typer(help="Очередь публикаций Reels.", invoke_without_command=True)
+app.add_typer(ig_app, name="ig")
+app.add_typer(queue_app, name="queue")
+
+TYPE_LABELS = {"BUSINESS": "Business", "MEDIA_CREATOR": "Creator"}
+TOKEN_DAYS = 60  # токен из панели Meta живёт 60 дней (research.md R11)
+
+
+def _now() -> datetime:
+    """Текущее время; тесты подменяют его, чтобы не зависеть от часов."""
+    return utcnow()
+
+
+def _notifier(settings: Settings, log: JobLog | None = None) -> Callable[[str], None]:
+    from reelsclipper.notify import notify
+
+    def send(message: str) -> None:
+        notify(mask(message), enabled=settings.notify, log=log)
+
+    return send
+
+
+def _publisher(store: Store, settings: Settings, log: JobLog) -> Publisher:
+    def factory() -> Any:
+        token = get_token(settings)
+        if not token:
+            raise IgAuthError("токен Instagram не найден", 190)
+        account = store.get_account()
+        return make_instagram(settings, token, account.ig_user_id if account else None)
+
+    def probe(path: Path) -> dict[str, Any]:
+        return dict(make_adapters(settings).ffmpeg.probe(path))
+
+    return Publisher(
+        store=store,
+        settings=settings,
+        ig_factory=factory,
+        probe=probe,
+        notify=_notifier(settings, log),
+        log=log,
+    )
+
+
+def _local(settings: Settings, when: datetime | None) -> str:
+    return f"{when.astimezone(settings.tz):%d.%m %H:%M}" if when else "—"
+
+
+@ig_app.command("login")
+def ig_login(
+    token: str | None = typer.Option(None, "--token", help="Токен; без флага спросит скрыто."),
+) -> None:
+    """Подключить профессиональный аккаунт Instagram по долгоживущему токену."""
+    settings = _settings()
+    if token is None:
+        token = typer.prompt("Токен Instagram", hide_input=True)
+    token = (token or "").strip()
+    if not token:
+        _fail("Токен пустой", EXIT_ARGS)
+    remember(token)
+    client = make_instagram(settings, token)
+    try:
+        me = client.me()
+    except IgAuthError as exc:
+        _fail(f"Токен не подошёл: {error_phrase(exc)}", EXIT_PUBLISH)
+    except IgError as exc:
+        _fail(f"Instagram не ответил: {error_phrase(exc)}", EXIT_STAGE)
+    username = str(me.get("username") or "")
+    kind = str(me.get("account_type") or "")
+    if kind not in TYPE_LABELS:
+        _fail(
+            f"Аккаунт @{username} личный. Переключи его на Business или Creator "
+            "в настройках Instagram.",
+            EXIT_ARGS,
+        )
+    stored = set_token(token)
+    env_token = settings.ig_access_token.get_secret_value() if settings.ig_access_token else ""
+    if not stored and env_token != token:
+        _fail(
+            "Системного хранилища секретов нет. Положи токен в .env "
+            "(REELSCLIPPER_IG_ACCESS_TOKEN) и повтори ig login без --token.",
+            EXIT_ARGS,
+        )
+    now = _now()
+    account = IgAccount(
+        ig_user_id=str(me.get("user_id") or me.get("id") or ""),
+        username=username,
+        account_type=IgAccountType(kind),
+        token_issued_at=now,
+        token_expires_at=now + timedelta(days=TOKEN_DAYS),
+    )
+    with Store(settings.db_path) as store:
+        store.upsert_account(account)
+        resumed = resume_queue(store)
+    typer.echo(
+        f"Подключён @{username} ({TYPE_LABELS[kind]}), "
+        f"доступ до {account.token_expires_at.astimezone(settings.tz):%d.%m.%Y}"
+    )
+    if resumed:
+        typer.echo(f"Очередь снята с паузы: {resumed} публикаций.")
+
+
+@ig_app.command("status")
+def ig_status() -> None:
+    """Аккаунт, срок доступа и суточная квота. Код 5, если публиковать нельзя."""
+    settings = _settings()
+    with Store(settings.db_path) as store:
+        account = store.get_account()
+    if account is None:
+        _fail("Instagram не подключён: reelsclipper ig login", EXIT_PUBLISH)
+    typer.echo(f"Аккаунт: @{account.username} ({TYPE_LABELS[account.account_type.value]})")
+    typer.echo(f"Доступ до: {account.token_expires_at.astimezone(settings.tz):%d.%m.%Y}")
+    token = get_token(settings)
+    if account.status != IgAccountStatus.ACTIVE or not token:
+        _fail("Доступа нет: reelsclipper ig login", EXIT_PUBLISH)
+    if account.token_expires_at <= _now():
+        _fail("Доступ истёк: reelsclipper ig login", EXIT_PUBLISH)
+    try:
+        used, total = make_instagram(settings, token, account.ig_user_id).publishing_limit()
+    except IgAuthError as exc:
+        _fail(f"Нет права на публикацию: {error_phrase(exc)}", EXIT_PUBLISH)
+    except IgError as exc:
+        _fail(f"Instagram не ответил: {error_phrase(exc)}", EXIT_STAGE)
+    typer.echo("Публикация: разрешена")
+    typer.echo(f"Квота за сутки: {used} из {total}")
+
+
+@ig_app.command("logout")
+def ig_logout() -> None:
+    """Удалить токен и поставить очередь на паузу."""
+    settings = _settings()
+    delete_token()
+    with Store(settings.db_path) as store:
+        if store.get_account() is not None:
+            store.set_account_status(IgAccountStatus.REVOKED)
+        paused = pause_queue(store)
+    typer.echo("Токен удалён." + (f" Очередь на паузе: {paused} публикаций." if paused else ""))
+
+
+QUEUE_LABELS = {
+    "queued": "в очереди",
+    "uploading": "загрузка",
+    "processing": "обработка",
+    "publishing": "публикация",
+    "published": "опубликован",
+    "failed": "ошибка",
+    "paused": "пауза",
+    "removed": "снят",
+}
+
+
+def _short(text: str, limit: int = 32) -> str:
+    text = " ".join(text.split())
+    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+
+
+def _plan_rows(store: Store, pubs: list[Publication]) -> list[dict[str, Any]]:
+    from reelsclipper.stages.prepare import load_asset
+
+    jobs: dict[str, Job | None] = {}
+    rows = []
+    for p in pubs:
+        if p.job_id not in jobs:
+            try:
+                jobs[p.job_id] = store.get_job(p.job_id)
+            except JobNotFound:
+                jobs[p.job_id] = None
+        job = jobs[p.job_id]
+        asset = load_asset(job, p.clip_index) if job is not None else None
+        rows.append({"pub": p, "hook": asset.hook if asset else ""})
+    return rows
+
+
+def _print_plan(settings: Settings, store: Store, pubs: list[Publication]) -> None:
+    typer.echo(f"{'№':<4}{'Когда (местное)':<20}{'Задача':<23}{'Клип':<6}{'Статус':<12}Описание")
+    for row in _plan_rows(store, pubs):
+        p = row["pub"]
+        when = p.published_at if p.status == PublicationStatus.PUBLISHED else p.slot_at
+        typer.echo(
+            f"{p.id:<4}{_local(settings, when):<20}{p.job_id:<23}{p.clip_index:<6}"
+            f"{QUEUE_LABELS[p.status.value]:<12}{_short(row['hook'])}"
+        )
+
+
+@queue_app.callback()
+def queue_main(ctx: typer.Context) -> None:
+    """План публикаций; без подкоманды то же, что queue list."""
+    if ctx.invoked_subcommand is None:
+        queue_list(show_all=False, as_json=False)
+
+
+@queue_app.command("list")
+def queue_list(
+    show_all: bool = typer.Option(False, "--all", help="С опубликованными и снятыми."),
+    as_json: bool = typer.Option(False, "--json", help="Машинный вывод."),
+) -> None:
+    """План публикаций по времени."""
+    settings = _settings()
+    with Store(settings.db_path) as store:
+        pubs = store.list_publications(
+            None if show_all else (*ACTIVE_STATUSES, PublicationStatus.FAILED)
+        )
+        if as_json:
+            payload = [
+                r["pub"].model_dump(mode="json") | {"hook": r["hook"]}
+                for r in _plan_rows(store, pubs)
+            ]
+            typer.echo(json.dumps(payload, ensure_ascii=False, indent=2))
+            return
+        if not pubs:
+            typer.echo("Очередь пуста.")
+            return
+        _print_plan(settings, store, pubs)
+
+
+@queue_app.command("add")
+def queue_add(
+    job_ref: str = typer.Argument(..., metavar="JOB", help="id, путь к папке или last."),
+) -> None:
+    """Поставить подготовленную задачу в очередь: клипы по убыванию оценки."""
+    settings = _settings()
+    with Store(settings.db_path) as store:
+        job = resolve_job(store, job_ref)
+        try:
+            added = queue_job(store, settings, job, _now())
+        except QueueError as exc:
+            _fail(str(exc), EXIT_ARGS)
+        if not added:
+            typer.echo("Задача уже в очереди.")
+            return
+        _print_plan(settings, store, added)
+
+
+def _get_pub(store: Store, pub_id: int) -> Publication:
+    try:
+        return store.get_publication(pub_id)
+    except StoreError:
+        _fail(f"Публикация не найдена: {pub_id}", EXIT_ARGS)
+
+
+def _editable(pub: Publication) -> None:
+    if pub.status == PublicationStatus.PUBLISHED:
+        _fail(f"Публикация {pub.id} уже вышла, её нельзя менять.", EXIT_ARGS)
+    if pub.status in INFLIGHT:
+        _fail(f"Публикация {pub.id} загружается прямо сейчас, подожди.", EXIT_ARGS)
+
+
+@queue_app.command("move")
+def queue_move(
+    pub_id: int = typer.Argument(..., metavar="PUB", help="Номер из queue list."),
+    when: list[str] = typer.Argument(..., metavar="ДАТА ВРЕМЯ", help="01.12 18:00 или +2d."),
+) -> None:
+    """Перенести публикацию на другое время."""
+    settings = _settings()
+    with Store(settings.db_path) as store:
+        pub = _get_pub(store, pub_id)
+        _editable(pub)
+        try:
+            slot = parse_when(" ".join(when), _now(), settings.tz)
+        except ScheduleError as exc:
+            _fail(str(exc), EXIT_ARGS)
+        store.update_publication(pub.id, slot_at=slot, next_attempt_at=None)
+    typer.echo(f"Публикация {pub.id} перенесена на {_local(settings, slot)}")
+
+
+@queue_app.command("remove")
+def queue_remove(pub_id: int = typer.Argument(..., metavar="PUB")) -> None:
+    """Снять публикацию с очереди."""
+    settings = _settings()
+    with Store(settings.db_path) as store:
+        pub = _get_pub(store, pub_id)
+        _editable(pub)
+        if pub.status != PublicationStatus.REMOVED:
+            store.update_publication(pub.id, status=PublicationStatus.REMOVED)
+    typer.echo(f"Публикация {pub.id} снята с очереди. Вернуть: reelsclipper queue restore {pub.id}")
+
+
+@queue_app.command("restore")
+def queue_restore(pub_id: int = typer.Argument(..., metavar="PUB")) -> None:
+    """Вернуть снятую публикацию в конец плана."""
+    settings = _settings()
+    with Store(settings.db_path) as store:
+        pub = _get_pub(store, pub_id)
+        if pub.status != PublicationStatus.REMOVED:
+            _fail(f"Публикация {pub.id} не снята с очереди.", EXIT_ARGS)
+        slot = next_free_slot(store, settings, _now(), exclude=pub.id)
+        store.update_publication(
+            pub.id, status=PublicationStatus.QUEUED, slot_at=slot, next_attempt_at=None
+        )
+    typer.echo(f"Публикация {pub.id} вернулась в очередь на {_local(settings, slot)}")
+
+
+def _requeue(store: Store, pub: Publication, slot: datetime) -> Publication:
+    return store.update_publication(
+        pub.id,
+        status=PublicationStatus.QUEUED,
+        slot_at=slot,
+        attempts=0,
+        error=None,
+        container_id=None,
+        next_attempt_at=None,
+    )
+
+
+@queue_app.command("retry")
+def queue_retry(pub_id: int = typer.Argument(..., metavar="PUB")) -> None:
+    """Повторить упавшую публикацию при следующем проходе."""
+    settings = _settings()
+    with Store(settings.db_path) as store:
+        pub = _get_pub(store, pub_id)
+        if pub.status != PublicationStatus.FAILED:
+            _fail(f"Публикация {pub.id} не упала, повторять нечего.", EXIT_ARGS)
+        now = _now()
+        pub = _requeue(store, pub, max(pub.slot_at, now))
+    typer.echo(f"Публикация {pub.id} снова в очереди на {_local(settings, pub.slot_at)}")
+
+
+@queue_app.command("now")
+def queue_now(pub_id: int = typer.Argument(..., metavar="PUB")) -> None:
+    """Опубликовать сразу, не дожидаясь слота; остальной план не сдвигается."""
+    settings = _settings()
+    with Store(settings.db_path) as store:
+        pub = _get_pub(store, pub_id)
+        _editable(pub)
+        account = store.get_account()
+        if account is None or account.status != IgAccountStatus.ACTIVE:
+            _fail("Instagram не подключён: reelsclipper ig login", EXIT_PUBLISH)
+        now = _now()
+        _requeue(store, pub, now)
+        log = JobLog(settings.data_dir, name=PUBLISH_LOG)
+        try:
+            with publish_lock(settings.publish_lock) as locked:
+                if not locked:
+                    _fail("Идёт другой проход публикации, повтори через минуту.", EXIT_STAGE)
+                result = _publisher(store, settings, log).run(now, only=pub.id)
+        finally:
+            log.close()
+        pub = store.get_publication(pub.id)
+    if pub.status == PublicationStatus.PUBLISHED:
+        typer.echo(f"Опубликовано: {pub.permalink or pub.media_id}")
+        return
+    if result.paused:
+        _fail(PAUSE_TEXT, EXIT_PUBLISH)
+    _fail(f"Не опубликовано: {pub.error or QUEUE_LABELS[pub.status.value]}", EXIT_STAGE)
+
+
+@app.command("publish")
+def publish_cmd(
+    due: bool = typer.Option(False, "--due", help="Опубликовать всё, чему пора."),
+) -> None:
+    """Один проход планировщика: публикует Reels, у которых наступил слот."""
+    if not due:
+        _fail("Укажи --due или используй queue now <PUB>", EXIT_ARGS)
+    settings = _settings()
+    if not settings.db_path.exists():
+        return
+    with publish_lock(settings.publish_lock) as locked:
+        if not locked:
+            return
+        with Store(settings.db_path) as store:
+            log = JobLog(settings.data_dir, name=PUBLISH_LOG)
+            try:
+                _publisher(store, settings, log).run(_now())
+            finally:
+                log.close()

@@ -8,6 +8,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from keyring.backend import KeyringBackend
+from keyring.errors import KeyringError
+
 from reelsclipper.errors import SourceRejected
 from reelsclipper.models import Language, LLMVerdict, Segment, Transcript, Word
 
@@ -269,3 +272,27 @@ class FakeInstagram:
     @property
     def published_count(self) -> int:
         return sum(1 for name, _ in self.calls if name == "publish")
+
+
+class MemoryKeyring(KeyringBackend):
+    """Хранилище секретов в памяти: тесты не трогают настоящий Keychain."""
+
+    priority = 1  # type: ignore[assignment]
+
+    def __init__(self, available: bool = True) -> None:
+        super().__init__()
+        self.available = available
+        self.data: dict[tuple[str, str], str] = {}
+
+    def get_password(self, service: str, username: str) -> str | None:
+        if not self.available:
+            raise KeyringError("хранилища нет")
+        return self.data.get((service, username))
+
+    def set_password(self, service: str, username: str, password: str) -> None:
+        if not self.available:
+            raise KeyringError("хранилища нет")
+        self.data[(service, username)] = password
+
+    def delete_password(self, service: str, username: str) -> None:
+        self.data.pop((service, username), None)

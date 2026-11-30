@@ -1,0 +1,477 @@
+"""Очередь и публикация Reels по расписанию (фича 002, US2; research.md R2, R7–R11).
+
+``queue_job`` ставит подготовленную задачу в общую очередь. ``Publisher.run`` это один
+проход планировщика (``reelsclipper publish --due``): продление токена, восстановление
+прерванных публикаций, публикация всего, чему пора. Каждый шаг пишется в базу до
+следующего вызова API, поэтому сбой в любой точке не даёт второй публикации (FR-019).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+from reelsclipper.config import Settings
+from reelsclipper.core.publish_state import (
+    ErrorKind,
+    Recovery,
+    check_transition,
+    classify_error,
+    error_phrase,
+    next_retry_at,
+    recovery_action,
+)
+from reelsclipper.core.reels_limits import publish_problems
+from reelsclipper.core.schedule import assign_slots, next_slots
+from reelsclipper.errors import IgAuthError, IgError, IgTransientError
+from reelsclipper.joblog import JobLog
+from reelsclipper.models import (
+    IgAccountStatus,
+    Job,
+    Publication,
+    PublicationStatus,
+    PublishAsset,
+    utcnow,
+)
+from reelsclipper.secrets import can_store, mask, set_token
+from reelsclipper.store import INFLIGHT, JobNotFound, Store
+
+S = PublicationStatus
+PUBLISH_LOG = "publish.log"
+ACTIVE = (S.QUEUED, S.UPLOADING, S.PROCESSING, S.PUBLISHING, S.PAUSED)
+POLL_INTERVAL_S = 20.0
+POLL_TIMEOUT_S = 600.0
+PROCESSING_GIVE_UP = timedelta(hours=1)
+REFRESH_AFTER = timedelta(hours=24)
+REFRESH_BEFORE = timedelta(days=30)
+WARN_BEFORE = timedelta(days=7)
+WARN_EVERY = timedelta(hours=24)
+MEDIA_LOOKBACK = timedelta(days=1)
+
+PAUSE_TEXT = "Доступ к Instagram истёк. Очередь на паузе: reelsclipper ig login."
+
+
+class QueueError(ValueError):
+    """Задачу нельзя поставить в очередь; текст понятен владельцу."""
+
+
+class _Stop(Exception):
+    """Проход прерван: доступ к Instagram потерян."""
+
+
+# --- блокировка ---------------------------------------------------------------------------
+
+
+@contextmanager
+def publish_lock(path: Path) -> Iterator[bool]:
+    """Файловая блокировка прохода: ``False``, если другой проход уже идёт (R8)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    f = path.open("a+b")
+    try:
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)  # type: ignore[attr-defined]
+            else:
+                import fcntl
+
+                fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            yield False
+            return
+        yield True
+    finally:
+        f.close()
+
+
+# --- очередь ------------------------------------------------------------------------------
+
+
+def taken_slots(store: Store, exclude: int | None = None) -> list[datetime]:
+    return [p.slot_at for p in store.list_publications(ACTIVE) if p.id != exclude]
+
+
+def _scores(job: Job) -> dict[int, int]:
+    path = job.job_dir / "report.json"
+    if not path.exists():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return {int(c["index"]): int(c.get("score") or 0) for c in data.get("clips", [])}
+    except (ValueError, KeyError, TypeError):
+        return {}
+
+
+def clip_order(job: Job, assets: list[PublishAsset]) -> list[int]:
+    """Клипы по убыванию оценки момента, при равенстве по номеру (FR-017)."""
+    scores = _scores(job)
+    return sorted((a.clip_index for a in assets), key=lambda i: (-scores.get(i, 0), i))
+
+
+def queue_job(store: Store, settings: Settings, job: Job, now: datetime) -> list[Publication]:
+    """Ставит Reels задачи в свободные слоты. Пустой список: задача уже в очереди."""
+    from reelsclipper.stages.prepare import load_assets
+
+    assets = load_assets(job)
+    if not assets:
+        raise QueueError(f"Сначала подготовь задачу: reelsclipper stage prepare {job.id}")
+    known = {p.clip_index for p in store.job_publications(job.id)}
+    order = [i for i in clip_order(job, assets) if i not in known]
+    if not order:
+        return []
+    slots = assign_slots(
+        order, now=now, times=settings.slot_times, tz=settings.tz, taken=taken_slots(store)
+    )
+    return store.add_publications(job.id, slots)
+
+
+def next_free_slot(store: Store, settings: Settings, now: datetime, exclude: int) -> datetime:
+    """Слот в конце плана: после последнего занятого (restore)."""
+    taken = taken_slots(store, exclude=exclude)
+    (slot,) = next_slots(
+        1, after=max([now, *taken]), times=settings.slot_times, tz=settings.tz, taken=taken
+    )
+    return slot
+
+
+def pause_queue(store: Store) -> int:
+    """Все ждущие публикации на паузу; начатые не трогаются, их разберёт восстановление."""
+    queued = store.list_publications((S.QUEUED,))
+    for p in queued:
+        store.update_publication(p.id, status=S.PAUSED)
+    return len(queued)
+
+
+def resume_queue(store: Store) -> int:
+    paused = store.list_publications((S.PAUSED,))
+    for p in paused:
+        store.update_publication(p.id, status=S.QUEUED, next_attempt_at=None)
+    return len(paused)
+
+
+# --- проход планировщика -----------------------------------------------------------------
+
+
+@dataclass
+class PassResult:
+    published: list[int] = field(default_factory=list)
+    failed: list[int] = field(default_factory=list)
+    postponed: list[int] = field(default_factory=list)
+    paused: bool = False
+
+
+@dataclass
+class Publisher:
+    """Один проход ``publish --due``. ``ig_factory`` создаёт клиент только при работе."""
+
+    store: Store
+    settings: Settings
+    ig_factory: Callable[[], Any]
+    probe: Callable[[Path], dict[str, Any]]
+    notify: Callable[[str], None]
+    log: JobLog
+    sleep: Callable[[float], None] = time.sleep
+    poll_interval_s: float = POLL_INTERVAL_S
+    poll_timeout_s: float = POLL_TIMEOUT_S
+    _ig: Any = field(default=None, init=False)
+    _result: PassResult = field(default_factory=PassResult, init=False)
+
+    # --- служебное ----------------------------------------------------------------------
+
+    def ig(self) -> Any:
+        if self._ig is None:
+            self._ig = self.ig_factory()
+        return self._ig
+
+    def _set(self, pub: Publication, **fields: Any) -> Publication:
+        status = fields.get("status")
+        if status is not None and status != pub.status:
+            check_transition(pub.status, status)
+        return self.store.update_publication(pub.id, **fields)
+
+    def _job_asset(self, pub: Publication) -> tuple[Job, PublishAsset]:
+        from reelsclipper.stages.prepare import load_asset
+
+        try:
+            job = self.store.get_job(pub.job_id)
+        except JobNotFound:
+            raise FileNotFoundError(f"задача {pub.job_id} удалена") from None
+        asset = load_asset(job, pub.clip_index)
+        if asset is None:
+            raise FileNotFoundError(f"Reel клипа {pub.clip_index} не подготовлен")
+        return job, asset
+
+    def _hook(self, pub: Publication) -> str:
+        try:
+            return self._job_asset(pub)[1].hook
+        except Exception:
+            return f"клип {pub.clip_index}"
+
+    def _report(self, pub: Publication) -> None:
+        from reelsclipper.stages.report import update_publications
+
+        try:
+            job = self.store.get_job(pub.job_id)
+            update_publications(job, self.settings, self.store.job_publications(job.id))
+        except Exception as exc:  # отчёт не должен ломать публикацию
+            self.log.warning("publish.report_failed", pub=pub.id, error=mask(str(exc)))
+
+    def _local(self, when: datetime) -> str:
+        return f"{when.astimezone(self.settings.tz):%d.%m %H:%M}"
+
+    # --- проход -------------------------------------------------------------------------
+
+    def run(self, now: datetime | None = None, only: int | None = None) -> PassResult:
+        now = now or utcnow()
+        self._result = PassResult()
+        account = self.store.get_account()
+        if account is None or account.status != IgAccountStatus.ACTIVE:
+            if self.store.due_publications(now):
+                self.log.warning("publish.no_account", status=account and account.status)
+            return self._result
+        try:
+            if not self._check_token(now):
+                return self._result
+            for pub in self._recoverable(now, only):
+                self._recover(pub, now)
+            for pub in self.store.due_publications(now):
+                if only is None or pub.id == only:
+                    self._publish(pub, now)
+        except _Stop:
+            self._result.paused = True
+        return self._result
+
+    def _recoverable(self, now: datetime, only: int | None) -> list[Publication]:
+        return [
+            p
+            for p in self.store.list_publications(INFLIGHT)
+            if (only is None or p.id == only)
+            and (p.next_attempt_at is None or p.next_attempt_at <= now)
+        ]
+
+    # --- токен (T038, FR-013) -----------------------------------------------------------
+
+    def _check_token(self, now: datetime) -> bool:
+        account = self.store.get_account()
+        assert account is not None
+        left = account.token_expires_at - now
+        if left <= timedelta(0):
+            self._lose_access(IgAuthError("срок токена истёк", 190))
+            return False
+        age = now - account.token_issued_at
+        if age > REFRESH_AFTER and left < REFRESH_BEFORE and can_store():
+            try:
+                token, expires_in = self.ig().refresh_token()
+                if set_token(token):
+                    account = self.store.update_account(
+                        token_issued_at=now,
+                        token_expires_at=now + timedelta(seconds=expires_in or 60 * 86400),
+                        last_warned_at=None,
+                    )
+                    left = account.token_expires_at - now
+                    self.log.info("publish.token_refreshed", expires_at=account.token_expires_at)
+            except IgAuthError as exc:
+                self._lose_access(exc)
+                return False
+            except Exception as exc:
+                self.log.warning("publish.token_refresh_failed", error=mask(str(exc)))
+        if left < WARN_BEFORE and (
+            account.last_warned_at is None or now - account.last_warned_at >= WARN_EVERY
+        ):
+            days = max(1, left.days + (1 if left.seconds else 0))
+            self.notify(
+                f"Доступ к Instagram истекает через {days} дн. Запусти reelsclipper ig login."
+            )
+            self.store.update_account(last_warned_at=now)
+        return True
+
+    def _lose_access(self, exc: BaseException) -> None:
+        code = getattr(exc, "code", None)
+        status = IgAccountStatus.EXPIRED if code in (None, 190) else IgAccountStatus.REVOKED
+        if self.store.get_account() is not None:
+            self.store.set_account_status(status)
+        n = pause_queue(self.store)
+        self.log.error("publish.paused", error=error_phrase(exc), paused=n)
+        self.notify(PAUSE_TEXT)
+        self._result.paused = True
+
+    # --- публикация одного клипа --------------------------------------------------------
+
+    def _publish(self, pub: Publication, now: datetime) -> None:
+        try:
+            job, asset = self._job_asset(pub)
+            reel = job.job_dir / asset.file
+            if not reel.exists():
+                raise FileNotFoundError(reel)
+            problems = publish_problems(self.probe(reel), reel.stat().st_size, asset.caption)
+            if problems:
+                raise _Unfit("; ".join(problems))
+            used, total = self.ig().publishing_limit()
+            if used >= total:
+                self._postpone(pub, now)
+                return
+            pub = self._set(pub, status=S.UPLOADING, started_at=now, container_id=None, error=None)
+            self.log.info("publish.start", pub=pub.id, job=pub.job_id, clip=pub.clip_index)
+            container_id = self.ig().create_reel_container(asset.caption, asset.thumb_offset_ms)
+            pub = self._set(pub, container_id=container_id)
+            self.ig().upload(container_id, reel)
+            pub = self._set(pub, status=S.PROCESSING)
+            self._finish(pub, asset, now)
+        except _Stop:
+            raise
+        except Exception as exc:
+            self._handle(pub.id, exc, now)
+
+    def _finish(self, pub: Publication, asset: PublishAsset, now: datetime) -> None:
+        """Ждёт обработку контейнера и публикует его (шаги 3–5 R2)."""
+        assert pub.container_id is not None
+        waited = 0.0
+        while True:
+            code, detail = self.ig().container_status(pub.container_id)
+            code = code.upper()
+            if code == "FINISHED":
+                break
+            if code == "PUBLISHED":
+                self._found_or_fail(pub, asset)
+                return
+            if code in ("ERROR", "EXPIRED"):
+                raise IgTransientError(f"Instagram не обработал видео: {detail or code}")
+            if waited >= self.poll_timeout_s:
+                started = pub.started_at or now
+                if now - started > PROCESSING_GIVE_UP:
+                    raise IgTransientError("Instagram слишком долго обрабатывает видео")
+                self.log.info("publish.still_processing", pub=pub.id)
+                return
+            self.sleep(self.poll_interval_s)
+            waited += self.poll_interval_s
+        pub = self._set(pub, status=S.PUBLISHING)
+        media_id = self.ig().publish(pub.container_id)
+        self._published(pub, asset, media_id, now)
+
+    def _published(
+        self, pub: Publication, asset: PublishAsset, media_id: str, when: datetime, link: str = ""
+    ) -> None:
+        pub = self._set(
+            pub,
+            status=S.PUBLISHED,
+            media_id=media_id,
+            published_at=when,
+            permalink=link or None,
+            error=None,
+            next_attempt_at=None,
+        )
+        if not link:
+            try:
+                link = self.ig().permalink(media_id)
+                pub = self._set(pub, permalink=link or None)
+            except Exception as exc:
+                self.log.warning("publish.permalink_failed", pub=pub.id, error=mask(str(exc)))
+        self._result.published.append(pub.id)
+        self.log.info("publish.done", pub=pub.id, media=media_id, permalink=link)
+        self._report(pub)
+        self.notify(f"Reel опубликован: «{asset.hook}». {link}".rstrip())
+
+    # --- сбои ---------------------------------------------------------------------------
+
+    def _handle(self, pub_id: int, exc: BaseException, now: datetime) -> None:
+        pub = self.store.get_publication(pub_id)
+        kind = ErrorKind.FATAL if isinstance(exc, _Unfit) else classify_error(exc)
+        if pub.status == S.PUBLISHING and kind == ErrorKind.FATAL and not isinstance(exc, IgError):
+            # Непонятно, вышел ли Reel: решит восстановление по статусу контейнера.
+            kind = ErrorKind.TRANSIENT
+        reason = error_phrase(exc)
+        self.log.warning("publish.error", pub=pub.id, kind=kind.value, error=reason)
+        if kind == ErrorKind.AUTH:
+            self._lose_access(exc)
+            raise _Stop from None
+        if kind == ErrorKind.QUOTA and pub.status != S.PUBLISHING:
+            self._postpone(pub, now)
+            return
+        if kind in (ErrorKind.TRANSIENT, ErrorKind.QUOTA):
+            attempts = min(pub.attempts + 1, 3)
+            retry = next_retry_at(attempts, now)
+            if retry is not None or pub.status == S.PUBLISHING:
+                # Публикация могла пройти: статус не трогаем, восстановление проверит контейнер.
+                fallback = now + timedelta(minutes=15)
+                self._set(pub, attempts=attempts, next_attempt_at=retry or fallback, error=reason)
+                return
+            self._set(pub, attempts=attempts)
+        self._fail(self.store.get_publication(pub.id), reason)
+
+    def _fail(self, pub: Publication, reason: str) -> None:
+        pub = self._set(pub, status=S.FAILED, error=reason, next_attempt_at=None)
+        self._result.failed.append(pub.id)
+        self.log.error("publish.failed", pub=pub.id, error=reason)
+        self._report(pub)
+        self.notify(f"Reel «{self._hook(pub)}» не опубликован: {reason.rstrip('.')}.")
+
+    def _postpone(self, pub: Publication, now: datetime) -> None:
+        slot = next_free_slot(self.store, self.settings, now, exclude=pub.id)
+        self._set(pub, status=S.QUEUED, slot_at=slot, container_id=None, next_attempt_at=None)
+        self._result.postponed.append(pub.id)
+        self.log.warning("publish.quota", pub=pub.id, slot_at=slot)
+        self.notify(
+            f"Instagram: дневной лимит публикаций исчерпан, Reel перенесён на {self._local(slot)}."
+        )
+
+    # --- восстановление (R9) ------------------------------------------------------------
+
+    def _recover(self, pub: Publication, now: datetime) -> None:
+        try:
+            code = None
+            if pub.status != S.UPLOADING and pub.container_id:
+                code, _ = self.ig().container_status(pub.container_id)
+            action = recovery_action(pub.status, code)
+            self.log.info("publish.recover", pub=pub.id, status=pub.status, action=action.value)
+            if action == Recovery.NEW_CONTAINER:
+                self._set(pub, status=S.QUEUED, container_id=None)
+                return
+            _, asset = self._job_asset(pub)
+            if action == Recovery.FIND_MEDIA:
+                self._found_or_fail(pub, asset)
+            else:
+                self._finish(pub, asset, now)
+        except _Stop:
+            raise
+        except Exception as exc:
+            self._handle(pub.id, exc, now)
+
+    def _found_or_fail(self, pub: Publication, asset: PublishAsset) -> None:
+        """Reel уже вышел: находит его среди свежих медиа и не публикует второй раз."""
+        since = (pub.started_at or utcnow()) - MEDIA_LOOKBACK
+        for media in self.ig().recent_media(25):
+            if (media.get("caption") or "").strip() != asset.caption.strip():
+                continue
+            when = _parse_ts(media.get("timestamp")) or pub.started_at or utcnow()
+            if when < since:
+                continue
+            if pub.status == S.PROCESSING:
+                pub = self._set(pub, status=S.PUBLISHING)
+            self._published(pub, asset, str(media["id"]), when, str(media.get("permalink") or ""))
+            return
+        if pub.status == S.PROCESSING:
+            pub = self._set(pub, status=S.PUBLISHING)
+        self._fail(pub, "Reel уже вышел в Instagram, но найти его не удалось: проверь профиль")
+
+
+class _Unfit(ValueError):
+    """Reel не проходит требования Instagram (FR-020)."""
+
+
+def _parse_ts(value: object) -> datetime | None:
+    if not isinstance(value, str):
+        return None
+    for fmt in ("%Y-%m-%dT%H:%M:%S%z", "%Y-%m-%dT%H:%M:%S.%f%z"):
+        try:
+            return datetime.strptime(value, fmt)
+        except ValueError:
+            continue
+    return None

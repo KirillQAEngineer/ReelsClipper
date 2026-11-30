@@ -1,28 +1,211 @@
-"""Instagram API with Instagram Login (research.md R1, R2, R10 фичи 002).
+"""Instagram API with Instagram Login (research.md R1, R2, R10, R12 фичи 002).
 
-Сейчас здесь только исключения, на которые опираются фейки и логика публикации.
-HTTP-клиент на ``httpx`` добавляется в US2 (tasks.md T035).
+Узкий клиент на ``httpx``: профиль, контейнер Reel, загрузка файла с ПК (resumable upload,
+без хостинга), статус обработки, публикация, ссылка, свежие медиа, суточный лимит и
+продление токена. Ошибки Graph API превращаются в исключения из ``reelsclipper.errors``.
+Токен передаётся только в запросы и никогда не попадает в текст исключений.
 """
 
 from __future__ import annotations
 
+from collections.abc import Iterator, Mapping
+from pathlib import Path
+from typing import Any
 
-class IgError(RuntimeError):
-    """Ошибка Graph API, после которой повтор бессмыслен; текст одной фразой."""
+import httpx
 
-    def __init__(self, message: str, code: int | None = None, subcode: int | None = None) -> None:
-        super().__init__(message)
-        self.code = code
-        self.subcode = subcode
+from reelsclipper.errors import IgAuthError, IgError, IgQuotaError, IgTransientError
+from reelsclipper.secrets import mask
+
+__all__ = [
+    "IgAuthError",
+    "IgError",
+    "IgQuotaError",
+    "IgTransientError",
+    "InstagramClient",
+    "raise_for_graph_error",
+]
+
+GRAPH_HOST = "https://graph.instagram.com"
+UPLOAD_HOST = "https://rupload.facebook.com"
+REQUEST_TIMEOUT_S = 30.0
+UPLOAD_TIMEOUT_S = 600.0
+CHUNK = 1024 * 1024
+
+TRANSIENT_CODES = frozenset({1, 2, 4, 17, 32, 341, 613})
+AUTH_CODES = frozenset({10, 190}) | frozenset(range(200, 300))
+QUOTA_SUBCODES = frozenset({2207042})
 
 
-class IgTransientError(IgError):
-    """Сеть, 5xx, лимит частоты запросов: можно повторить позже."""
+def raise_for_graph_error(response: httpx.Response) -> dict[str, Any]:
+    """JSON ответа или исключение по коду ошибки Graph API (research.md R10)."""
+    try:
+        body = response.json()
+    except ValueError:
+        body = None
+    error = body.get("error") if isinstance(body, dict) else None
+    if response.status_code < 400 and not error:
+        return body if isinstance(body, dict) else {}
+    err: Mapping[str, Any] = error if isinstance(error, dict) else {}
+    message = mask(str(err.get("error_user_msg") or err.get("message") or "").strip())
+    code = err.get("code")
+    subcode = err.get("error_subcode")
+    code = int(code) if isinstance(code, int | str) and str(code).isdigit() else None
+    subcode = int(subcode) if isinstance(subcode, int | str) and str(subcode).isdigit() else None
+    text = message or f"Instagram ответил HTTP {response.status_code}"
+    if subcode in QUOTA_SUBCODES:
+        raise IgQuotaError(text, code, subcode)
+    if code in AUTH_CODES:
+        raise IgAuthError(text, code, subcode)
+    if code in TRANSIENT_CODES or err.get("is_transient") or response.status_code >= 500:
+        raise IgTransientError(text, code, subcode)
+    if response.status_code == 429:
+        raise IgTransientError(text, code, subcode)
+    raise IgError(text, code, subcode)
 
 
-class IgAuthError(IgError):
-    """Токен недействителен, истёк или отозван (код 190): очередь на паузу."""
+def _chunks(path: Path) -> Iterator[bytes]:
+    with path.open("rb") as f:
+        while chunk := f.read(CHUNK):
+            yield chunk
 
 
-class IgQuotaError(IgError):
-    """Суточный лимит публикаций исчерпан: перенос на следующий слот."""
+class InstagramClient:
+    """Клиент Graph API для своего профессионального аккаунта."""
+
+    def __init__(
+        self,
+        token: str,
+        api_version: str = "v23.0",
+        *,
+        user_id: str | None = None,
+        transport: httpx.BaseTransport | None = None,
+    ) -> None:
+        self.token = token
+        self.api_version = api_version
+        self.user_id = user_id
+        self._http = httpx.Client(transport=transport, timeout=REQUEST_TIMEOUT_S)
+
+    def close(self) -> None:
+        self._http.close()
+
+    def __enter__(self) -> InstagramClient:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+    # --- HTTP -------------------------------------------------------------------------
+
+    def _url(self, path: str) -> str:
+        return f"{GRAPH_HOST}/{self.api_version}/{path.lstrip('/')}"
+
+    def _send(self, method: str, url: str, **kwargs: Any) -> dict[str, Any]:
+        params = dict(kwargs.pop("params", None) or {})
+        params.setdefault("access_token", self.token)
+        try:
+            response = self._http.request(method, url, params=params, **kwargs)
+        except httpx.TimeoutException as exc:
+            raise IgTransientError(f"Instagram не ответил вовремя ({type(exc).__name__})") from None
+        except httpx.TransportError as exc:
+            raise IgTransientError(f"Нет связи с Instagram ({type(exc).__name__})") from None
+        return raise_for_graph_error(response)
+
+    def _get(self, path: str, **params: Any) -> dict[str, Any]:
+        return self._send("GET", self._url(path), params=params)
+
+    def _post(self, path: str, **data: Any) -> dict[str, Any]:
+        return self._send("POST", self._url(path), data=data)
+
+    def _uid(self) -> str:
+        if self.user_id is None:
+            self.me()
+        assert self.user_id is not None
+        return self.user_id
+
+    # --- API ----------------------------------------------------------------------------
+
+    def me(self) -> dict[str, Any]:
+        """``user_id``, ``username``, ``account_type`` текущего токена."""
+        data = self._get("me", fields="user_id,username,account_type")
+        if data.get("user_id"):
+            self.user_id = str(data["user_id"])
+        return data
+
+    def refresh_token(self) -> tuple[str, int]:
+        """Новый долгоживущий токен и его срок в секундах; клиент переходит на него."""
+        data = self._send(
+            "GET", f"{GRAPH_HOST}/refresh_access_token", params={"grant_type": "ig_refresh_token"}
+        )
+        token = data.get("access_token")
+        if not isinstance(token, str) or not token:
+            raise IgError("Instagram не вернул новый токен")
+        self.token = token
+        return token, int(data.get("expires_in") or 0)
+
+    def publishing_limit(self) -> tuple[int, int]:
+        """Сколько публикаций за последние 24 ч использовано и сколько можно."""
+        data = self._get(f"{self._uid()}/content_publishing_limit", fields="quota_usage,config")
+        rows = data.get("data") or [{}]
+        row = rows[0] if isinstance(rows, list) and rows else {}
+        config = row.get("config") or {}
+        return int(row.get("quota_usage") or 0), int(config.get("quota_total") or 100)
+
+    def create_reel_container(self, caption: str, thumb_offset_ms: int) -> str:
+        data = self._post(
+            f"{self._uid()}/media",
+            media_type="REELS",
+            upload_type="resumable",
+            caption=caption,
+            thumb_offset=str(thumb_offset_ms),
+            share_to_feed="true",
+        )
+        container_id = data.get("id")
+        if not container_id:
+            raise IgError("Instagram не вернул id контейнера")
+        return str(container_id)
+
+    def upload(self, container_id: str, path: Path) -> None:
+        """Загрузка файла с ПК одним запросом (research.md R2, шаг 2)."""
+        size = path.stat().st_size
+        url = f"{UPLOAD_HOST}/ig-api-upload/{self.api_version}/{container_id}"
+        headers = {
+            "Authorization": f"OAuth {self.token}",
+            "offset": "0",
+            "file_size": str(size),
+        }
+        try:
+            response = self._http.post(
+                url, headers=headers, content=_chunks(path), timeout=UPLOAD_TIMEOUT_S
+            )
+        except httpx.TimeoutException:
+            raise IgTransientError("Загрузка видео в Instagram не успела за 10 минут") from None
+        except httpx.TransportError as exc:
+            raise IgTransientError(
+                f"Обрыв связи при загрузке видео ({type(exc).__name__})"
+            ) from None
+        data = raise_for_graph_error(response)
+        if data.get("success") is False:
+            raise IgTransientError(mask(str(data.get("message") or "Загрузка видео не принята")))
+
+    def container_status(self, container_id: str) -> tuple[str, str]:
+        """``status_code`` (FINISHED, IN_PROGRESS, ERROR, EXPIRED, PUBLISHED) и пояснение."""
+        data = self._get(container_id, fields="status_code,status")
+        return str(data.get("status_code") or ""), str(data.get("status") or "")
+
+    def publish(self, container_id: str) -> str:
+        data = self._post(f"{self._uid()}/media_publish", creation_id=container_id)
+        media_id = data.get("id")
+        if not media_id:
+            raise IgError("Instagram не вернул id опубликованного Reel")
+        return str(media_id)
+
+    def permalink(self, media_id: str) -> str:
+        return str(self._get(media_id, fields="permalink").get("permalink") or "")
+
+    def recent_media(self, limit: int = 25) -> list[dict[str, Any]]:
+        data = self._get(
+            f"{self._uid()}/media", fields="id,caption,permalink,timestamp", limit=str(limit)
+        )
+        rows = data.get("data")
+        return [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
