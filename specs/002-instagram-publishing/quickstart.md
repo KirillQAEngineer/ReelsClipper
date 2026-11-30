@@ -45,7 +45,7 @@ uv run pytest -m "not models and not instagram" --cov=reelsclipper.core --cov-fa
 
 ```bash
 uv run reelsclipper stage prepare last          # для задачи из фичи 001
-open "$(uv run reelsclipper status last --json | jq -r .folder)/publish"
+open "$(uv run reelsclipper status last --json | jq -r .job_dir)/publish"
 ```
 
 Ожидается: на каждый клип `reel_NN_*.mp4` с крупными субтитрами по 2–4 слова и хуком в

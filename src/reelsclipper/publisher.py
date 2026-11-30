@@ -29,7 +29,7 @@ from reelsclipper.core.publish_state import (
     recovery_action,
 )
 from reelsclipper.core.reels_limits import publish_problems
-from reelsclipper.core.schedule import assign_slots, next_slots
+from reelsclipper.core.schedule import assign_slots, next_slots, plan_catch_up
 from reelsclipper.errors import IgAuthError, IgError, IgTransientError
 from reelsclipper.joblog import JobLog
 from reelsclipper.models import (
@@ -54,6 +54,8 @@ REFRESH_BEFORE = timedelta(days=30)
 WARN_BEFORE = timedelta(days=7)
 WARN_EVERY = timedelta(hours=24)
 MEDIA_LOOKBACK = timedelta(days=1)
+# Планировщик ОС запускает проход каждые 5 минут: слот старше 15 минут считается пропущенным.
+CATCH_UP_GRACE = timedelta(minutes=15)
 
 PAUSE_TEXT = "Доступ к Instagram истёк. Очередь на паузе: reelsclipper ig login."
 
@@ -242,6 +244,8 @@ class Publisher:
                 return self._result
             for pub in self._recoverable(now, only):
                 self._recover(pub, now)
+            if only is None:
+                self._catch_up(now)
             for pub in self.store.due_publications(now):
                 if only is None or pub.id == only:
                     self._publish(pub, now)
@@ -256,6 +260,30 @@ class Publisher:
             if (only is None or p.id == only)
             and (p.next_attempt_at is None or p.next_attempt_at <= now)
         ]
+
+    # --- догон (US3, FR-023, research.md R7) ---------------------------------------------
+
+    def _catch_up(self, now: datetime) -> None:
+        """ПК был выключен: пропущенные слоты выходят по одному через ``catchup_gap_min``."""
+        queued = self.store.list_publications((S.QUEUED,))
+        due = [p for p in queued if p.slot_at <= now and p.next_attempt_at is None]
+        missed = [p for p in due if p.slot_at < now - CATCH_UP_GRACE]
+        if not missed and len(due) <= 1:
+            return  # обычный слот, догонять нечего
+        upcoming = [p for p in queued if p.slot_at > now]
+        plan = plan_catch_up(
+            now=now,
+            overdue=[(p.id, p.slot_at) for p in due],
+            upcoming=[(p.id, p.slot_at) for p in upcoming],
+            gap=timedelta(minutes=self.settings.catchup_gap_min),
+            times=self.settings.slot_times,
+            tz=self.settings.tz,
+        )
+        for pub_id, slot in plan.catch_up:
+            self.store.update_publication(pub_id, slot_at=slot, caught_up=True)
+        for pub_id, slot in plan.shifted:
+            self.store.update_publication(pub_id, slot_at=slot)
+        self.log.info("publish.catch_up", missed=len(plan.catch_up), shifted=len(plan.shifted))
 
     # --- токен (T038, FR-013) -----------------------------------------------------------
 
@@ -377,7 +405,13 @@ class Publisher:
         self._result.published.append(pub.id)
         self.log.info("publish.done", pub=pub.id, media=media_id, permalink=link)
         self._report(pub)
-        self.notify(f"Reel опубликован: «{asset.hook}». {link}".rstrip())
+        if pub.caught_up:
+            left = sum(1 for p in self.store.list_publications((S.QUEUED,)) if p.caught_up)
+            self.notify(
+                f"Пропущенная публикация вышла сейчас: «{asset.hook}». Ещё в догоне: {left}."
+            )
+        else:
+            self.notify(f"Reel опубликован: «{asset.hook}». {link}".rstrip())
 
     # --- сбои ---------------------------------------------------------------------------
 

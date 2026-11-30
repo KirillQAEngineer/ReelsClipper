@@ -217,9 +217,18 @@ def store(settings: Settings) -> Iterator[Store]:
 
 
 @pytest.fixture(autouse=True)
-def memory_keyring(monkeypatch: pytest.MonkeyPatch) -> Iterator[MemoryKeyring]:
-    """Каждый тест со своим хранилищем секретов в памяти и без токена в окружении."""
+def memory_keyring(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[MemoryKeyring]:
+    """Каждый тест со своим хранилищем секретов в памяти и без токена в окружении.
+
+    Боевой тест Instagram (маркер ``instagram``) работает с настоящим хранилищем.
+    """
     import keyring
+
+    if request.node.get_closest_marker("instagram"):
+        yield MemoryKeyring(available=False)
+        return
 
     monkeypatch.delenv("REELSCLIPPER_IG_ACCESS_TOKEN", raising=False)
     previous = keyring.get_keyring()

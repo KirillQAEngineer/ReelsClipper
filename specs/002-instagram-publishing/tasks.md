@@ -128,15 +128,15 @@ description: "Задачи реализации фичи 002 «Публикац�
 
 ### Tests for User Story 3
 
-- [ ] T041 [P] [US3] Тесты `plan_catch_up` в `tests/unit/test_schedule.py`: один пропуск → сейчас; три пропуска → сейчас, +60, +120 мин; сдвиг будущих слотов так, чтобы в сутки не больше `per_day`; `caught_up = true`; пропуск при приостановленной очереди не догоняется до `ig login`
-- [ ] T042 [P] [US3] Интеграционный тест догона в `tests/integration/test_publish.py`: проход после «выключения» на 2 слота, уведомление о догоне с числом оставшихся, отсутствие публикаций чаще `catchup_gap_min`
-- [ ] T043 [P] [US3] Тесты `tests/unit/test_osscheduler.py`: plist с `StartInterval=300`, `RunAtLoad`, абсолютным путём к `reelsclipper` и логами в `data_dir`; systemd service + timer с `OnUnitActiveSec=5min`, `Persistent=true`; команда `schtasks /Create /SC MINUTE /MO 5`; `status` читает время последнего прохода из `publish.log`; файлы пишутся во временный HOME, система не трогается
+- [x] T041 [P] [US3] Тесты `plan_catch_up` в `tests/unit/test_schedule.py`: один пропуск → сейчас; три пропуска → сейчас, +60, +120 мин; сдвиг будущих слотов так, чтобы в сутки не больше `per_day`; `caught_up = true`; пропуск при приостановленной очереди не догоняется до `ig login`
+- [x] T042 [P] [US3] Интеграционный тест догона в `tests/integration/test_publish.py`: проход после «выключения» на 2 слота, уведомление о догоне с числом оставшихся, отсутствие публикаций чаще `catchup_gap_min`
+- [x] T043 [P] [US3] Тесты `tests/unit/test_osscheduler.py`: plist с `StartInterval=300`, `RunAtLoad`, абсолютным путём к `reelsclipper` и логами в `data_dir`; systemd service + timer с `OnUnitActiveSec=5min`, `Persistent=true`; команда `schtasks /Create /SC MINUTE /MO 5`; `status` читает время последнего прохода из `publish.log`; файлы пишутся во временный HOME, система не трогается
 
 ### Implementation for User Story 3
 
-- [ ] T044 [US3] Реализовать `plan_catch_up` в `src/reelsclipper/core/schedule.py` и вызвать его в начале `publish_due` в `src/reelsclipper/publisher.py` (FR-023)
-- [ ] T045 [US3] Реализовать `src/reelsclipper/osscheduler.py`: `install`, `uninstall`, `status`, `render_config` для macOS (`launchctl bootstrap gui/<uid>`), Linux (`systemctl --user enable --now`), Windows (`schtasks`) (research.md R8)
-- [ ] T046 [US3] Добавить в `src/reelsclipper/cli.py` группу `scheduler` (install `--dry-run`, uninstall, status) и подсказку в `ig login` и `queue add`, если планировщик не установлен
+- [x] T044 [US3] Реализовать `plan_catch_up` в `src/reelsclipper/core/schedule.py` и вызвать его в начале `publish_due` в `src/reelsclipper/publisher.py` (FR-023)
+- [x] T045 [US3] Реализовать `src/reelsclipper/osscheduler.py`: `install`, `uninstall`, `status`, `render_config` для macOS (`launchctl bootstrap gui/<uid>`), Linux (`systemctl --user enable --now`), Windows (`schtasks`) (research.md R8)
+- [x] T046 [US3] Добавить в `src/reelsclipper/cli.py` группу `scheduler` (install `--dry-run`, uninstall, status) и подсказку в `ig login` и `queue add`, если планировщик не установлен
 
 **Checkpoint**: все три истории работают независимо
 
@@ -144,10 +144,10 @@ description: "Задачи реализации фичи 002 «Публикац�
 
 ## Phase 6: Polish & Cross-Cutting Concerns
 
-- [ ] T047 [P] Обновить `docs/architecture.md`: этап `prepare`, папка `publish/`, публикация и её конечный автомат, планировщик ОС, хранение токена, новые команды, CI
-- [ ] T048 [P] Обновить `README.md`: статус фичи 002, подключение Instagram (кратко, со ссылкой на quickstart), команды очереди, предупреждение о правах на ролики
-- [ ] T049 [P] Боевой тест `tests/integration/test_real_instagram.py` (маркер `instagram`): `ig status`, публикация одного Reel в аккаунт владельца, проверка permalink; запускается только вручную на ПК владельца
-- [ ] T050 Покрытие `core/` ≥ 80%, ruff, mypy, полный прогон `pytest -m "not models and not instagram"`; `graphify update .`
+- [x] T047 [P] Обновить `docs/architecture.md`: этап `prepare`, папка `publish/`, публикация и её конечный автомат, планировщик ОС, хранение токена, новые команды, CI
+- [x] T048 [P] Обновить `README.md`: статус фичи 002, подключение Instagram (кратко, со ссылкой на quickstart), команды очереди, предупреждение о правах на ролики
+- [x] T049 [P] Боевой тест `tests/integration/test_real_instagram.py` (маркер `instagram`): `ig status`, публикация одного Reel в аккаунт владельца, проверка permalink; запускается только вручную на ПК владельца
+- [x] T050 Покрытие `core/` ≥ 80%, ruff, mypy, полный прогон `pytest -m "not models and not instagram"`; `graphify update .`
 - [ ] T051 Приёмка на ПК владельца по [quickstart.md](quickstart.md) через Remote Control: подключение аккаунта, `stage prepare` на задаче 001, публикация одного Reel, установка планировщика; итоги в `specs/002-instagram-publishing/checklists/acceptance.md`
 
 ---

@@ -23,7 +23,7 @@
 | № | Фича | Статус | Спека |
 |---|---|---|---|
 | 001 | От ссылки до готовых клипов: загрузка, поиск моментов, 5–10 клипов 9:16, замена метаданных, отчёт | готова, принята | [`spec.md`](specs/001-link-to-clips/spec.md), [`plan.md`](specs/001-link-to-clips/plan.md), [`tasks.md`](specs/001-link-to-clips/tasks.md), [`quickstart.md`](specs/001-link-to-clips/quickstart.md) |
-| 002 | Публикация Reels в Instagram по расписанию: вшитые субтитры, обложка с заголовком, описание, очередь и догон пропущенного | в работе: готовы подготовка Reels (US1) и публикация по расписанию (US2), дальше догон и автозапуск | [`spec.md`](specs/002-instagram-publishing/spec.md), [`plan.md`](specs/002-instagram-publishing/plan.md), [`tasks.md`](specs/002-instagram-publishing/tasks.md), [`quickstart.md`](specs/002-instagram-publishing/quickstart.md) |
+| 002 | Публикация Reels в Instagram по расписанию: вшитые субтитры, обложка с заголовком, описание, очередь и догон пропущенного | в работе: готовы подготовка Reels, публикация по расписанию и догон с автозапуском (US1–US3), осталась приёмка на ПК | [`spec.md`](specs/002-instagram-publishing/spec.md), [`plan.md`](specs/002-instagram-publishing/plan.md), [`tasks.md`](specs/002-instagram-publishing/tasks.md), [`quickstart.md`](specs/002-instagram-publishing/quickstart.md) |
 
 Архитектура, папка задачи, способы взаимодействия и CI/CD: [`docs/architecture.md`](docs/architecture.md).
 
@@ -67,9 +67,12 @@ Reels для Instagram (фича 002): после нарезки этап «По
 Meta вводится скрыто и хранится в Keychain), потом `reelsclipper queue add last`: Reels
 встают в очередь по одному в день в 18:00 (`REELSCLIPPER_PUBLISH_TIMES=12:00,18:00` для
 двух). План: `reelsclipper queue`, перенос `queue move 12 "05.12 19:30"`, сразу
-`queue now 12`. Публикует `reelsclipper publish --due`; автозапуск каждые 5 минут
-появится в US3, до этого его можно повесить на cron. `REELSCLIPPER_AUTO_QUEUE=true` ставит
-задачу в очередь сразу после нарезки.
+`queue now 12`. Публикует `reelsclipper publish --due`; чтобы он запускался сам каждые
+5 минут, один раз `reelsclipper scheduler install` из папки проекта (там `.env`;
+`--dry-run` покажет конфигурацию, `scheduler status` последний проход и ближайшую
+публикацию). Если ПК был выключен, пропущенное выходит после включения по одному раз в
+час, остальной план сдвигается. `REELSCLIPPER_AUTO_QUEUE=true` ставит задачу в очередь
+сразу после нарезки.
 
 Выбрать моменты самому: `run --pick` покажет таблицу кандидатов (№, время, длина, оценка,
 уверенность, причина) и спросит номера, например `1,3,5-8` (Enter = лучшие N). Без

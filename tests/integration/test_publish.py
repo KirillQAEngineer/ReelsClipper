@@ -213,6 +213,7 @@ def test_missing_reel_file_fails_others_continue(world: World) -> None:
     (job.job_dir / "publish" / f"reel_01_{1:08x}.mp4").unlink()
     world.store.update_publication(world.pubs()[1].id, slot_at=SLOT1)
     world.run(SLOT1 + timedelta(minutes=1))
+    world.run(SLOT1 + timedelta(minutes=62))  # два клипа в одном слоте идут с паузой
     by_clip = {p.clip_index: p for p in world.pubs()}
     assert by_clip[1].status == S.FAILED
     assert by_clip[1].error == "файл Reel не найден на диске"
@@ -348,3 +349,53 @@ def test_auto_queue_after_pipeline(world: World) -> None:
     empty = world.store.create_job("https://youtu.be/y", world.settings.jobs_dir)
     pipeline._auto_queue(empty, world.log)
     assert world.store.job_publications(empty.id) == []
+
+
+# --- догон (US3) -------------------------------------------------------------------------
+
+
+def test_catch_up_after_pc_was_off(world: World) -> None:
+    _queue(world, (90, 80, 70, 60))  # слоты 1.12, 2.12, 3.12, 4.12 в 18:00 МСК
+    # ПК был выключен до 3.12 09:00 МСК: пропущены 1.12 и 2.12.
+    back = datetime(2026, 12, 3, 6, 0, tzinfo=UTC)
+    world.run(back)
+    by_clip = {p.clip_index: p for p in world.pubs()}
+    assert by_clip[1].status == S.PUBLISHED and by_clip[1].caught_up
+    assert by_clip[2].status == S.QUEUED and by_clip[2].slot_at == back + timedelta(hours=1)
+    # 3.12 уже две публикации из догона: будущие слоты сдвинуты, в сутки не больше одной.
+    assert by_clip[3].slot_at == SLOT1 + 3 * DAY
+    assert by_clip[4].slot_at == SLOT1 + 4 * DAY
+    assert world.notes == ["Пропущенная публикация вышла сейчас: «Хук номер 1». Ещё в догоне: 1."]
+
+    # Через 30 минут рано, через 60 выходит второй.
+    world.run(back + timedelta(minutes=30))
+    assert world.ig.published_count == 1
+    world.run(back + timedelta(minutes=61))
+    assert world.ig.published_count == 2
+    assert world.notes[-1] == "Пропущенная публикация вышла сейчас: «Хук номер 2». Ещё в догоне: 0."
+    times = sorted(p.published_at for p in world.pubs() if p.published_at)
+    assert times[1] - times[0] >= timedelta(minutes=world.settings.catchup_gap_min)
+
+
+def test_normal_slot_is_not_catch_up(world: World) -> None:
+    _queue(world, (90, 80))
+    world.run(SLOT1 + timedelta(minutes=4))
+    (first, second) = sorted(world.pubs(), key=lambda p: p.clip_index)
+    assert first.status == S.PUBLISHED and not first.caught_up
+    assert second.slot_at == SLOT1 + DAY
+
+
+def test_paused_queue_is_not_caught_up_until_login(world: World) -> None:
+    _queue(world, (90, 80))
+    world.store.set_account_status(IgAccountStatus.EXPIRED)
+    for p in world.pubs():
+        world.store.update_publication(p.id, status=S.PAUSED)
+    later = SLOT1 + 2 * DAY + timedelta(hours=1)
+    world.run(later)
+    assert {p.status for p in world.pubs()} == {S.PAUSED}
+    assert world.ig.published_count == 0
+    world.store.set_account_status(IgAccountStatus.ACTIVE)
+    resume_queue(world.store)
+    world.run(later + timedelta(minutes=1))
+    assert world.ig.published_count == 1
+    assert sum(p.caught_up for p in world.pubs()) == 2

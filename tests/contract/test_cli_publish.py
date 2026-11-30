@@ -36,6 +36,8 @@ def ig(cli_env: dict[str, str], monkeypatch: pytest.MonkeyPatch) -> FakeInstagra
     monkeypatch.setattr(cli, "make_instagram", lambda settings, token, user_id=None: fake)
     monkeypatch.setattr(cli, "make_adapters", lambda settings: Adapters(ffmpeg=_Probe()))
     monkeypatch.setattr(cli, "_now", lambda: NOW)
+    monkeypatch.setenv("HOME", cli_env["REELSCLIPPER_DATA_DIR"] + "/home")
+    monkeypatch.setattr("reelsclipper.osscheduler.platform_kind", lambda platform=None: "systemd")
     return fake
 
 
@@ -151,6 +153,8 @@ def test_queue_add_list_and_repeat(
     assert lines[0].startswith("№   Когда (местное)")
     assert "01.12 18:00" in lines[1] and job.id in lines[1] and "в очереди" in lines[1]
     assert "Хук номер 2" in lines[1]
+
+    assert lines[-1] == "Автозапуск публикации не установлен: reelsclipper scheduler install"
 
     again = _run(runner, "queue", "add", job.id)
     assert again.exit_code == 0 and again.output.strip() == "Задача уже в очереди."
