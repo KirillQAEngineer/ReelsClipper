@@ -25,6 +25,8 @@ def cli_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
         "REELSCLIPPER_MAX_SOURCE_S": "600",
         "REELSCLIPPER_CLIP_MIN_S": "3",
         "REELSCLIPPER_CLIP_MAX_S": "6",
+        "REELSCLIPPER_REEL_PRESET": "ultrafast",
+        "REELSCLIPPER_TIMEZONE": "Europe/Moscow",
     }
     for key, value in env.items():
         monkeypatch.setenv(key, value)

@@ -5,7 +5,8 @@ from __future__ import annotations
 import json
 import shutil
 import uuid
-from datetime import timedelta
+from dataclasses import dataclass
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -46,13 +47,51 @@ def _mp4_time(dt: Any) -> str:
     return str(dt.strftime("%Y-%m-%dT%H:%M:%S.000000Z"))
 
 
+@dataclass(frozen=True)
+class SourceFacts:
+    """Что ищем в клипах: теги исходника, ``info.json`` и строки для поиска в байтах."""
+
+    tags: ProbeTags
+    info: dict[str, Any]
+    needles: dict[bytes, str]
+
+
+def source_facts(job: Job, ctx: StageContext) -> SourceFacts:
+    tags = ProbeTags.from_ffprobe(ctx.adapters.ffmpeg.probe(job.job_dir / "source" / "video.mp4"))
+    info: dict[str, Any] = read_json(job.job_dir / "source" / "info.json")
+    return SourceFacts(tags, info, byte_needles(info, extra=sensitive_values(tags, {})))
+
+
+def clean_and_check(
+    ctx: StageContext,
+    src: Path,
+    tmp: Path,
+    facts: SourceFacts,
+    when: datetime,
+    uid: uuid.UUID,
+    done: list[tuple[str, str]],
+) -> tuple[MetadataCheck, ClipFacts]:
+    """Перепаковка без исходных метаданных с новыми ``creation_time`` и uid, затем сверка.
+
+    Общая для клипов (фича 001) и Reels (фича 002, FR-009).
+    """
+    ff = ctx.adapters.ffmpeg
+    ff.remux_clean(src, tmp, creation_time=_mp4_time(when), uid=str(uid))
+    probe = ProbeTags.from_ffprobe(ff.probe(tmp))
+    exif = ctx.adapters.exiftool.read(tmp) if ctx.adapters.exiftool is not None else None
+    clip = ClipFacts(
+        probe=probe,
+        uid=str(uid),
+        creation_time=probe.creation_time or "",
+        found_in_bytes=find_in_chunks(_chunks(tmp), facts.needles),
+        exiftool=exif,
+    )
+    return check_clip(facts.tags, facts.info, clip, done), clip
+
+
 def run(job: Job, ctx: StageContext) -> list[Path]:
     selected = selected_in_time_order(job, ctx)
-    ff = ctx.adapters.ffmpeg
-    video = job.job_dir / "source" / "video.mp4"
-    source_tags = ProbeTags.from_ffprobe(ff.probe(video))
-    info: dict[str, Any] = read_json(job.job_dir / "source" / "info.json")
-    needles = byte_needles(info, extra=sensitive_values(source_tags, {}))
+    facts = source_facts(job, ctx)
     clips_dir = job.job_dir / "clips"
     rejected_dir = job.job_dir / "work" / "rejected"
     for d in (clips_dir, rejected_dir):
@@ -70,17 +109,7 @@ def run(job: Job, ctx: StageContext) -> list[Path]:
         when = base + timedelta(seconds=index)
         name = f"clip_{index:02d}_{uid.hex[:8]}.mp4"
         tmp = tmp_target(job.job_dir / "work" / "metadata" / name)
-        ff.remux_clean(rendered, tmp, creation_time=_mp4_time(when), uid=str(uid))
-        probe = ProbeTags.from_ffprobe(ff.probe(tmp))
-        exif = ctx.adapters.exiftool.read(tmp) if ctx.adapters.exiftool is not None else None
-        facts = ClipFacts(
-            probe=probe,
-            uid=str(uid),
-            creation_time=probe.creation_time or "",
-            found_in_bytes=find_in_chunks(_chunks(tmp), needles),
-            exiftool=exif,
-        )
-        check: MetadataCheck = check_clip(source_tags, info, facts, done)
+        check, clip = clean_and_check(ctx, rendered, tmp, facts, when, uid, done)
         record = {
             "index": index,
             "candidate_id": cand.id,
@@ -91,7 +120,7 @@ def run(job: Job, ctx: StageContext) -> list[Path]:
         atomic_write_json(meta_path(job, index), record)
         if check.passed:
             outputs.append(atomic_move(tmp, clips_dir / name))
-            done.append((facts.creation_time, facts.uid))
+            done.append((clip.creation_time, clip.uid))
             ctx.log.info("metadata.clip.ok", STAGE, index=index, file=name, tools=check.tools)
         else:
             atomic_move(tmp, rejected_dir / name)

@@ -95,6 +95,8 @@ class Settings(BaseSettings):
     hashtags: Annotated[list[str], NoDecode] = Field(default_factory=list)
     ig_api_version: str = Field(default="v23.0", pattern=r"^v\d+\.\d+$")
     ig_access_token: SecretStr | None = None
+    # Пресет x264 при вшивании субтитров: medium по умолчанию, быстрее = крупнее файл.
+    reel_preset: Literal["ultrafast", "veryfast", "faster", "fast", "medium", "slow"] = "medium"
 
     @field_validator("llm_model", mode="before")
     @classmethod

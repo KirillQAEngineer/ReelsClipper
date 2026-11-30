@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import IO, Any
@@ -36,6 +38,17 @@ def _run(cmd: list[str], **kw: Any) -> subprocess.CompletedProcess[str]:
     return proc
 
 
+def low_priority_kwargs() -> dict[str, Any]:
+    """Процесс ffmpeg с пониженным приоритетом, чтобы ПК оставался отзывчивым (R4 фичи 002)."""
+    if sys.platform == "win32":
+        return {"creationflags": getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)}
+    return {"preexec_fn": lambda: os.nice(10)}
+
+
+def half_cores() -> int:
+    return max(1, (os.cpu_count() or 2) // 2)
+
+
 def _fps(rate: str | None) -> float:
     if not rate or rate in ("0/0", "0"):
         return 0.0
@@ -60,6 +73,13 @@ class FFmpeg:
             return None
         out = _run([self.ffmpeg, "-version"]).stdout.splitlines()
         return out[0] if out else None
+
+    def has_filter(self, name: str) -> bool:
+        """Есть ли в сборке ffmpeg фильтр (``ass`` нужен для субтитров фичи 002)."""
+        if not self.available():
+            return False
+        out = _run([self.ffmpeg, "-hide_banner", "-filters"]).stdout
+        return any(line.split()[1:2] == [name] for line in out.splitlines() if line.strip())
 
     # --- чтение ---------------------------------------------------------------------
 
@@ -243,6 +263,90 @@ class FFmpeg:
         err = proc.stderr.read().decode("utf-8", "replace") if proc.stderr else ""
         if proc.wait() != 0:
             raise FFmpegError(f"Кодирование клипа не удалось: {err.strip()[-300:]}")
+
+    def burn_ass(
+        self,
+        src: Path,
+        ass_name: str,
+        workdir: Path,
+        dest: Path,
+        fps: float,
+        preset: str = "medium",
+    ) -> Path:
+        """Вшивает субтитры и хук из ASS-файла (research.md R4 фичи 002).
+
+        ffmpeg запускается в ``workdir``, где лежат ``ass_name`` и папка ``fonts``: так путь
+        в фильтре не нужно экранировать. Звук копируется, видео H.264 High CRF 20, закрытые
+        GOP по 2 с, ``+faststart``; половина ядер и пониженный приоритет.
+        """
+        gop = max(1, round(fps * 2)) if fps > 0 else 60
+        _run(
+            [
+                self.ffmpeg,
+                "-hide_banner",
+                "-nostdin",
+                "-y",
+                "-i",
+                str(src.resolve()),
+                "-vf",
+                f"ass=filename={ass_name}:fontsdir=fonts",
+                "-map",
+                "0:v:0",
+                "-map",
+                "0:a:0?",
+                "-map_metadata",
+                "-1",
+                "-map_chapters",
+                "-1",
+                "-c:v",
+                "libx264",
+                "-preset",
+                preset,
+                "-crf",
+                "20",
+                "-profile:v",
+                "high",
+                "-pix_fmt",
+                "yuv420p",
+                "-g",
+                str(gop),
+                "-flags",
+                "+cgop",
+                "-threads",
+                str(half_cores()),
+                "-c:a",
+                "copy",
+                "-movflags",
+                "+faststart",
+                str(dest.resolve()),
+            ],
+            cwd=workdir,
+            **low_priority_kwargs(),
+        )
+        return dest
+
+    def extract_frame(self, src: Path, at_ms: int, dest: Path) -> Path:
+        """Один кадр в JPEG: превью обложки Reel (кадр ``thumb_offset``)."""
+        _run(
+            [
+                self.ffmpeg,
+                "-hide_banner",
+                "-nostdin",
+                "-y",
+                "-ss",
+                f"{at_ms / 1000:.3f}",
+                "-i",
+                str(src),
+                "-frames:v",
+                "1",
+                "-q:v",
+                "3",
+                "-map_metadata",
+                "-1",
+                str(dest),
+            ]
+        )
+        return dest
 
     def remux_clean(self, src: Path, dest: Path, *, creation_time: str, uid: str) -> Path:
         """Перепаковка без перекодирования с полным сбросом метаданных (R8)."""

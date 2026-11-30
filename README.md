@@ -23,7 +23,7 @@
 | № | Фича | Статус | Спека |
 |---|---|---|---|
 | 001 | От ссылки до готовых клипов: загрузка, поиск моментов, 5–10 клипов 9:16, замена метаданных, отчёт | готова, принята | [`spec.md`](specs/001-link-to-clips/spec.md), [`plan.md`](specs/001-link-to-clips/plan.md), [`tasks.md`](specs/001-link-to-clips/tasks.md), [`quickstart.md`](specs/001-link-to-clips/quickstart.md) |
-| 002 | Публикация Reels в Instagram по расписанию: вшитые субтитры, обложка с заголовком, описание, очередь и догон пропущенного | в работе: Setup + Foundational | [`spec.md`](specs/002-instagram-publishing/spec.md), [`plan.md`](specs/002-instagram-publishing/plan.md), [`tasks.md`](specs/002-instagram-publishing/tasks.md), [`quickstart.md`](specs/002-instagram-publishing/quickstart.md) |
+| 002 | Публикация Reels в Instagram по расписанию: вшитые субтитры, обложка с заголовком, описание, очередь и догон пропущенного | в работе: готова подготовка Reels (US1), дальше публикация | [`spec.md`](specs/002-instagram-publishing/spec.md), [`plan.md`](specs/002-instagram-publishing/plan.md), [`tasks.md`](specs/002-instagram-publishing/tasks.md), [`quickstart.md`](specs/002-instagram-publishing/quickstart.md) |
 
 Архитектура, папка задачи, способы взаимодействия и CI/CD: [`docs/architecture.md`](docs/architecture.md).
 
@@ -54,6 +54,14 @@ ollama pull qwen2.5:3b       # локальная LLM (необязательн�
 uv run reelsclipper doctor   # проверка ffmpeg, Ollama, моделей, места на диске
 uv run reelsclipper run "https://youtu.be/..."
 ```
+
+Reels для Instagram (фича 002): после нарезки этап «Подготовка» кладёт в
+`publish/` папки задачи Reels с крупными субтитрами по 2–4 слова, заголовком-хуком в первые
+2 с (он же обложка) и описанием с хэштегами (Qwen 3B, без Ollama шаблон). Постоянные
+хэштеги: `REELSCLIPPER_HASHTAGS=reels,подкаст`. Посмотреть или поправить текст клипа:
+`reelsclipper caption last 2`, `... --hook "Новый хук" --text "Своё описание" --tags a,b`
+(пересобирается только этот клип). Для задач, сделанных до обновления:
+`reelsclipper stage prepare <id>`. Публикация по расписанию появится следующим шагом.
 
 Выбрать моменты самому: `run --pick` покажет таблицу кандидатов (№, время, длина, оценка,
 уверенность, причина) и спросит номера, например `1,3,5-8` (Enter = лучшие N). Без

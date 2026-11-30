@@ -26,9 +26,10 @@
                 сглаженный кроп -> ffmpeg H.264/AAC 1080×1920
   -> metadata   перепаковка без исходных метаданных, новые creation_time и uid,
                 автопроверка ffprobe + байты (+ exiftool); брак в work/rejected
+  -> prepare    [фича 002] субтитры + хук (ASS) -> вшивание -> чистые метаданные,
+                описание Qwen 3B или шаблон, обложка -> publish/
   -> report     report.json + report.md, уведомление на ПК
-  -> [фича 002, в работе] подготовка (субтитры, заголовок-обложка, описание),
-                очередь и публикация по расписанию через Instagram Graph API
+  -> [фича 002, в работе] очередь и публикация по расписанию через Instagram Graph API
 ```
 
 | Этап | Фича | Спецификация |
@@ -40,9 +41,14 @@
 
 ## Публикация (фича 002, в работе)
 
-Готово: Setup + Foundational (T001–T012): настройки публикации, модели, таблицы
-`ig_account` и `publications` (миграция базы 001 через `PRAGMA user_version`), этап
-`prepare` в порядке этапов (пока каркас, прогресс `[k/7]`), шрифт в пакете, фейки.
+Готово: Setup + Foundational (T001–T012) и US1 подготовка Reels (T013–T024). Этап
+`prepare` делает из каждого клипа Reel: субтитры по 2–4 слова и хук на 0–2 с в одном ASS,
+вшивание ffmpeg (libass, шрифт из пакета, половина ядер, пониженный приоритет), та же
+перепаковка и проверка метаданных, что у клипов, превью обложки (кадр 1 с). Описание пишет
+Qwen 3B, мусор отбрасывается, тогда шаблон из первой фразы. Повторный `prepare` перекодирует
+только клипы с изменённым хуком или субтитрами; правка текста видео не трогает. Задачи
+фичи 001 после обновления получают этап `prepare` (миграция `PRAGMA user_version`), `run`
+догоняет его. Дальше: US2 публикация (таблицы `ig_account`, `publications` уже есть).
 
 Решения: [`research.md`](../specs/002-instagram-publishing/research.md). Порядок реализации (51 задача, MVP = US1 подготовка Reels): [`tasks.md`](../specs/002-instagram-publishing/tasks.md).
 
@@ -80,7 +86,10 @@ src/reelsclipper/
                       режим pick: waiting_selection и accept_selection (сброс render..report);
                       возобновление: зависшие running → failed «Прервано», готовые клипы
                       при перезапуске нарезки не пересоздаются
+  assets/         [+] шрифт Montserrat ExtraBold (OFL) для субтитров и хука, SHA-256
   core/           [+] чистая логика без I/O, покрытие ≥ 80%:
+    subtitles.py      [002] фрагменты 2–4 слова, перенос, ASS со стилями Sub и Hook
+    caption.py        [002] проверка ответа LLM, шаблон, хэштеги, лимиты Instagram
     count.py          N = clamp(ceil(D/6 мин), 5, 10), K = ceil(1,5·N)
     windows.py        окна 30–60 с по границам слов; без речи по паузам, сценам и сетке
     scoring.py        эвристика 0–100 с причинами, короткий список для LLM, 0,6·llm + 0,4·эвр.
@@ -93,7 +102,8 @@ src/reelsclipper/
   adapters/       [+] downloader (yt-dlp), ffmpeg (probe, WAV, scdet+YDIF, кодер из stdin,
                       перепаковка), transcriber (faster-whisper), llm (Ollama, JSON-схема),
                       faces (YuNet, SHA-256), exiftool (опционально)
-  stages/         [+] download, analyze, select, render, metadata, report + общие помощники
+  stages/         [+] download, analyze, select, render, metadata, prepare [002], report
+                      + общие помощники; metadata.clean_and_check общая для клипов и Reels
 tests/
   conftest.py     [+] синтетические ролики ffmpeg (testsrc2 + sine, теги, главы, обложка)
   fakes.py        [+] FakeDownloader, FakeTranscriber, FakeLLM
@@ -146,12 +156,14 @@ tests/
 | `reelsclipper status [задача] [--json]` | этап, статус, причина ошибки |
 | `reelsclipper jobs` | список задач |
 | `reelsclipper stage <этап> <задача> [--force]` | один этап отдельно |
-| `reelsclipper doctor` | проверка ffmpeg, Ollama, моделей, места |
+| `reelsclipper caption <задача> <№> [--hook …] [--text …] [--tags …]` | показать или поправить хук, описание и хэштеги Reel (фича 002) |
+| `reelsclipper doctor` | проверка ffmpeg (и libass), шрифта, Ollama, моделей, места |
 
 Настройки через переменные `REELSCLIPPER_*` или `.env` (папка задач, модели Whisper и
 Ollama, уведомления). Ollama принимается только по локальному адресу.
 
-Локальный веб-интерфейс и публикация в Instagram: будущие фичи.
+Публикация в Instagram (очередь, расписание): фича 002, в работе. Графический интерфейс:
+будущая фича.
 
 ## CI/CD
 

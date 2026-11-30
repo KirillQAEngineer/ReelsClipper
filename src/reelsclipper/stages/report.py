@@ -2,20 +2,26 @@
 
 from __future__ import annotations
 
+from datetime import tzinfo
 from pathlib import Path
+from typing import Any
 
 from reelsclipper.errors import fmt_duration
 from reelsclipper.models import Job, JobReport, Stage, utcnow
 from reelsclipper.stages import StageContext, atomic_write_json, atomic_write_text
 from reelsclipper.stages.download import load_source
 from reelsclipper.stages.metadata import load_meta
+from reelsclipper.stages.prepare import load_asset
 from reelsclipper.stages.render import load_render_meta, selected_in_time_order
 from reelsclipper.stages.select import WARN_LLM_OFF, WARN_NO_LLM, load_candidates
 
 STAGE = Stage.REPORT
 
 
-def build_report(job: Job, ctx: StageContext) -> JobReport:
+def build_report(
+    job: Job, ctx: StageContext, publications: dict[int, dict[str, Any]] | None = None
+) -> JobReport:
+    """Отчёт задачи; ``publications`` это статусы публикации по номеру клипа (фича 002)."""
     source = load_source(job, ctx.settings)
     candidates = load_candidates(job, ctx)
     selected = selected_in_time_order(job, ctx)
@@ -45,6 +51,7 @@ def build_report(job: Job, ctx: StageContext) -> JobReport:
                 "new_metadata": meta["new_metadata"],
                 "metadata_check": meta["metadata_check"],
             }
+            | _publish_fields(job, index, (publications or {}).get(index))
         )
         if cand.score < 40:
             warnings.append(f"Клип {index}: слабый момент (оценка {cand.score})")
@@ -73,12 +80,30 @@ def build_report(job: Job, ctx: StageContext) -> JobReport:
     )
 
 
+def _publish_fields(job: Job, index: int, publication: dict[str, Any] | None) -> dict[str, Any]:
+    asset = load_asset(job, index)
+    if asset is None:
+        return {}
+    return {
+        "hook": asset.hook,
+        "caption": asset.caption,
+        "text_source": asset.text_source,
+        "has_subtitles": asset.has_subtitles,
+        "reel_file": asset.file,
+        "cover_preview": asset.cover_preview,
+        "publication": publication,
+    }
+
+
+SOURCE_LABELS = {"llm": "LLM", "template": "шаблон", "owner": "владелец"}
+
+
 def _mmss(seconds: float) -> str:
     m, s = divmod(int(seconds), 60)
     return f"{m:02d}:{s:02d}"
 
 
-def render_markdown(report: JobReport) -> str:
+def render_markdown(report: JobReport, tz: tzinfo | None = None) -> str:
     src = report.source
     llm = f"LLM {report.llm_model}" if report.llm_model else "без LLM"
     lines = [
@@ -99,12 +124,34 @@ def render_markdown(report: JobReport) -> str:
         lines += ["", "## Предупреждения", ""] + [f"- {w}" for w in report.warnings]
     for c in report.clips:
         lines += ["", f"### Клип {c.index}", f"> {c.text or '(без речи)'}"]
+        if c.reel_file:
+            source = SOURCE_LABELS.get(str(c.text_source), str(c.text_source))
+            subs = "с субтитрами" if c.has_subtitles else "без субтитров (нет речи)"
+            lines += [
+                "",
+                f"Reel: {c.reel_file} ({subs}) · обложка: {c.cover_preview}",
+                f"Хук: **{c.hook}** · текст: {source}",
+                "",
+                "```",
+                c.caption or "",
+                "```",
+            ]
+        if c.publication:
+            p = c.publication
+            state = {"published": "опубликован", "queued": "в очереди", "failed": "ошибка"}.get(
+                p.status.value, p.status.value
+            )
+            when = p.published_at or p.slot_at
+            tail = f" · {p.permalink}" if p.permalink else (f" · {p.error}" if p.error else "")
+            lines.append(
+                f"Публикация: {state}" + (f" · {when:%d.%m %H:%M} UTC" if when else "") + tail
+            )
     return "\n".join(lines) + "\n"
 
 
 def run(job: Job, ctx: StageContext) -> list[Path]:
     report = build_report(job, ctx)
     json_path = atomic_write_json(job.job_dir / "report.json", report)
-    md_path = atomic_write_text(job.job_dir / "report.md", render_markdown(report))
+    md_path = atomic_write_text(job.job_dir / "report.md", render_markdown(report, ctx.settings.tz))
     ctx.log.info("report.written", STAGE, clips=report.n_clips, warnings=len(report.warnings))
     return [json_path, md_path]

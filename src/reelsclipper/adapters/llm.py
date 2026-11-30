@@ -1,7 +1,11 @@
-"""Локальная LLM через Ollama: оценка окна по JSON-схеме (research.md R5, FR-005)."""
+"""Локальная LLM через Ollama: оценка окна (R5 фичи 001) и описание Reel (R5 фичи 002).
+
+Только локальный адрес Ollama (FR-005): текст ролика не уходит с ПК.
+"""
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from pydantic import ValidationError
@@ -27,6 +31,25 @@ SYSTEM_PROMPT = (
     "паузы, реклама. Ответь строго JSON: score (0–100), reason (одна короткая фраза "
     "по-русски, до 120 символов), hook (есть ли крючок в первых 3 секундах), complete "
     "(законченная ли мысль)."
+)
+
+
+CAPTION_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "hook": {"type": "string", "maxLength": 40},
+        "caption": {"type": "string", "maxLength": 220},
+        "hashtags": {"type": "array", "items": {"type": "string"}, "minItems": 3, "maxItems": 5},
+    },
+    "required": ["hook", "caption", "hashtags"],
+}
+
+CAPTION_PROMPT = (
+    "Ты автор подписей к Reels в Instagram. По расшифровке короткого клипа напиши: "
+    "hook — цепляющий заголовок на экран, до 6 слов, без хэштегов и эмодзи; "
+    "caption — 1–2 коротких предложения о сути клипа, до 220 символов, без ссылок, "
+    "упоминаний и хэштегов; hashtags — 3–5 тематических хэштегов без символа #. "
+    "Пиши на языке клипа. Не пересказывай текст дословно. Ответь строго JSON."
 )
 
 
@@ -77,4 +100,30 @@ class OllamaLLM:
             except ValidationError:
                 continue
             return verdict.model_copy(update={"reason": verdict.reason.strip()[:120]})
+        return None
+
+    def caption(self, text: str, language: Language | None = None) -> dict[str, Any] | None:
+        """Хук, описание и хэштеги клипа (сырой JSON; проверка в ``core.caption``)."""
+        lang = {"ru": "русском", "en": "английском"}.get(language or "", "языке клипа")
+        prompt = f"Клип на {lang} языке. Расшифровка:\n\n{text.strip()[:4000]}"
+        for _ in range(2):  # один повтор при невалидном ответе
+            try:
+                resp = self._client.chat(
+                    model=self.model,
+                    messages=[
+                        {"role": "system", "content": CAPTION_PROMPT},
+                        {"role": "user", "content": prompt},
+                    ],
+                    format=CAPTION_SCHEMA,
+                    options={"temperature": 0.3, "num_ctx": 4096},
+                )
+            except Exception:
+                return None
+            content = resp["message"]["content"] if isinstance(resp, dict) else resp.message.content
+            try:
+                data = json.loads(content or "")
+            except ValueError:
+                continue
+            if isinstance(data, dict) and all(k in data for k in CAPTION_SCHEMA["required"]):
+                return data
         return None
