@@ -164,3 +164,88 @@ def test_missing_ids_raise() -> None:
         client.publish("c1")
     with pytest.raises(IgError):
         client.refresh_token()
+
+
+# --- ключ через Facebook Login (EAA…) --------------------------------------------------
+
+FB_TOKEN = "EAAtestSystemUserToken1234567890"
+
+
+def _fb(handler: Callable[[httpx.Request], httpx.Response], **kw: Any) -> InstagramClient:
+    return InstagramClient(FB_TOKEN, "v23.0", transport=httpx.MockTransport(handler), **kw)
+
+
+def test_facebook_token_uses_facebook_graph_with_known_id(tmp_path: Path) -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if request.url.path == f"/v23.0/{UID}":
+            return httpx.Response(200, json={"id": UID, "username": "kino_lavina"})
+        if request.url.path.endswith("/debug_token"):
+            return httpx.Response(200, json={"data": {"is_valid": True, "expires_at": 0}})
+        if request.url.path.endswith("/content_publishing_limit"):
+            return httpx.Response(
+                200, json={"data": [{"quota_usage": 1, "config": {"quota_total": 50}}]}
+            )
+        if request.url.path.endswith(f"/{UID}/media"):
+            return httpx.Response(200, json={"id": "c9"})
+        return httpx.Response(404, json={"error": {"message": "нет", "code": 100}})
+
+    client = _fb(handler, user_id=UID)
+    me = client.me()
+    assert me == {"user_id": UID, "username": "kino_lavina", "account_type": "BUSINESS"}
+    assert client.token_expires_in() == 0
+    assert client.publishing_limit() == (1, 50)
+    assert client.create_reel_container("текст", 1000) == "c9"
+    assert {r.url.host for r in seen} == {"graph.facebook.com"}
+    debug = next(r for r in seen if r.url.path.endswith("/debug_token"))
+    assert debug.url.params["input_token"] == FB_TOKEN
+    with pytest.raises(IgError, match="не продлевается"):
+        client.refresh_token()
+
+
+def test_facebook_token_finds_account_via_pages() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v23.0/me/accounts":
+            return httpx.Response(
+                200,
+                json={
+                    "data": [
+                        {"id": "p1"},
+                        {"id": "p2", "instagram_business_account": {"id": UID, "username": "kino"}},
+                    ]
+                },
+            )
+        if request.url.path == f"/v23.0/{UID}":
+            return httpx.Response(200, json={"id": UID, "username": "kino_lavina"})
+        return httpx.Response(404, json={"error": {"message": "нет", "code": 100}})
+
+    client = _fb(handler)
+    assert client.me()["user_id"] == UID and client.user_id == UID
+
+
+def test_facebook_token_without_pages_asks_for_id() -> None:
+    from reelsclipper.adapters.instagram import IgAccountNotFound
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v23.0/me/accounts":
+            return httpx.Response(200, json={"data": []})
+        return httpx.Response(
+            400, json={"error": {"message": "Unsupported get request", "code": 100}}
+        )
+
+    with pytest.raises(IgAccountNotFound, match="укажи ID"):
+        _fb(handler).me()
+    with pytest.raises(IgAccountNotFound, match="не нашёл"):
+        _fb(handler, user_id="123").me()
+
+
+def test_facebook_token_expiry_from_debug_token() -> None:
+    import time
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"data": {"expires_at": int(time.time()) + 3600}})
+
+    assert 3500 < (_fb(handler).token_expires_in() or 0) <= 3600
+    assert InstagramClient(TOKEN, "v23.0").token_expires_in() is None

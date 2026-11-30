@@ -93,6 +93,12 @@ def make_adapters(settings: Settings) -> Adapters:
     )
 
 
+def _access_until(account: Any, settings: Settings) -> str:
+    if services.never_expires(account):
+        return "бессрочный"
+    return f"до {account.token_expires_at.astimezone(settings.tz):%d.%m.%Y}"
+
+
 def make_instagram(settings: Settings, token: str, user_id: str | None = None) -> Any:
     """Настоящий клиент Instagram. Тесты подменяют эту функцию фейком."""
     from reelsclipper.adapters.instagram import InstagramClient
@@ -553,18 +559,23 @@ def _local(settings: Settings, when: datetime | None) -> str:
 @ig_app.command("login")
 def ig_login(
     token: str | None = typer.Option(None, "--token", help="Токен; без флага спросит скрыто."),
+    ig_user_id: str | None = typer.Option(
+        None, "--ig-user-id", help="ID аккаунта Instagram (для ключа EAA… через Facebook Login)."
+    ),
 ) -> None:
     """Подключить профессиональный аккаунт Instagram по долгоживущему токену."""
     settings = _settings()
     if token is None:
         token = typer.prompt("Токен Instagram", hide_input=True)
     try:
-        account, resumed = services.ig_login(settings, token or "", make_instagram, _now())
+        account, resumed = services.ig_login(
+            settings, token or "", make_instagram, _now(), ig_user_id
+        )
     except ServiceError as exc:
         _fail(exc.message, exc.code)
     typer.echo(
         f"Подключён @{account.username} ({TYPE_LABELS[account.account_type.value]}), "
-        f"доступ до {account.token_expires_at.astimezone(settings.tz):%d.%m.%Y}"
+        f"доступ {_access_until(account, settings)}"
     )
     if resumed:
         typer.echo(f"Очередь снята с паузы: {resumed} публикаций.")
@@ -578,7 +589,7 @@ def ig_status() -> None:
     account = services.get_account(settings)
     if account is not None:
         typer.echo(f"Аккаунт: @{account.username} ({TYPE_LABELS[account.account_type.value]})")
-        typer.echo(f"Доступ до: {account.token_expires_at.astimezone(settings.tz):%d.%m.%Y}")
+        typer.echo(f"Доступ: {_access_until(account, settings)}")
     try:
         _, used, total = services.ig_check(settings, make_instagram, _now())
     except ServiceError as exc:

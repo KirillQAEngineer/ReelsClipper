@@ -21,7 +21,7 @@ ACCOUNT = "instagram"
 MASK = "***"
 
 _PATTERNS = (
-    re.compile(r"(access_token=)[^&\s\"'<>]+", re.IGNORECASE),
+    re.compile(r"((?:access|input)_token=)[^&\s\"'<>]+", re.IGNORECASE),
     re.compile(r"(\"access_token\"\s*:\s*\")[^\"]+", re.IGNORECASE),
     re.compile(r"((?:OAuth|Bearer)\s+)[A-Za-z0-9._\-|]{8,}"),
 )

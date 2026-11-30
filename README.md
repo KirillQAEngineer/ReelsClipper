@@ -75,7 +75,9 @@ Reels для Instagram (фича 002): после нарезки этап «По
 `reelsclipper stage prepare <id>`.
 
 Публикация (фича 002, US2): один раз `reelsclipper ig login` (токен из панели приложения
-Meta вводится скрыто и хранится в Keychain), потом `reelsclipper queue add last`: Reels
+Meta вводится скрыто и хранится в Keychain; подходит и ключ EAA… через Facebook Login, например
+бессрочный ключ системного пользователя бизнес-портфеля, при необходимости с
+`--ig-user-id`), потом `reelsclipper queue add last`: Reels
 встают в очередь по одному в день в 18:00 (`REELSCLIPPER_PUBLISH_TIMES=12:00,18:00` для
 двух). План: `reelsclipper queue`, перенос `queue move 12 "05.12 19:30"`, сразу
 `queue now 12`. Публикует `reelsclipper publish --due`; чтобы он запускался сам каждые
