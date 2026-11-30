@@ -11,7 +11,16 @@ from reelsclipper.config import Settings
 from reelsclipper.core.selection import SelectionError, apply_selection
 from reelsclipper.errors import SourceRejected, disk_full_message
 from reelsclipper.joblog import JobLog
-from reelsclipper.models import STAGES, CandidateList, Job, JobStatus, Stage, StageStatus, utcnow
+from reelsclipper.models import (
+    STAGES,
+    CandidateList,
+    Job,
+    JobStatus,
+    Stage,
+    StageStatus,
+    TextSource,
+    utcnow,
+)
 from reelsclipper.notify import notify
 from reelsclipper.stages import (
     Adapters,
@@ -98,6 +107,19 @@ def summarize(job: Job, stage: Stage) -> str | None:
             return f"{len(list((d / 'work/render').glob('clip_*.mp4')))} клипов"
         if stage == Stage.METADATA:
             return "проверка: 0 исходных полей"
+        if stage == Stage.PREPARE:
+            assets = prepare.load_assets(job)
+            by_source = {src: sum(1 for a in assets if a.text_source == src) for src in TextSource}
+            parts = [
+                f"{n} {label}"
+                for src, label in (
+                    (TextSource.LLM, "LLM"),
+                    (TextSource.TEMPLATE, "шаблон"),
+                    (TextSource.OWNER, "твои"),
+                )
+                if (n := by_source[src])
+            ]
+            return f"{len(assets)} Reels, описания: {', '.join(parts) or 'нет'}"
     except (OSError, KeyError, ValueError):
         return None
     return None
@@ -122,7 +144,11 @@ class Pipeline:
     def run(self, job: Job, *, until: Stage | None = None, only: Stage | None = None) -> Job:
         """Проходит этапы с первого незавершённого (или один этап ``only``)."""
         job = self.store.get_job(job.id)
-        if job.status == JobStatus.DONE and only is None:
+        if (
+            job.status == JobStatus.DONE
+            and only is None
+            and self.store.first_unfinished_stage(job) is None
+        ):
             return job
         if job.status == JobStatus.WAITING_SELECTION and only is None:
             raise AwaitingSelection(str(job.job_dir / "candidates.json"))
@@ -138,6 +164,9 @@ class Pipeline:
                 finished_at=None,
             )
             stages = [only] if only else self._pending(job, until)
+            if only == Stage.PREPARE:
+                # Отчёт показывает хуки и описания: после подготовки он пересобирается.
+                stages.append(Stage.REPORT)
             for stage in stages:
                 job = self._run_stage(job, stage, ctx)
             if only is None and self.store.first_unfinished_stage(job) is None:

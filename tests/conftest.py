@@ -205,6 +205,7 @@ def settings(jobs_dir: Path, data_dir: Path, monkeypatch: pytest.MonkeyPatch) ->
         max_source_s=600.0,
         clip_min_s=3.0,
         clip_max_s=6.0,
+        reel_preset="ultrafast",
     )
 
 

@@ -180,6 +180,31 @@ def test_llm_unavailable() -> None:
     assert OllamaLLM("qwen2.5:3b", "h", client=latest).available()
 
 
+CAPTION = json.dumps(
+    {"hook": "Главная ошибка", "caption": "Почему все бросают.", "hashtags": ["a", "b", "c"]},
+    ensure_ascii=False,
+)
+
+
+def test_llm_caption_schema_language_and_retry() -> None:
+    client = FakeOllamaClient(["не json", '{"hook": "x"}', CAPTION])
+    llm = OllamaLLM("qwen2.5:3b", "h", client=client)
+    assert llm.caption("Текст клипа", Language.EN) is None  # два плохих ответа подряд
+    assert len(client.calls) == 2
+    reply = llm.caption("Текст клипа", Language.RU)
+    assert reply is not None and reply["hook"] == "Главная ошибка"
+    call = client.calls[-1]
+    assert call["format"]["required"] == ["hook", "caption", "hashtags"]
+    assert call["options"]["temperature"] == 0.3
+    assert "русском" in call["messages"][1]["content"]
+    assert "английском" in client.calls[0]["messages"][1]["content"]
+
+
+def test_llm_caption_unavailable() -> None:
+    llm = OllamaLLM("qwen2.5:3b", "h", client=FakeOllamaClient([], fail=True))
+    assert llm.caption("x") is None
+
+
 # --- Whisper -----------------------------------------------------------------------
 
 

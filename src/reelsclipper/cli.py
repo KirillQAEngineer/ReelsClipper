@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import shutil
 import sys
@@ -23,11 +24,16 @@ from reelsclipper.models import (
     JOB_ID_RE,
     STAGES,
     CandidateList,
+    CaptionEntry,
+    Captions,
     Job,
     JobMode,
     JobStatus,
+    PublicationStatus,
+    PublishAsset,
     Stage,
     StageStatus,
+    TextSource,
 )
 from reelsclipper.pipeline import (
     INTERRUPTED,
@@ -37,7 +43,7 @@ from reelsclipper.pipeline import (
     accept_selection,
     fmt_elapsed,
 )
-from reelsclipper.stages import Adapters, AwaitingSelection, read_json
+from reelsclipper.stages import Adapters, AwaitingSelection, atomic_write_json, read_json
 from reelsclipper.stages.download import check_probe
 from reelsclipper.store import JobNotFound, Store
 
@@ -242,7 +248,11 @@ def run(
                 _fail(str(exc), EXIT_REJECTED)
             key = source_key(info)
             existing = store.find_by_source_key(key)
-        if existing is not None and existing.status == JobStatus.DONE:
+        if (
+            existing is not None
+            and existing.status == JobStatus.DONE
+            and store.first_unfinished_stage(existing) is None
+        ):
             console.print(f"Задача уже готова: {existing.job_dir / 'clips'}")
             return
         if existing is not None:
@@ -397,6 +407,76 @@ def stage(
             _fail(f"Этап «{LABELS[name].lower()}» не завершился", EXIT_STAGE)
 
 
+def _fmt_entry(entry: CaptionEntry, asset: PublishAsset | None) -> str:
+    source = {"llm": "LLM", "template": "шаблон", "owner": "твой"}[
+        (TextSource.OWNER if entry.edited else entry.source).value
+    ]
+    lines = [
+        f"Клип {entry.index} (текст: {source})",
+        f"Хук: {entry.hook}",
+        f"Описание: {entry.text}",
+        f"Хэштеги: {' '.join('#' + t for t in entry.hashtags) or '—'}",
+    ]
+    if asset is not None:
+        lines.append(f"Reel: {asset.file}")
+    return "\n".join(lines)
+
+
+@app.command()
+def caption(
+    job_ref: str = typer.Argument(..., metavar="JOB", help="id, путь к папке или last."),
+    index: int = typer.Argument(..., metavar="N", help="Номер клипа."),
+    hook: str | None = typer.Option(None, "--hook", help="Заголовок на обложке, до 6 слов."),
+    text: str | None = typer.Option(None, "--text", help="Описание без хэштегов."),
+    tags: str | None = typer.Option(None, "--tags", help="Хэштеги через запятую, без #."),
+) -> None:
+    """Показать или поправить хук, описание и хэштеги клипа перед публикацией."""
+    from reelsclipper.core.caption import normalize_hashtags
+    from reelsclipper.stages.prepare import captions_path, load_asset, load_captions
+
+    settings = _settings()
+    console = Console(highlight=False, soft_wrap=True)
+    with Store(settings.db_path) as store:
+        store.fail_stale_running(INTERRUPTED)
+        job = resolve_job(store, job_ref)
+        if not captions_path(job).exists():
+            _fail(f"Сначала подготовь задачу: reelsclipper stage prepare {job.id}", EXIT_ARGS)
+        captions = load_captions(job)
+        entry = captions.get(index)
+        if entry is None:
+            _fail(f"Клипа {index} нет в задаче {job.id}", EXIT_ARGS)
+        if hook is None and text is None and tags is None:
+            console.print(_fmt_entry(entry, load_asset(job, index)))
+            return
+        published = [
+            p
+            for p in store.job_publications(job.id)
+            if p.clip_index == index and p.status == PublicationStatus.PUBLISHED
+        ]
+        if published:
+            _fail(f"Клип {index} уже опубликован, правка не применится.", EXIT_ARGS)
+        update: dict[str, object] = {"edited": True}
+        if hook is not None:
+            update["hook"] = hook
+        if text is not None:
+            update["text"] = text
+        if tags is not None:
+            update["hashtags"] = normalize_hashtags(tags.split(","))
+        try:
+            new_entry = CaptionEntry.model_validate(entry.model_dump() | update)
+        except ValidationError as exc:
+            msg = str(exc.errors()[0].get("msg", exc)).removeprefix("Value error, ")
+            _fail(f"Не подходит: {msg}", EXIT_ARGS)
+        clips = [new_entry if c.index == index else c for c in captions.clips]
+        atomic_write_json(captions_path(job), Captions(clips=clips))
+        pipeline = Pipeline(store, settings, make_adapters(settings), progress=console.print)
+        try:
+            pipeline.run(job, only=Stage.PREPARE)
+        except PipelineError as exc:
+            _fail(str(exc), exc.exit_code)
+        console.print(_fmt_entry(new_entry, load_asset(job, index)))
+
+
 @app.command()
 def doctor() -> None:
     """Проверить окружение: ffmpeg, Ollama и модель, кэш моделей, exiftool, место на диске."""
@@ -436,6 +516,23 @@ def doctor() -> None:
     line(
         "ok" if faces_cached else "--",
         "YuNet (лица): " + ("в кэше" if faces_cached else "скачается при первом запуске"),
+    )
+    if version:
+        if adapters.ffmpeg.has_filter("ass"):
+            line("ok", "ffmpeg: фильтр ass (libass) для субтитров есть")
+        else:
+            ok = False
+            line("!!", "ffmpeg собран без libass: субтитры не вшить, поставь полный ffmpeg")
+    from reelsclipper.assets import FONT_FILE, FONT_SHA256
+
+    font_ok = (
+        FONT_FILE.exists() and hashlib.sha256(FONT_FILE.read_bytes()).hexdigest() == FONT_SHA256
+    )
+    if not font_ok:
+        ok = False
+    line(
+        "ok" if font_ok else "!!",
+        f"Шрифт субтитров: {FONT_FILE.name}" + ("" if font_ok else " повреждён или отсутствует"),
     )
     has_exif = adapters.exiftool is not None and adapters.exiftool.available()
     line(
