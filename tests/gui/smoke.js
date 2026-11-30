@@ -31,6 +31,10 @@ const { chromium } = require("playwright");
       await p.waitForSelector(".cand");
       await shot(p, "pick");
     }
+    await p.goto(`${base}#/templates`);
+    await p.waitForSelector("#tpl-form");
+    await p.waitForSelector(".phone img");
+    await shot(p, `${scheme}-templates`);
     for (const route of ["queue", "ig", "settings"]) {
       await p.goto(`${base}#/${route}`);
       await p.waitForTimeout(1500);

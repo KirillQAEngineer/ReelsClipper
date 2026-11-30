@@ -220,6 +220,12 @@ class Pipeline:
 
     def _run_stage(self, job: Job, stage: Stage, ctx: StageContext) -> Job:
         log = ctx.log
+        if stage == Stage.PREPARE:
+            # Фича 004: снимок шаблона задачи и защита выложенных клипов (R4, FR-019).
+            from reelsclipper import templates
+
+            templates.ensure_snapshot(self.store, self.settings, job)
+            ctx.locked_clips = templates.locked_clips(self.store, job)
         job = self.store.update_job(job.id, current_stage=stage)
         self.store.set_stage(job.id, stage, StageStatus.RUNNING)
         log.info(f"{stage.value}.start", stage.value)

@@ -13,7 +13,7 @@ from datetime import UTC, datetime
 from enum import StrEnum
 from itertools import pairwise
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from pydantic import (
@@ -121,6 +121,13 @@ class Stage(StrEnum):
 STAGES: tuple[Stage, ...] = tuple(Stage)
 
 
+class ContentType(StrEnum):
+    """Что нарезается (фича 004, US8): от этого зависит обложка."""
+
+    OTHER = "other"
+    FILM = "film"
+
+
 class JobMode(StrEnum):
     AUTO = "auto"
     PICK = "pick"
@@ -180,6 +187,10 @@ class Job(_Model):
     created_at: UtcDatetime = Field(default_factory=utcnow)
     started_at: UtcDatetime | None = None
     finished_at: UtcDatetime | None = None
+    # Фича 004: аккаунт и шаблон задачи (None = основной шаблон аккаунта).
+    account_key: str = "default"
+    template_id: int | None = None
+    content_type: ContentType = ContentType.OTHER
 
     @field_validator("id")
     @classmethod
@@ -481,7 +492,7 @@ class TextSource(StrEnum):
 def _check_hook(value: str) -> str:
     value = " ".join(value.split())
     if not value:
-        raise ValueError("хук не может быть пустым")
+        return value  # заголовок необязателен (фича 004, FR-004a)
     if len(value.split()) > HOOK_MAX_WORDS or len(value) > HOOK_MAX_CHARS:
         raise ValueError(f"хук до {HOOK_MAX_WORDS} слов и {HOOK_MAX_CHARS} символов")
     return value
@@ -511,6 +522,11 @@ class CaptionEntry(_Model):
     hashtags: Hashtags = Field(default_factory=list)
     source: TextSource = TextSource.TEMPLATE
     edited: bool = False
+    # Фича 004: отметка «Публиковать», выбранный кадр обложки, по какому шаблону собрано.
+    publish: bool = True
+    cover_at_s: float | None = Field(default=None, ge=0)
+    template_id: int | None = None
+    template_version: int | None = None
 
 
 class Captions(_Model):
@@ -544,6 +560,8 @@ class PublishAsset(_Model):
     duration_s: Seconds
     size_bytes: int = Field(gt=0, le=REEL_MAX_BYTES)
     metadata_check: MetadataCheck
+    template_version: int | None = None
+    has_still: bool = False  # стоп-кадр обложки в начале (фича 004, R11)
 
     @field_validator("clip_file")
     @classmethod
@@ -639,3 +657,137 @@ class Publication(_Model):
 
 ReportClip.model_rebuild()
 JobReport.model_rebuild()
+
+
+# --- Фича 004: шаблоны публикаций (specs/004-publication-templates/data-model.md) ---
+
+DEFAULT_ACCOUNT = "default"
+TEMPLATE_NAME_MAX = 60
+HOOK_FORMULA_MAX = 40
+COLOR_RE = r"^#[0-9A-Fa-f]{6}$"
+
+
+class CoverSize(StrEnum):
+    S = "S"
+    M = "M"
+    L = "L"
+    XL = "XL"
+
+
+class Backdrop(StrEnum):
+    NONE = "none"
+    BOX = "box"
+    OUTLINE = "outline"
+
+
+class HookPosition(StrEnum):
+    TOP = "top"
+    CENTER = "center"
+    ABOVE_SUBS = "above_subs"
+
+
+class CoverStyle(_Model):
+    """Оформление заголовка и момент кадра обложки (data-model.md › CoverStyle)."""
+
+    text_color: str = Field(default="#FFFFFF", pattern=COLOR_RE)
+    size: CoverSize = CoverSize.L
+    backdrop: Backdrop = Backdrop.BOX
+    backdrop_color: str = Field(default="#000000", pattern=COLOR_RE)
+    backdrop_opacity: int = Field(default=60, ge=0, le=100)
+    position: HookPosition = HookPosition.TOP
+    uppercase: bool = False
+    duration_s: float = Field(default=2.0, ge=1.0, le=5.0)
+    cover_at: float = Field(default=0.5, ge=0.1, le=0.9)
+
+    @property
+    def thumb_offset_ms(self) -> int:
+        return round(self.duration_s * self.cover_at * 1000)
+
+
+class TemplateBody(_Model):
+    """Тело шаблона: то, что задаёт вид публикации (без id и служебных полей)."""
+
+    caption_formula: str = Field(default="{text}\n\n{hashtags}", max_length=CAPTION_MAX_CHARS)
+    hashtags: Hashtags = Field(default_factory=list)
+    hook_formula: str = Field(default="{hook}", max_length=HOOK_FORMULA_MAX * 2)
+    cover: CoverStyle = Field(default_factory=CoverStyle)
+
+
+class PublicationTemplate(TemplateBody):
+    """Шаблон публикации аккаунта (data-model.md › PublicationTemplate)."""
+
+    id: int | None = None
+    account_key: str = DEFAULT_ACCOUNT
+    name: str = Field(min_length=1, max_length=TEMPLATE_NAME_MAX)
+    version: int = Field(default=1, ge=1)
+    is_default: bool = False
+    created_at: UtcDatetime = Field(default_factory=utcnow)
+    updated_at: UtcDatetime = Field(default_factory=utcnow)
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, value: str) -> str:
+        value = " ".join(value.split())
+        if not value:
+            raise ValueError("название шаблона не может быть пустым")
+        return value
+
+    def body(self) -> TemplateBody:
+        return TemplateBody.model_validate(self.model_dump(include=set(TemplateBody.model_fields)))
+
+
+class TemplateSnapshot(TemplateBody):
+    """``publish/template.json``: снимок шаблона, по которому собирается задача (R4)."""
+
+    template_id: int | None = None
+    version: int = Field(default=1, ge=1)
+    account_key: str = DEFAULT_ACCOUNT
+    name: str = "Стандартный"
+    applied_at: UtcDatetime = Field(default_factory=utcnow)
+
+
+# --- фильмы (фича 004, US8, research.md R12) --------------------------------------------
+
+
+class FilmInfo(_Model):
+    """Подтверждённый фильм задачи (``publish/film.json``)."""
+
+    source: Literal["tmdb", "manual"]
+    tmdb_id: int | None = None
+    title: str = Field(min_length=1, max_length=120)
+    original_title: str | None = None
+    year: int | None = Field(default=None, ge=1888, le=2100)
+    genres: list[str] = Field(default_factory=list, max_length=3)
+    poster: int | None = None  # выбранный постер (PosterOption.k) для всех Reels задачи
+
+    @field_validator("title")
+    @classmethod
+    def _title(cls, value: str) -> str:
+        value = " ".join(value.split())
+        if not value:
+            raise ValueError("Название фильма не может быть пустым")
+        return value
+
+    @field_validator("genres")
+    @classmethod
+    def _genres(cls, value: list[str]) -> list[str]:
+        return [g.strip() for g in value if g.strip()][:3]
+
+    @property
+    def meta_line(self) -> str:
+        """«Жанр / Жанр · Год» для обложки."""
+        parts = []
+        if self.genres:
+            parts.append(" / ".join(g.capitalize() for g in self.genres[:2]))
+        if self.year:
+            parts.append(str(self.year))
+        return " · ".join(parts)
+
+
+class PosterOption(_Model):
+    k: int = Field(ge=0)
+    file: str  # путь относительно папки задачи
+    source: Literal["tmdb", "own"]
+    width: int = 0
+    height: int = 0
+    vote: float = 0.0

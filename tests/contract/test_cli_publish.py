@@ -301,3 +301,43 @@ def test_publish_without_due_flag(runner: CliRunner, ig: FakeInstagram) -> None:
 def test_publish_due_without_db_is_silent(runner: CliRunner, ig: FakeInstagram) -> None:
     result = _run(runner, "publish", "--due")
     assert result.exit_code == 0 and result.output == ""
+
+
+def test_queue_add_clips_and_publish_flag(
+    runner: CliRunner, ig: FakeInstagram, cfg: Settings, db: Store
+) -> None:
+    """Фича 004, US6: ``queue add --clips`` и отметка ``caption --no-publish``."""
+    from reelsclipper.models import CaptionEntry, Captions
+    from reelsclipper.stages import atomic_write_json
+
+    job = prepared_job(db, cfg)
+    caps = Captions(clips=[CaptionEntry(index=i, hook=f"Хук {i}", text="Текст") for i in (1, 2, 3)])
+    atomic_write_json(job.job_dir / "publish" / "captions.json", caps)
+    res = _run(runner, "caption", job.id, "2", "--no-publish")
+    assert res.exit_code == 0 and "не публикуется" in res.output
+    assert _run(runner, "queue", "add", job.id, "--clips", "7").exit_code != 0
+    assert _run(runner, "queue", "add", job.id, "--clips", "3").exit_code == 0
+    assert [p.clip_index for p in db.job_publications(job.id)] == [3]
+    assert _run(runner, "queue", "add", job.id).exit_code == 0
+    assert sorted(p.clip_index for p in db.job_publications(job.id)) == [1, 3]
+
+
+def test_ig_login_moves_default_templates_to_account(
+    runner: CliRunner, ig: FakeInstagram, cfg: Settings, db: Store
+) -> None:
+    """Фича 004, US5: шаблоны до подключения переходят к первому аккаунту, задачи тоже."""
+    from reelsclipper import templates
+
+    templates.ensure_templates(db, cfg)
+    templates.save(db, cfg, {"name": "Подкаст"})
+    job = db.create_job("https://youtu.be/x", cfg.jobs_dir)
+    assert job.account_key == "default"
+    assert _run(runner, "ig", "login", "--token", SECRET_TOKEN).exit_code == 0
+    key = f"ig:{ig.user_id}"
+    names = sorted(t.name for t in db.list_templates(key))
+    assert names == ["Подкаст", "Стандартный"] and db.list_templates("default") == []
+    assert db.get_job(job.id).account_key == key
+    assert db.default_template(key).name == "Стандартный"
+    # Повторный вход не дублирует и не теряет шаблоны.
+    assert _run(runner, "ig", "login", "--token", SECRET_TOKEN).exit_code == 0
+    assert len(db.list_templates(key)) == 2

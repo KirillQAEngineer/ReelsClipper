@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from reelsclipper.models import (
+    DEFAULT_ACCOUNT,
     STAGES,
     IgAccount,
     IgAccountStatus,
@@ -25,9 +26,11 @@ from reelsclipper.models import (
     JobStatus,
     Publication,
     PublicationStatus,
+    PublicationTemplate,
     Stage,
     StageRun,
     StageStatus,
+    TemplateBody,
     utcnow,
 )
 
@@ -86,10 +89,29 @@ CREATE TABLE IF NOT EXISTS publications (
     UNIQUE (job_id, clip_index)
 );
 CREATE INDEX IF NOT EXISTS publications_slot ON publications(status, slot_at);
+CREATE TABLE IF NOT EXISTS templates (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_key TEXT NOT NULL,
+    name        TEXT NOT NULL,
+    version     INTEGER NOT NULL DEFAULT 1,
+    is_default  INTEGER NOT NULL DEFAULT 0,
+    body        TEXT NOT NULL,
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL,
+    UNIQUE (account_key, name)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS templates_one_default
+    ON templates(account_key) WHERE is_default = 1;
 """
+JOB_COLUMNS_V3 = (
+    ("account_key", f"TEXT NOT NULL DEFAULT '{DEFAULT_ACCOUNT}'"),
+    ("template_id", "INTEGER"),
+    ("content_type", "TEXT NOT NULL DEFAULT 'other'"),
+)
 
-# Версия схемы (PRAGMA user_version): 1 = фича 001, 2 = фича 002 (этап prepare, публикации).
-SCHEMA_VERSION = 2
+# Версия схемы (PRAGMA user_version): 1 = фича 001, 2 = фича 002 (этап prepare, публикации),
+# 3 = фича 004 (шаблоны, аккаунт и шаблон задачи).
+SCHEMA_VERSION = 3
 INFLIGHT = (
     PublicationStatus.UPLOADING,
     PublicationStatus.PROCESSING,
@@ -134,6 +156,22 @@ class InvalidTransition(StoreError):
     pass
 
 
+class TemplateNotFound(StoreError):
+    pass
+
+
+class TemplateConflict(StoreError):
+    """Нарушено правило шаблонов: повтор имени, удаление основного."""
+
+    def __init__(self, message: str, field: str | None = None) -> None:
+        super().__init__(message)
+        self.field = field
+
+
+class BrokenTemplate(StoreError):
+    pass
+
+
 def new_job_id(now: datetime | None = None) -> str:
     """``YYYYMMDD-HHMMSS-<6 hex>``: без названия и ID ролика (FR-018)."""
     ts = (now or utcnow()).strftime("%Y%m%d-%H%M%S")
@@ -153,7 +191,15 @@ class Store:
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.execute("PRAGMA foreign_keys=ON")
         self._conn.executescript(SCHEMA)
+        self._add_columns()
         self._migrate()
+
+    def _add_columns(self) -> None:
+        """Колонки фичи 004 в ``jobs`` (ALTER TABLE, если базы создана раньше)."""
+        have = {r["name"] for r in self._conn.execute("PRAGMA table_info(jobs)")}
+        for name, decl in JOB_COLUMNS_V3:
+            if name not in have:
+                self._conn.execute(f"ALTER TABLE jobs ADD COLUMN {name} {decl}")
 
     def _migrate(self) -> None:
         """Догоняет базу старой версии: у задач появляются строки новых этапов.
@@ -170,6 +216,8 @@ class Store:
                     "INSERT OR IGNORE INTO stages (job_id, stage, status) VALUES (?, ?, ?)",
                     [(job_id, st.value, StageStatus.PENDING.value) for st in STAGES],
                 )
+            # Фича 004: задачи до шаблонов принадлежат текущему аккаунту.
+            c.execute("UPDATE jobs SET account_key = ?", (self.current_account_key(),))
             c.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
     def close(self) -> None:
@@ -199,15 +247,26 @@ class Store:
         jobs_dir: Path,
         mode: JobMode = JobMode.AUTO,
         source_key: str | None = None,
+        template_id: int | None = None,
+        content_type: str = "other",
     ) -> Job:
         job_id = new_job_id()
         while self._row("SELECT 1 FROM jobs WHERE id = ?", job_id) is not None:
             job_id = new_job_id()
-        job = Job(id=job_id, url=url, source_key=source_key, job_dir=jobs_dir / job_id, mode=mode)
+        job = Job(
+            id=job_id,
+            url=url,
+            source_key=source_key,
+            job_dir=jobs_dir / job_id,
+            mode=mode,
+            account_key=self.current_account_key(),
+            template_id=template_id,
+            content_type=content_type,
+        )
         with self._tx() as c:
             c.execute(
-                "INSERT INTO jobs (id, url, source_key, job_dir, mode, status, created_at)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO jobs (id, url, source_key, job_dir, mode, status, created_at,"
+                " account_key, template_id, content_type) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     job.id,
                     job.url,
@@ -216,6 +275,9 @@ class Store:
                     job.mode.value,
                     job.status.value,
                     _dt(job.created_at),
+                    job.account_key,
+                    job.template_id,
+                    job.content_type.value,
                 ),
             )
             c.executemany(
@@ -266,7 +328,8 @@ class Store:
         with self._tx() as c:
             c.execute(
                 "UPDATE jobs SET url=?, source_key=?, job_dir=?, mode=?, status=?,"
-                " current_stage=?, error=?, started_at=?, finished_at=? WHERE id=?",
+                " current_stage=?, error=?, started_at=?, finished_at=?, account_key=?,"
+                " template_id=?, content_type=? WHERE id=?",
                 (
                     updated.url,
                     updated.source_key,
@@ -277,6 +340,9 @@ class Store:
                     updated.error,
                     _dt(updated.started_at),
                     _dt(updated.finished_at),
+                    updated.account_key,
+                    updated.template_id,
+                    updated.content_type.value,
                     job_id,
                 ),
             )
@@ -416,6 +482,148 @@ class Store:
     def set_account_status(self, status: IgAccountStatus) -> IgAccount:
         return self.update_account(status=status)
 
+    # --- шаблоны (фича 004) -----------------------------------------------------------
+
+    def current_account_key(self) -> str:
+        """``ig:<id>`` подключённого аккаунта, иначе ``default`` (data-model.md › AccountKey)."""
+        row = self._row("SELECT ig_user_id FROM ig_account WHERE id = 1")
+        return f"ig:{row['ig_user_id']}" if row is not None else DEFAULT_ACCOUNT
+
+    def account_keys(self) -> list[str]:
+        rows = self._conn.execute("SELECT DISTINCT account_key FROM templates ORDER BY 1")
+        return [r[0] for r in rows]
+
+    @staticmethod
+    def _template(row: sqlite3.Row) -> PublicationTemplate:
+        try:
+            body = TemplateBody.model_validate_json(row["body"])
+        except ValueError as exc:
+            raise BrokenTemplate(f"Шаблон «{row['name']}» повреждён: {exc}") from None
+        return PublicationTemplate.model_validate(
+            body.model_dump()
+            | {
+                "id": row["id"],
+                "account_key": row["account_key"],
+                "name": row["name"],
+                "version": row["version"],
+                "is_default": bool(row["is_default"]),
+                "created_at": row["created_at"],
+                "updated_at": row["updated_at"],
+            }
+        )
+
+    def list_template_rows(self, account_key: str) -> list[sqlite3.Row]:
+        return list(
+            self._conn.execute(
+                "SELECT * FROM templates WHERE account_key = ? ORDER BY is_default DESC, name",
+                (account_key,),
+            )
+        )
+
+    def list_templates(self, account_key: str) -> list[PublicationTemplate]:
+        return [self._template(r) for r in self.list_template_rows(account_key)]
+
+    def get_template(self, template_id: int) -> PublicationTemplate:
+        row = self._row("SELECT * FROM templates WHERE id = ?", template_id)
+        if row is None:
+            raise TemplateNotFound(f"Шаблон не найден: {template_id}")
+        return self._template(row)
+
+    def find_template(self, account_key: str, name: str) -> PublicationTemplate | None:
+        row = self._row(
+            "SELECT * FROM templates WHERE account_key = ? AND name = ?", account_key, name
+        )
+        return self._template(row) if row is not None else None
+
+    def default_template(self, account_key: str) -> PublicationTemplate | None:
+        row = self._row(
+            "SELECT * FROM templates WHERE account_key = ? AND is_default = 1", account_key
+        )
+        return self._template(row) if row is not None else None
+
+    def save_template(self, tpl: PublicationTemplate) -> PublicationTemplate:
+        """Создаёт (``id is None``) или обновляет шаблон; у изменённого версия +1."""
+        tpl = PublicationTemplate.model_validate(tpl.model_dump())
+        body = tpl.body().model_dump_json()
+        now = utcnow()
+        try:
+            with self._tx() as c:
+                if tpl.id is None:
+                    first = (
+                        c.execute(
+                            "SELECT 1 FROM templates WHERE account_key = ?", (tpl.account_key,)
+                        ).fetchone()
+                        is None
+                    )
+                    is_default = tpl.is_default or first
+                    if is_default:
+                        c.execute(
+                            "UPDATE templates SET is_default = 0 WHERE account_key = ?",
+                            (tpl.account_key,),
+                        )
+                    cur = c.execute(
+                        "INSERT INTO templates (account_key, name, version, is_default, body,"
+                        " created_at, updated_at) VALUES (?, ?, 1, ?, ?, ?, ?)",
+                        (tpl.account_key, tpl.name, int(is_default), body, _dt(now), _dt(now)),
+                    )
+                    new_id = cur.lastrowid
+                else:
+                    old = c.execute("SELECT * FROM templates WHERE id = ?", (tpl.id,)).fetchone()
+                    if old is None:
+                        raise TemplateNotFound(f"Шаблон не найден: {tpl.id}")
+                    version = old["version"] + (1 if old["body"] != body else 0)
+                    c.execute(
+                        "UPDATE templates SET name = ?, body = ?, version = ?, updated_at = ?"
+                        " WHERE id = ?",
+                        (tpl.name, body, version, _dt(now), tpl.id),
+                    )
+                    new_id = tpl.id
+        except sqlite3.IntegrityError:
+            raise TemplateConflict(
+                f"Шаблон «{tpl.name}» у этого аккаунта уже есть", "name"
+            ) from None
+        assert new_id is not None
+        return self.get_template(new_id)
+
+    def set_default_template(self, template_id: int) -> PublicationTemplate:
+        tpl = self.get_template(template_id)
+        with self._tx() as c:
+            c.execute(
+                "UPDATE templates SET is_default = 0 WHERE account_key = ?", (tpl.account_key,)
+            )
+            c.execute("UPDATE templates SET is_default = 1 WHERE id = ?", (template_id,))
+        return self.get_template(template_id)
+
+    def delete_template(self, template_id: int) -> None:
+        row = self._row("SELECT is_default FROM templates WHERE id = ?", template_id)
+        if row is None:
+            raise TemplateNotFound(f"Шаблон не найден: {template_id}")
+        if row["is_default"]:
+            raise TemplateConflict("Основной шаблон удалить нельзя: сначала сделай основным другой")
+        with self._tx() as c:
+            c.execute("DELETE FROM templates WHERE id = ?", (template_id,))
+            c.execute("UPDATE jobs SET template_id = NULL WHERE template_id = ?", (template_id,))
+
+    def template_job_counts(self) -> dict[int, int]:
+        rows = self._conn.execute(
+            "SELECT template_id, COUNT(*) FROM jobs WHERE template_id IS NOT NULL"
+            " GROUP BY template_id"
+        )
+        return {r[0]: r[1] for r in rows}
+
+    def move_account_templates(self, src: str, dst: str) -> int:
+        """Перенос шаблонов и задач ``src`` → ``dst``, если у ``dst`` шаблонов ещё нет (R6)."""
+        if src == dst:
+            return 0
+        with self._tx() as c:
+            if c.execute("SELECT 1 FROM templates WHERE account_key = ?", (dst,)).fetchone():
+                return 0
+            moved = c.execute(
+                "UPDATE templates SET account_key = ? WHERE account_key = ?", (dst, src)
+            ).rowcount
+            c.execute("UPDATE jobs SET account_key = ? WHERE account_key = ?", (dst, src))
+        return moved
+
     # --- публикации -------------------------------------------------------------------
 
     def add_publications(self, job_id: str, slots: list[tuple[int, datetime]]) -> list[Publication]:
@@ -524,6 +732,9 @@ class Store:
                 "created_at": row["created_at"],
                 "started_at": row["started_at"],
                 "finished_at": row["finished_at"],
+                "account_key": row["account_key"],
+                "template_id": row["template_id"],
+                "content_type": row["content_type"],
             }
         )
 

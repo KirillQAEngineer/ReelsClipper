@@ -10,6 +10,7 @@ from __future__ import annotations
 import contextlib
 import hmac
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -26,7 +27,7 @@ from urllib.parse import urlparse
 import bottle
 from bottle import Bottle, HTTPResponse, request, response, static_file
 
-from reelsclipper import envfile, services, worker
+from reelsclipper import envfile, films, services, templates, worker
 from reelsclipper.assets import ICON_PNG
 from reelsclipper.config import Settings, load_settings
 from reelsclipper.locks import is_locked, job_lock_path
@@ -34,8 +35,10 @@ from reelsclipper.models import (
     MAX_CLIPS,
     MIN_CLIPS,
     STAGES,
+    ContentType,
     Job,
     JobStatus,
+    PosterOption,
     Publication,
     PublicationStatus,
     Stage,
@@ -80,10 +83,26 @@ class GuiContext:
     now: Callable[[], datetime] = utcnow
     opener: Callable[[Path], None] | None = None
     workdir: Path = field(default_factory=Path.cwd)
+    ffmpeg_factory: Callable[[], Any] | None = None
+    tmdb_factory: Callable[[str], Any] = field(default_factory=lambda: _tmdb_client)
     _sched_cache: tuple[float, dict[str, Any]] | None = None
 
     def settings(self) -> Settings:
         return self.settings_loader()
+
+    def ffmpeg(self) -> Any:
+        """ffmpeg для предпросмотра обложки (фича 004); тесты подменяют ``ffmpeg_factory``."""
+        if self.ffmpeg_factory is not None:
+            return self.ffmpeg_factory()
+        from reelsclipper.adapters.ffmpeg import FFmpeg
+
+        return FFmpeg()
+
+
+def _tmdb_client(key: str) -> Any:
+    from reelsclipper.adapters.tmdb import TmdbClient
+
+    return TmdbClient(key)
 
 
 class ApiError(Exception):
@@ -135,7 +154,7 @@ def make_app(ctx: GuiContext) -> Bottle:
         def wrapper(*args: Any, **kwargs: Any) -> Any:
             if not hmac.compare_digest(request.get_header("X-RC-Token") or "", ctx.token):
                 return _error(403, "Нет доступа")
-            if request.method in ("POST", "PUT", "DELETE"):
+            if request.method in ("POST", "PUT"):
                 ctype = (request.content_type or "").split(";")[0].strip()
                 if ctype != "application/json":
                     return _error(400, "Нужен JSON")
@@ -149,6 +168,10 @@ def make_app(ctx: GuiContext) -> Bottle:
                 return _error(422, exc.message, exc.field)
             except JobNotFound:
                 return _error(404, "Задача не найдена")
+            except templates.TemplatesError as exc:
+                return _error(exc.status, exc.message, exc.field, exc.code)
+            except films.FilmsError as exc:
+                return _error(exc.status, exc.message, exc.field)
             if isinstance(result, HTTPResponse):
                 return result
             return _json(result, response.status_code)
@@ -311,6 +334,7 @@ def make_app(ctx: GuiContext) -> Bottle:
                     "source": "owner" if entry and entry.edited else a.text_source.value,
                     "has_subtitles": a.has_subtitles,
                     "duration_s": a.duration_s,
+                    "publish": entry.publish if entry else True,
                     "publication": pub_view(ctx.settings(), pub, job) if pub else None,
                 }
             )
@@ -503,9 +527,20 @@ def make_app(ctx: GuiContext) -> Bottle:
         parsed = urlparse(url)
         if parsed.scheme not in ("http", "https") or not parsed.netloc:
             raise ApiError(400, "Это не похоже на ссылку на ролик", "url")
-        result = spawn(
-            "run", {"url": url, "pick": bool(data.get("pick")), "new": bool(data.get("new"))}
-        )
+        args: dict[str, Any] = {
+            "url": url,
+            "pick": bool(data.get("pick")),
+            "new": bool(data.get("new")),
+        }
+        if data.get("template_id") is not None:
+            with store() as s:
+                templates.ensure_templates(s, ctx.settings())
+                args["template"] = templates.get(s, int(data["template_id"])).id
+        content = data.get("content_type") or "other"
+        if content not in ("film", "other"):
+            raise ApiError(400, "Тип контента: film или other", "content_type")
+        args["content"] = content
+        result = spawn("run", args)
         response.status = 202
         return result
 
@@ -533,11 +568,124 @@ def make_app(ctx: GuiContext) -> Bottle:
             out["in_queue"] = out["queued"] > 0
             out["duration_s"] = source_duration(job)
             out["folder"] = str(job.job_dir)
+            out["template"] = templates.job_state(s, settings, job).as_dict()
+            out["content_type"] = job.content_type.value
+            film = films.load_film(job)
+            out["film"] = film.model_dump(mode="json") if film else None
             run = busy_with(job.id)
             out["worker"] = worker_view(run) if run else None
             last = [r for r in worker.list_runs(settings.data_dir) if r.job_id == job.id]
             out["last_worker"] = worker_view(last[0]) if last else None
         return out
+
+    @app.post("/api/jobs/<job_id>/template")
+    @api
+    def job_template(job_id: str) -> dict[str, Any]:
+        """Сменить шаблон задачи; ``apply`` сразу пересобирает её Reels (фича 004, US3)."""
+        data = body()
+        settings = ctx.settings()
+        with store() as s:
+            job = get_job(s, job_id)
+            tid = data.get("template_id")
+            if tid is not None:
+                tpl = templates.get(s, int(tid))
+                if tpl.account_key != job.account_key:
+                    raise ApiError(409, "Шаблон другого аккаунта")
+                job = s.update_job(job.id, template_id=tpl.id)
+            if not data.get("apply"):
+                return {"template": templates.job_state(s, settings, job).as_dict()}
+            if busy_with(job.id):
+                raise ApiError(409, "Задача сейчас занята, подожди")
+            if not s.stage_is_done(job, Stage.METADATA):
+                raise ApiError(409, "Сначала дождись готовых клипов")
+        response.status = 202
+        return spawn("template", {"template": job.template_id}, job_id)
+
+    # --- шаблоны (фича 004, contracts/gui-api.md) -----------------------------------
+
+    @app.get("/api/templates")
+    @api
+    def templates_list() -> dict[str, Any]:
+        with store() as s:
+            return templates.list_views(s, ctx.settings())
+
+    @app.get("/api/templates/samples")
+    @api
+    def templates_samples() -> list[dict[str, Any]]:
+        with store() as s:
+            return templates.samples(s, ctx.settings())
+
+    @app.post("/api/templates/preview")
+    @api
+    def templates_preview() -> dict[str, Any]:
+        settings = ctx.settings()
+        with store() as s:
+            out = templates.preview(s, settings, ctx.ffmpeg(), body())
+        if out["cover"]:
+            out["cover"] = f"/preview/{out['cover']}?t={ctx.token}"
+        return out
+
+    @app.get("/preview/<name>")
+    def preview_file(name: str) -> Any:
+        if not hmac.compare_digest(request.query.get("t") or "", ctx.token):
+            return _error(403, "Нет доступа")
+        if not re.fullmatch(r"cover_[0-9a-f]{32}\.jpg", name):
+            return _error(404, "Нет такого файла")
+        root = ctx.settings().data_dir / "preview"
+        if not (root / name).exists():
+            return _error(404, "Нет такого файла")
+        resp = static_file(name, root=str(root), mimetype="image/jpeg")
+        resp.set_header("Cache-Control", "no-store")
+        return resp
+
+    @app.get("/api/templates/<tid:int>")
+    @api
+    def templates_one(tid: int) -> dict[str, Any]:
+        with store() as s:
+            return templates.view(templates.get(s, tid), s.template_job_counts().get(tid, 0))
+
+    @app.post("/api/templates")
+    @api
+    def templates_create() -> dict[str, Any]:
+        settings = ctx.settings()
+        with store() as s:
+            templates.ensure_templates(s, settings)
+            tpl, _ = templates.save(s, settings, body())
+            response.status = 201
+            return templates.view(tpl)
+
+    @app.put("/api/templates/<tid:int>")
+    @api
+    def templates_update(tid: int) -> dict[str, Any]:
+        settings = ctx.settings()
+        with store() as s:
+            tpl, _ = templates.save(s, settings, body(), tid)
+            return templates.view(tpl, s.template_job_counts().get(tid, 0))
+
+    @app.post("/api/templates/<tid:int>/copy")
+    @api
+    def templates_copy(tid: int) -> dict[str, Any]:
+        settings = ctx.settings()
+        name = str(body().get("name") or "").strip()
+        with store() as s:
+            if not name:
+                name = f"{templates.get(s, tid).name} (копия)"
+            tpl = templates.copy(s, settings, tid, name)
+            response.status = 201
+            return templates.view(tpl)
+
+    @app.post("/api/templates/<tid:int>/default")
+    @api
+    def templates_set_default(tid: int) -> dict[str, Any]:
+        with store() as s:
+            return templates.view(templates.set_default(s, tid))
+
+    @app.delete("/api/templates/<tid:int>")
+    @api
+    def templates_delete(tid: int) -> HTTPResponse:
+        with store() as s:
+            templates.delete(s, tid)
+        return HTTPResponse(status=204)
 
     @app.post("/api/jobs/<job_id>/resume")
     @api
@@ -678,6 +826,48 @@ def make_app(ctx: GuiContext) -> Bottle:
                     hook=data.get("hook"),
                     text=data.get("text"),
                     tags=[str(t) for t in tags] if tags is not None else None,
+                    publish=bool(data["publish"]) if "publish" in data else None,
+                )
+            except ServiceError as exc:
+                status = 409 if "опубликован" in exc.message else 422
+                raise ApiError(status, exc.message, exc.field) from None
+        if not ({"hook", "text", "tags"} & data.keys()):
+            return {"caption": entry.model_dump(mode="json")}  # только отметка, без пересборки
+        response.status = 202
+        out = spawn("caption", {"clip": n}, job_id)
+        out["caption"] = entry.model_dump(mode="json")
+        return out
+
+    @app.get("/api/jobs/<job_id>/clips/<n:int>/covers")
+    @api
+    def clip_covers(job_id: str, n: int) -> dict[str, Any]:
+        """Варианты обложки Reel (фича 004, US7)."""
+        with store() as s:
+            job = get_job(s, job_id)
+        try:
+            out = services.cover_options(job, n)
+        except ServiceError as exc:
+            raise ApiError(404, exc.message) from None
+        for o in out["options"]:
+            o["preview"] = media_url(job, o.get("preview"))
+        return out
+
+    @app.post("/api/jobs/<job_id>/clips/<n:int>/cover")
+    @api
+    def clip_cover(job_id: str, n: int) -> dict[str, Any]:
+        data = body()
+        option, at_s = data.get("option"), data.get("at_s")
+        if option is not None and not isinstance(option, int):
+            raise ApiError(400, "Номер варианта числом", "option")
+        if at_s is not None and not isinstance(at_s, int | float):
+            raise ApiError(400, "Момент числом секунд", "at_s")
+        with store() as s:
+            job = get_job(s, job_id)
+            if busy_with(job.id):
+                raise ApiError(409, "Задача сейчас занята, подожди")
+            try:
+                entry = services.set_cover(
+                    s, job, n, option=option, at_s=float(at_s) if at_s is not None else None
                 )
             except ServiceError as exc:
                 status = 409 if "опубликован" in exc.message else 422
@@ -687,14 +877,171 @@ def make_app(ctx: GuiContext) -> Bottle:
         out["caption"] = entry.model_dump(mode="json")
         return out
 
+    @app.post("/api/jobs/<job_id>/clips/<n:int>/cover/preview")
+    @api
+    def clip_cover_preview(job_id: str, n: int) -> dict[str, Any]:
+        at_s = body().get("at_s")
+        if not isinstance(at_s, int | float) or at_s < 0:
+            raise ApiError(400, "Момент числом секунд", "at_s")
+        settings = ctx.settings()
+        with store() as s:
+            job = get_job(s, job_id)
+            path = templates.job_cover_preview(s, settings, ctx.ffmpeg(), job, n, float(at_s))
+        return {"cover": f"/preview/{path.name}?t={ctx.token}"}
+
+    # --- фильм задачи (фича 004, US8) ------------------------------------------------
+
+    def poster_view(job: Job, p: PosterOption, cover: Path | None) -> dict[str, Any]:
+        out = p.model_dump(mode="json")
+        out["url"] = media_url(job, p.file)
+        out["cover"] = media_url(job, cover.relative_to(job.job_dir).as_posix()) if cover else None
+        return out
+
+    @app.put("/api/jobs/<job_id>/content")
+    @api
+    def job_content(job_id: str) -> dict[str, Any]:
+        value = body().get("content_type")
+        if value not in ("film", "other"):
+            raise ApiError(400, "Тип контента: film или other", "content_type")
+        with store() as s:
+            job = get_job(s, job_id)
+            if busy_with(job.id):
+                raise ApiError(409, "Задача сейчас занята, подожди")
+            job = s.update_job(job.id, content_type=ContentType(value))
+        return {"content_type": job.content_type.value}
+
+    @app.get("/api/jobs/<job_id>/film/search")
+    @api
+    def film_search(job_id: str) -> dict[str, Any]:
+        with store() as s:
+            job = get_job(s, job_id)
+        return films.search(ctx.settings(), job, str(request.query.get("q") or "") or None)
+
+    @app.put("/api/jobs/<job_id>/film")
+    @api
+    def film_set(job_id: str) -> dict[str, Any]:
+        data = body()
+        with store() as s:
+            job = get_job(s, job_id)
+        if data.get("tmdb_id") is not None:
+            film = films.confirm_tmdb(ctx.settings(), job, int(data["tmdb_id"]))
+        else:
+            year = data.get("year")
+            genres = data.get("genres") or []
+            if not isinstance(genres, list):
+                raise ApiError(400, "Жанры списком", "genres")
+            film = films.confirm_manual(
+                job,
+                str(data.get("title") or ""),
+                int(year) if year not in (None, "") else None,
+                [str(g) for g in genres],
+            )
+        return film.model_dump(mode="json")
+
+    @app.get("/api/jobs/<job_id>/posters")
+    @api
+    def posters(job_id: str) -> dict[str, Any]:
+        with store() as s:
+            job = get_job(s, job_id)
+        listed = films.fetch_posters(ctx.settings(), job)
+        ff = ctx.ffmpeg()
+        film = films.load_film(job)
+        return {
+            "selected": film.poster if film else None,
+            "posters": [poster_view(job, p, films.poster_cover(job, ff, p)) for p in listed],
+        }
+
+    @app.post("/api/jobs/<job_id>/posters/file")
+    @api
+    def poster_file(job_id: str) -> dict[str, Any]:
+        import base64
+        import binascii
+        import tempfile
+
+        data = body()
+        name = str(data.get("name") or "poster.jpg")
+        suffix = Path(name).suffix.lower()
+        try:
+            raw = base64.b64decode(str(data.get("data") or ""), validate=True)
+        except (binascii.Error, ValueError):
+            raise ApiError(400, "Файл не прочитался", "file") from None
+        if not raw or len(raw) > 15_000_000:
+            raise ApiError(422, "Нужна картинка до 15 МБ", "file")
+        with store() as s:
+            job = get_job(s, job_id)
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / f"upload{suffix}"
+            src.write_bytes(raw)
+            option = films.add_own(job, src)
+        response.status = 201
+        return poster_view(job, option, films.poster_cover(job, ctx.ffmpeg(), option))
+
+    @app.post("/api/jobs/<job_id>/poster")
+    @api
+    def poster_choose(job_id: str) -> dict[str, Any]:
+        k = body().get("k")
+        if k is not None and not isinstance(k, int):
+            raise ApiError(400, "Номер постера числом", "k")
+        with store() as s:
+            job = get_job(s, job_id)
+            if busy_with(job.id):
+                raise ApiError(409, "Задача сейчас занята, подожди")
+            films.choose(job, k)
+            prepared = s.stage_is_done(job, Stage.PREPARE)
+        if not prepared:
+            return {"worker": None}
+        response.status = 202
+        return spawn("prepare", {"force": True}, job_id)
+
+    @app.get("/api/tmdb")
+    @api
+    def tmdb_status() -> dict[str, Any]:
+        from reelsclipper.secrets import get_tmdb_key
+
+        return {"configured": bool(get_tmdb_key(ctx.settings()))}
+
+    @app.put("/api/tmdb")
+    @api
+    def tmdb_save() -> dict[str, Any]:
+        from reelsclipper.secrets import set_tmdb_key
+
+        key = str(body().get("key") or "").strip()
+        if len(key) < 16:
+            raise ApiError(422, "Это не похоже на ключ TMDB", "key")
+        client = ctx.tmdb_factory(key)
+        try:
+            client.check()
+        except Exception as exc:
+            raise ApiError(422, str(exc), "key") from None
+        finally:
+            client.close()
+        if not set_tmdb_key(key):
+            raise ApiError(
+                422, "Системного хранилища нет: добавь ключ в .env как REELSCLIPPER_TMDB_TOKEN"
+            )
+        return {"configured": True}
+
+    @app.delete("/api/tmdb")
+    @api
+    def tmdb_delete() -> dict[str, Any]:
+        from reelsclipper.secrets import delete_tmdb_key
+
+        delete_tmdb_key()
+        return {"configured": False}
+
     @app.post("/api/jobs/<job_id>/queue")
     @api
     def job_queue(job_id: str) -> dict[str, Any]:
         settings = ctx.settings()
+        raw = body().get("clips")
+        if raw is not None and (
+            not isinstance(raw, list) or not all(isinstance(i, int) for i in raw)
+        ):
+            raise ApiError(400, "Номера Reels списком", "clips")
         with store() as s:
             job = get_job(s, job_id)
             try:
-                added = services.queue_add(s, settings, job, ctx.now())
+                added = services.queue_add(s, settings, job, ctx.now(), raw)
             except ServiceError as exc:
                 raise ApiError(409, exc.message) from None
             if not added:

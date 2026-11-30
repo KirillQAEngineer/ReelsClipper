@@ -54,7 +54,6 @@ def test_publish_asset_valid() -> None:
     [
         {"hook": "раз два три четыре пять шесть семь"},
         {"hook": "x" * 41},
-        {"hook": "   "},
         {"caption": ""},
         {"caption": "a" * 2201},
         {"hashtags": ["#спорт"]},
@@ -75,6 +74,12 @@ def test_publish_asset_valid() -> None:
 def test_publish_asset_constraints(override: dict[str, Any]) -> None:
     with pytest.raises(ValidationError):
         PublishAsset.model_validate(_asset(**override))
+
+
+def test_empty_hook_allowed() -> None:
+    """Фича 004, FR-004a: заголовок необязателен, пробелы схлопываются в пустую строку."""
+    assert PublishAsset.model_validate(_asset(hook="   ")).hook == ""
+    assert CaptionEntry(index=1, hook="", text="Текст").hook == ""
 
 
 def test_captions_unique_index_and_get() -> None:

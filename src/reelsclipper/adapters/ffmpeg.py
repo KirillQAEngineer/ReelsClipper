@@ -58,6 +58,16 @@ def _fps(rate: str | None) -> float:
     return float(rate)
 
 
+IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png", ".webp")
+
+
+def _seek_input(src: Path, at_s: float) -> list[str]:
+    """Вход с переходом к ``at_s``; картинка подаётся как бесконечный кадр (``-loop 1``)."""
+    if src.suffix.lower() in IMAGE_SUFFIXES:
+        return ["-loop", "1", "-i", str(src.resolve())]
+    return ["-ss", f"{max(at_s, 0.0):.3f}", "-i", str(src.resolve())]
+
+
 class FFmpeg:
     def __init__(self, ffmpeg: str = "ffmpeg", ffprobe: str = "ffprobe") -> None:
         self.ffmpeg = ffmpeg
@@ -272,28 +282,60 @@ class FFmpeg:
         dest: Path,
         fps: float,
         preset: str = "medium",
+        still: Path | None = None,
+        still_s: float = 0.5,
+        size: tuple[int, int] = (1080, 1920),
+        has_audio: bool = True,
     ) -> Path:
         """Вшивает субтитры и хук из ASS-файла (research.md R4 фичи 002).
 
         ffmpeg запускается в ``workdir``, где лежат ``ass_name`` и папка ``fonts``: так путь
         в фильтре не нужно экранировать. Звук копируется, видео H.264 High CRF 20, закрытые
         GOP по 2 с, ``+faststart``; половина ядер и пониженный приоритет.
+
+        ``still`` (фича 004, R11): картинка-обложка ставится стоп-кадром на ``still_s``
+        секунд перед клипом в том же проходе кодека; звук сдвигается тишиной и
+        перекодируется в AAC.
         """
         gop = max(1, round(fps * 2)) if fps > 0 else 60
+        rate = f"{fps:.3f}" if fps > 0 else "30"
+        if still is None:
+            video_args = ["-vf", f"ass=filename={ass_name}:fontsdir=fonts", "-map", "0:v:0"]
+            audio_args = ["-map", "0:a:0?", "-c:a", "copy"]
+            inputs = ["-i", str(src.resolve())]
+        else:
+            w, h = size
+            graph = (
+                f"[0:v]ass=filename={ass_name}:fontsdir=fonts,setsar=1,format=yuv420p[main];"
+                f"[1:v]scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},"
+                f"setsar=1,fps={rate},format=yuv420p,trim=duration={still_s},"
+                "setpts=PTS-STARTPTS[st];[st][main]concat=n=2:v=1:a=0[v]"
+            )
+            if has_audio:
+                ms = round(still_s * 1000)
+                graph += f";[0:a]adelay={ms}:all=1[a]"
+                audio_args = ["-map", "[a]", "-c:a", "aac", "-b:a", "192k"]
+            else:
+                audio_args = []
+            video_args = ["-filter_complex", graph, "-map", "[v]"]
+            inputs = [
+                "-i",
+                str(src.resolve()),
+                "-loop",
+                "1",
+                "-t",
+                f"{still_s + 0.2:.3f}",
+                "-i",
+                str(still.resolve()),
+            ]
         _run(
             [
                 self.ffmpeg,
                 "-hide_banner",
                 "-nostdin",
                 "-y",
-                "-i",
-                str(src.resolve()),
-                "-vf",
-                f"ass=filename={ass_name}:fontsdir=fonts",
-                "-map",
-                "0:v:0",
-                "-map",
-                "0:a:0?",
+                *inputs,
+                *video_args,
                 "-map_metadata",
                 "-1",
                 "-map_chapters",
@@ -314,14 +356,77 @@ class FFmpeg:
                 "+cgop",
                 "-threads",
                 str(half_cores()),
-                "-c:a",
-                "copy",
+                *audio_args,
                 "-movflags",
                 "+faststart",
                 str(dest.resolve()),
             ],
             cwd=workdir,
             **low_priority_kwargs(),
+        )
+        return dest
+
+    def render_cover(
+        self, src: Path, at_s: float, ass_name: str, workdir: Path, dest: Path
+    ) -> Path:
+        """Один кадр 1080×1920 с заголовком из ASS в JPEG (фича 004, R5).
+
+        Видео не перекодируется: ffmpeg берёт кадр в момент ``at_s`` и накладывает заголовок
+        тем же libass, что и подготовка, поэтому предпросмотр совпадает с итоговой обложкой.
+        """
+        _run(
+            [
+                self.ffmpeg,
+                "-hide_banner",
+                "-nostdin",
+                "-y",
+                *_seek_input(src, at_s),
+                "-frames:v",
+                "1",
+                "-vf",
+                "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,"
+                f"ass=filename={ass_name}:fontsdir=fonts",
+                "-q:v",
+                "3",
+                "-map_metadata",
+                "-1",
+                str(dest.resolve()),
+            ],
+            cwd=workdir,
+        )
+        return dest
+
+    def render_poster_cover(
+        self, poster: Path, ass_name: str, workdir: Path, dest: Path, dark_share: float = 0.45
+    ) -> Path:
+        """Обложка фильма 1080×1920 из постера (фича 004, R12).
+
+        Постер масштабируется по высоте и обрезается по центру до 9:16, верхние
+        ``dark_share`` кадра плавно затемняются (до 70%), поверх ASS с названием, жанром и
+        годом. Тот же libass и шрифт, что у заголовков Reels.
+        """
+        f = f"if(lt(Y,H*{dark_share}),0.3+0.7*Y/(H*{dark_share}),1)"
+        _run(
+            [
+                self.ffmpeg,
+                "-hide_banner",
+                "-nostdin",
+                "-y",
+                "-i",
+                str(poster.resolve()),
+                "-frames:v",
+                "1",
+                "-vf",
+                "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,"
+                f"format=rgb24,geq=r='r(X,Y)*{f}':g='g(X,Y)*{f}':b='b(X,Y)*{f}',"
+                f"ass=filename={ass_name}:fontsdir=fonts",
+                "-q:v",
+                "3",
+                "-map_metadata",
+                "-1",
+                str(dest.resolve()),
+            ],
+            cwd=workdir,
         )
         return dest
 

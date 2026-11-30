@@ -95,6 +95,12 @@ src/reelsclipper/
                       коды 0/1/2/3/4/5/130
   services.py     [003] общая логика CLI и окна: задачи, Instagram, очередь, описания,
                       планировщик, doctor; возвращает данные, ServiceError(message, code, field)
+  films.py        [004] фильм задачи: запрос из названия ролика, поиск и подтверждение в TMDB
+                      или вручную, постеры без надписей и свой файл (publish/posters/), выбор
+  templates.py    [004] шаблоны публикаций для CLI и окна: список по аккаунтам, сохранить,
+                      копия, удалить, основной; снимок шаблона задачи publish/template.json,
+                      «применить новую версию» (выложенные клипы не трогаются), предпросмотр
+                      описания и обложки одним кадром ffmpeg с кэшем в data_dir/preview/
   locks.py        [003] файловые замки (fcntl/msvcrt): heavy.lock воркеров, publish.lock,
                       замок задачи work/.running.lock на время Pipeline.run
   worker.py       [003] фоновые операции окна: python -m reelsclipper.worker <id>, nice 10,
@@ -109,7 +115,8 @@ src/reelsclipper/
     single.py         один экземпляр: gui.lock + сокет gui.sock, второй запуск показывает окно
     bundle.py         ReelsClipper.app в ~/Applications (Info.plist, скрипт запуска .venv)
     demo.py           демо-задачи для --demo (настоящий конвейер на фейках, без сети)
-    static/           index.html, app.css, app.js: 4 раздела, светлая и тёмная тема
+    static/           index.html, app.css, app.js: 5 разделов (с 004 «Шаблоны»), светлая
+                      и тёмная тема
   publisher.py    [002] очередь (queue_job, пауза), проход publish --due: блокировка
                       publish.lock, продление токена, восстановление, шаги R2, повторы
   secrets.py      [002] токен в keyring с фолбэком на .env, маскирование в логах
@@ -130,7 +137,13 @@ src/reelsclipper/
   assets/         [+] шрифт Montserrat ExtraBold (OFL) для субтитров и хука, SHA-256;
                       иконка приложения icon.png/icon.icns (scripts/make_icon.py) [003]
   core/           [+] чистая логика без I/O, покрытие ≥ 80%:
-    subtitles.py      [002] фрагменты 2–4 слова, перенос, ASS со стилями Sub и Hook
+    subtitles.py      [002] фрагменты 2–4 слова, перенос, ASS со стилями Sub и Hook;
+                      [004] стиль заголовка из CoverStyle (размер, цвет, плашка/обводка,
+                      положение, прописные, длительность), ужатие длинного заголовка
+    covers.py         [004] варианты обложки: кадры раз в 0,5 с, резкость, лицо, непохожесть,
+                      разнос по времени; до 3 подобранных плюс момент шаблона
+    template.py       [004] формулы {text}/{hook}/{hashtags}, проверки лимитов Instagram,
+                      предупреждения, встроенный «Стандартный» (байт-в-байт как 002)
     caption.py        [002] проверка ответа LLM, шаблон, хэштеги, лимиты Instagram
     schedule.py       [002] слоты по REELSCLIPPER_PUBLISH_TIMES в часовом поясе, перенос,
                       разбор «01.12 18:00 / +2d», план догона
@@ -149,9 +162,14 @@ src/reelsclipper/
                       перепаковка), transcriber (faster-whisper), llm (Ollama, JSON-схема),
                       faces (YuNet, SHA-256), exiftool (опционально),
                       instagram [002] (httpx, rupload.facebook.com; ключ IGAA… через
-                      graph.instagram.com, ключ EAA… через Facebook Login через graph.facebook.com)
+                      graph.instagram.com, ключ EAA… через Facebook Login через graph.facebook.com),
+                      tmdb [004] (httpx: поиск фильма, данные на русском, постеры iso_639_1=null;
+                      ключ v3 или v4, маскируется)
   stages/         [+] download, analyze, select, render, metadata, prepare [002], report
-                      + общие помощники; metadata.clean_and_check общая для клипов и Reels
+                      + общие помощники; metadata.clean_and_check общая для клипов и Reels;
+                      prepare [004] собирает описание, заголовок и обложку по снимку шаблона,
+                      подбирает варианты обложки (publish/covers/), кадр позже заголовка
+                      ставит стоп-кадром 0,5 с в начало Reel (тот же проход кодека)
 tests/
   conftest.py     [+] синтетические ролики ffmpeg (testsrc2 + sine, теги, главы, обложка)
   fakes.py        [+] FakeDownloader, FakeTranscriber, FakeLLM
@@ -168,6 +186,10 @@ tests/
   gui_client.py   [003] вызов WSGI-приложения окна без сервера
   contract/test_gui_api.py      [003] весь HTTP API окна на фейках
   integration/test_gui_worker.py [003] воркер даёт те же клипы, что CLI; «сейчас» публикует один раз
+  unit/test_template_*, test_cover_style_ass, test_store_templates  [004] формулы, проверки,
+                      ASS по стилю, схема v3 и миграция
+  integration/test_prepare_templates.py  [004] снимок, применение, выложенные клипы, равенство с 002
+  contract/test_cli_templates.py         [004] группа reelsclipper templates
   gui/            [003] smoke в браузере (маркер gui, вне CI): все разделы, обе темы, без
                       ошибок консоли; скриншоты в tests/gui/out/
 scripts/
@@ -202,6 +224,18 @@ scripts/
 `publications` (очередь и статусы публикаций, уникальная пара задача + клип).
 Раскладка: [`contracts/job-folder.md`](../specs/002-instagram-publishing/contracts/job-folder.md).
 
+Фича 004 (схема v3): таблица `templates` (шаблоны по ключу аккаунта `default` или
+`ig:<id>`, версия, ровно один основной на аккаунт), колонки `jobs.account_key` и
+`jobs.template_id`. Миграция v2 → v3 сама ставит задачам текущий ключ. В папке задачи
+`publish/template.json` это снимок шаблона, по которому собраны Reels; правка шаблона его
+не меняет, пока не нажать «Применить». Задачи без снимка собираются по «Стандартному».
+Колонка `jobs.content_type` (`other` или `film`). У фильма `publish/film.json` (название,
+год, жанры, выбранный постер) и `publish/posters/` (скачанные и свои постеры, `index.json`,
+готовые обложки `cover_<k>_*.jpg`). Варианты обложки Reels: `publish/covers/index.json` и
+превью `clip_NN_k.jpg`. Ключ TMDB только в Keychain (`reelsclipper`/`tmdb`) или
+`REELSCLIPPER_TMDB_TOKEN`.
+Модель: [`data-model.md`](../specs/004-publication-templates/data-model.md).
+
 ## Способы взаимодействия
 
 Окно `ReelsClipper.app` (фича 003, раздел ниже) или командная строка (полный контракт:
@@ -222,6 +256,15 @@ scripts/
 | `reelsclipper publish --due` | один проход планировщика (его вызывает ОС каждые 5 минут) |
 | `reelsclipper scheduler install [--dry-run]` / `uninstall` / `status` | автозапуск публикации каждые 5 минут, последний проход, ближайшая публикация |
 | `reelsclipper doctor` | проверка ffmpeg (и libass), шрифта, Ollama, моделей, места |
+| `reelsclipper templates [list] / show / new / edit / copy / rename / delete / default` | шаблоны публикаций: формула описания и заголовка, хэштеги, стиль обложки (фича 004) |
+| `reelsclipper templates preview <шаблон> [--job … --clip N] [--out cover.jpg]` | собранное описание со счётчиками и кадр обложки (на образце или клипе задачи) |
+| `reelsclipper queue add <задача> --clips 1,3` | в очередь только эти Reels; без флага только отмеченные «Публиковать» (фича 004) |
+| `reelsclipper caption <задача> <№> [--hook ""] [--no-publish] [--cover-option K \| --cover-at SEC]` | убрать заголовок, снять Reel с публикации, выбрать вариант обложки или свой момент (фича 004) |
+| `reelsclipper templates apply <задача> [--template …]` | пересобрать Reels задачи по новой версии шаблона; правки и выложенные клипы сохраняются |
+| `reelsclipper run <ссылка> --template <имя\|id>` | нарезать с выбранным шаблоном вместо основного |
+| `reelsclipper run <ссылка> --content film` | задача «Фильм»: обложки Reels из постера с названием, жанром и годом |
+| `reelsclipper film key [--remove]` | ключ TMDB скрытым вводом, проверка, хранение в Keychain |
+| `reelsclipper film search / set / posters / poster <задача>` | найти и подтвердить фильм, скачать постеры без надписей, выбрать постер или свой файл |
 | `reelsclipper resume [задача]` | продолжить задачу с первого незавершённого этапа без вопросов (фича 003) |
 | `reelsclipper gui [--browser] [--demo] [--port N]` | открыть окно; `--browser` в браузере, `--demo` на демо-данных |
 | `reelsclipper app install` / `app uninstall` | поставить или убрать ReelsClipper.app в ~/Applications (macOS) |

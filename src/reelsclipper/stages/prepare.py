@@ -17,17 +17,16 @@ from typing import Any
 from reelsclipper.assets import FONT_FAMILY, FONT_FILE, FONT_SHA256
 from reelsclipper.core.caption import (
     CaptionDraft,
-    compose_caption,
     template_caption,
     validate_llm_caption,
 )
 from reelsclipper.core.subtitles import (
     STYLE_VERSION,
-    THUMB_OFFSET_MS,
     build_ass,
     chunk_words,
     clip_words,
 )
+from reelsclipper.core.template import STANDARD_NAME, render_caption, render_hook, standard_template
 from reelsclipper.models import (
     CaptionEntry,
     Captions,
@@ -36,6 +35,7 @@ from reelsclipper.models import (
     MomentCandidate,
     PublishAsset,
     Stage,
+    TemplateSnapshot,
     TextSource,
     Transcript,
     utcnow,
@@ -54,6 +54,8 @@ from reelsclipper.stages.metadata import clean_and_check, load_meta, source_fact
 from reelsclipper.stages.render import selected_in_time_order
 
 STAGE = Stage.PREPARE
+STILL_S = 0.5  # стоп-кадр обложки (фича 004, R11, решение владельца)
+STILL_THUMB_MS = 250
 
 
 def publish_dir(job: Job) -> Path:
@@ -66,6 +68,54 @@ def captions_path(job: Job) -> Path:
 
 def asset_path(job: Job, index: int) -> Path:
     return publish_dir(job) / f"clip_{index:02d}.json"
+
+
+def snapshot_file(job: Job) -> Path:
+    return publish_dir(job) / "template.json"
+
+
+def covers_dir(job: Job) -> Path:
+    return publish_dir(job) / "covers"
+
+
+def covers_index_path(job: Job) -> Path:
+    return covers_dir(job) / "index.json"
+
+
+def load_cover_index(job: Job) -> dict[str, Any]:
+    """``{"<n>": {"key", "duration_s", "options": [CoverOption]}}`` (data-model.md)."""
+    path = covers_index_path(job)
+    if not path.exists():
+        return {}
+    try:
+        data = read_json(path)
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def cover_plan(
+    at_s: float | None, window_s: float, template_ms: int, duration_s: float
+) -> tuple[int, float | None]:
+    """Момент обложки → (``thumb_offset`` в мс, момент стоп-кадра или ``None``).
+
+    Кадр внутри окна заголовка берётся прямо из Reel; позже него становится стоп-кадром
+    0,5 с в начале Reel, обложка тогда его середина (R11).
+    """
+    if at_s is None or at_s >= duration_s:
+        return template_ms, None
+    if at_s <= window_s:
+        return round(at_s * 1000), None
+    return STILL_THUMB_MS, round(at_s, 3)
+
+
+def load_snapshot(job: Job, ctx: StageContext) -> TemplateSnapshot:
+    """Снимок шаблона задачи (фича 004, R4); нет снимка → «Стандартный» как в фиче 002."""
+    path = snapshot_file(job)
+    if path.exists():
+        return TemplateSnapshot.model_validate(read_json(path))
+    body = standard_template(ctx.settings.hashtags)
+    return TemplateSnapshot.model_validate(body.model_dump() | {"name": STANDARD_NAME})
 
 
 def load_captions(job: Job) -> Captions:
@@ -130,6 +180,106 @@ def fingerprint(clip_file: Path, ass: str) -> str:
     return h.hexdigest()
 
 
+def _sample_frames(path: Path, duration_s: float, faces: Any) -> list[Any]:
+    """Кадры клипа раз в 0,5 с в 270×480 с оценкой (core/covers.py)."""
+    import cv2
+
+    from reelsclipper.core.covers import SAMPLE_SIZE, frame_stats, sample_times
+
+    cap = cv2.VideoCapture(str(path))
+    out = []
+    try:
+        for t in sample_times(duration_s):
+            cap.set(cv2.CAP_PROP_POS_MSEC, t * 1000)
+            ok, frame = cap.read()
+            if not ok or frame is None:
+                continue
+            small = cv2.resize(frame, SAMPLE_SIZE)
+            found: list[tuple[float, float]] = []
+            if faces is not None:
+                try:
+                    area = float(small.shape[0] * small.shape[1])
+                    found = [(f.w * f.h / area, f.score) for f in faces.detect(small)]
+                except Exception:  # детектор не должен ронять подготовку
+                    found = []
+            out.append(frame_stats(t, cv2.cvtColor(small, cv2.COLOR_BGR2GRAY), found))
+    finally:
+        cap.release()
+    return out
+
+
+def ensure_cover_options(
+    job: Job,
+    ctx: StageContext,
+    index: int,
+    clip_file: Path,
+    duration_s: float,
+    hook_ass: str,
+    template_ms: int,
+    key: str,
+) -> None:
+    """Варианты обложки клипа: момент шаблона + до 3 подобранных (US7, R11)."""
+    from reelsclipper.core.covers import pick_covers
+
+    idx = load_cover_index(job)
+    current = idx.get(str(index))
+    if isinstance(current, dict) and current.get("key") == key:
+        return
+    faces = ctx.adapters.faces
+    if faces is not None and hasattr(faces, "cached") and not faces.cached():
+        faces = None  # без модели лиц оцениваем только резкость: в сеть не ходим
+    tpl_at = min(template_ms / 1000, max(0.0, duration_s - 0.05))
+    try:
+        picks = pick_covers(
+            _sample_frames(clip_file, duration_s, faces), duration_s, exclude=[tpl_at]
+        )
+    except Exception as exc:  # варианты необязательны: обложка по шаблону остаётся
+        ctx.log.warning("prepare.covers.failed", STAGE, index=index, reason=str(exc))
+        picks = []
+    folder = covers_dir(job)
+    folder.mkdir(parents=True, exist_ok=True)
+    work = _workdir(job)
+    ass_name = f"cover_{index:02d}.ass"
+    atomic_write_text(work / ass_name, hook_ass)
+    options: list[dict[str, Any]] = []
+    moments = [(tpl_at, "template", None), *((p.t, "auto", p.score) for p in picks)]
+    for k, (at_s, source, score) in enumerate(moments):
+        dest = folder / f"clip_{index:02d}_{k}.jpg"
+        tmp = tmp_target(dest)
+        try:
+            commit_tmp(ctx.adapters.ffmpeg.render_cover(clip_file, at_s, ass_name, work, tmp), dest)
+        except Exception as exc:
+            tmp.unlink(missing_ok=True)
+            ctx.log.warning("prepare.covers.preview_failed", STAGE, index=index, reason=str(exc))
+            continue
+        options.append(
+            {
+                "k": k,
+                "at_s": round(at_s, 3),
+                "source": source,
+                "preview": dest.relative_to(job.job_dir).as_posix(),
+                "score": score,
+            }
+        )
+    idx = load_cover_index(job)
+    idx[str(index)] = {"key": key, "duration_s": round(duration_s, 3), "options": options}
+    atomic_write_json(covers_index_path(job), idx)
+
+
+def _film_cover(job: Job) -> tuple[Path, str, str] | None:
+    """Постер фильма, ASS с названием и ключ для отпечатка (US8, R12) или ``None``."""
+    from reelsclipper import films
+    from reelsclipper.core.subtitles import build_film_ass
+
+    chosen = films.chosen_poster(job)
+    if chosen is None:
+        return None
+    poster, film = chosen
+    film_ass = build_film_ass(film.title, film.meta_line, FONT_FAMILY)
+    digest = hashlib.sha256(poster.read_bytes() + film_ass.encode("utf-8")).hexdigest()
+    return poster, film_ass, digest
+
+
 def _workdir(job: Job) -> Path:
     work = job.job_dir / "work" / "prepare"
     fonts = work / "fonts"
@@ -148,32 +298,67 @@ def run(job: Job, ctx: StageContext) -> list[Path]:
     clips = list(enumerate(selected, start=1))
     publish_dir(job).mkdir(parents=True, exist_ok=True)
     captions = ensure_captions(job, ctx, clips, transcript.language)
+    snap = load_snapshot(job, ctx)
+    film_cover = _film_cover(job)
     facts = None
     base = utcnow().replace(microsecond=0)
     done: list[tuple[str, str]] = []
     rejected: list[int] = []
     outputs: list[Path] = [captions_path(job), publish_dir(job)]
-    stats = {"rebuilt": 0, "reused": 0}
+    stats = {"rebuilt": 0, "reused": 0, "locked": 0}
     for n, (index, cand) in enumerate(clips):
         ctx.log.info("prepare.progress", STAGE, done=n, total=len(clips))
         entry = captions.get(index)
         assert entry is not None
+        if index in ctx.locked_clips and load_asset(job, index) is not None:
+            # Выложен или выкладывается: ни текст, ни видео не меняются (фича 004, FR-019).
+            outputs.append(asset_path(job, index))
+            stats["locked"] += 1
+            continue
         clip_file = job.job_dir / load_meta(job, index)["file"]
         info = ff.stream_info(clip_file)
         chunks = chunk_words(clip_words(words, cand.start_s, cand.end_s), clip_len=info.duration_s)
-        ass = build_ass(chunks, entry.hook, FONT_FAMILY)
-        fp = fingerprint(clip_file, ass)
-        caption, tags = compose_caption(entry.text, entry.hashtags, ctx.settings.hashtags)
+        hook = render_hook(snap, entry.hook)
+        ass = build_ass(chunks, hook, FONT_FAMILY, snap.cover)
+        hook_ass = build_ass([], hook, FONT_FAMILY, snap.cover)
+        base_fp = fingerprint(clip_file, ass)
+        ensure_cover_options(
+            job,
+            ctx,
+            index,
+            clip_file,
+            info.duration_s,
+            hook_ass,
+            snap.cover.thumb_offset_ms,
+            f"{base_fp}:{snap.cover.thumb_offset_ms}",
+        )
+        thumb_ms, still_at = cover_plan(
+            entry.cover_at_s, snap.cover.duration_s, snap.cover.thumb_offset_ms, info.duration_s
+        )
+        fp = base_fp if still_at is None else fingerprint(clip_file, f"{ass}\nstill:{still_at}")
+        if film_cover is not None:
+            # Фильм с выбранным постером (US8): обложка это постер с названием стоп-кадром.
+            thumb_ms, still_at = STILL_THUMB_MS, None
+            fp = fingerprint(clip_file, f"{ass}\nposter:{film_cover[2]}")
+        caption, tags = render_caption(snap, entry.text, hook, entry.hashtags)
         old = load_asset(job, index)
         common: dict[str, Any] = {
-            "hook": entry.hook,
+            "hook": hook,
             "caption": caption,
             "hashtags": tags,
             "text_source": TextSource.OWNER if entry.edited else entry.source,
+            "template_version": snap.version,
         }
         if old is not None and old.fingerprint == fp and (job.job_dir / old.file).exists():
             # Видео не менялось: обновляются только тексты, без перекодирования (R6).
-            atomic_write_json(asset_path(job, index), old.model_copy(update=common))
+            update = dict(common)
+            if old.thumb_offset_ms != thumb_ms and not old.has_still:
+                # Сменился только момент кадра обложки (фича 004): новое превью, без кодека.
+                cover = job.job_dir / old.cover_preview
+                cover_tmp = tmp_target(cover)
+                commit_tmp(ff.extract_frame(job.job_dir / old.file, thumb_ms, cover_tmp), cover)
+                update["thumb_offset_ms"] = thumb_ms
+            atomic_write_json(asset_path(job, index), old.model_copy(update=update))
             outputs.append(asset_path(job, index))
             stats["reused"] += 1
             continue
@@ -184,7 +369,32 @@ def run(job: Job, ctx: StageContext) -> list[Path]:
         atomic_write_text(work / ass_name, ass)
         atomic_write_text(publish_dir(job) / ass_name, ass)
         burned = tmp_target(work / f"burn_{index:02d}.mp4")
-        ff.burn_ass(clip_file, ass_name, work, burned, info.fps, ctx.settings.reel_preset)
+        still = None
+        if film_cover is not None:
+            atomic_write_text(work / "film.ass", film_cover[1])
+            still = ff.render_poster_cover(
+                film_cover[0], "film.ass", work, work / f"still_{index:02d}.jpg"
+            )
+        elif still_at is not None:
+            still_ass = f"still_{index:02d}.ass"
+            atomic_write_text(work / still_ass, hook_ass)
+            still = ff.render_cover(
+                clip_file, still_at, still_ass, work, work / f"still_{index:02d}.jpg"
+            )
+        ff.burn_ass(
+            clip_file,
+            ass_name,
+            work,
+            burned,
+            info.fps,
+            ctx.settings.reel_preset,
+            still=still,
+            still_s=STILL_S,
+            size=(info.width, info.height),
+            has_audio=info.has_audio,
+        )
+        if still is not None:
+            still.unlink(missing_ok=True)
         uid = uuid.uuid4()
         when = base + timedelta(seconds=index)
         name = f"reel_{index:02d}_{uid.hex[:8]}.mp4"
@@ -202,7 +412,7 @@ def run(job: Job, ctx: StageContext) -> list[Path]:
             (job.job_dir / old.file).unlink(missing_ok=True)
         cover = publish_dir(job) / f"cover_{index:02d}.jpg"
         cover_tmp = tmp_target(cover)
-        commit_tmp(ff.extract_frame(reel, THUMB_OFFSET_MS, cover_tmp), cover)
+        commit_tmp(ff.extract_frame(reel, thumb_ms, cover_tmp), cover)
         reel_info = ff.stream_info(reel)
         asset = PublishAsset.model_validate(
             common
@@ -211,7 +421,8 @@ def run(job: Job, ctx: StageContext) -> list[Path]:
                 "clip_file": clip_file.relative_to(job.job_dir).as_posix(),
                 "file": f"publish/{name}",
                 "has_subtitles": bool(chunks),
-                "thumb_offset_ms": THUMB_OFFSET_MS,
+                "thumb_offset_ms": thumb_ms,
+                "has_still": still is not None,
                 "cover_preview": f"publish/{cover.name}",
                 "fingerprint": fp,
                 "duration_s": reel_info.duration_s,

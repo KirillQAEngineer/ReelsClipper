@@ -9,7 +9,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from dataclasses import dataclass
 
-from reelsclipper.models import Word
+from reelsclipper.models import Backdrop, CoverStyle, HookPosition, Word
 
 # Версия оформления: меняется при любой правке стиля, чтобы пересобрать Reels (R6).
 STYLE_VERSION = 1
@@ -26,6 +26,13 @@ HOOK_START_S = 0.0
 HOOK_END_S = 2.0
 HOOK_FADE_MS = 200
 THUMB_OFFSET_MS = 1000  # кадр с хуком становится обложкой (research.md R3)
+
+# Фича 004: стиль заголовка из шаблона (research.md R3 фичи 004).
+HOOK_SIZES = {"S": 72, "M": 84, "L": 96, "XL": 112}
+HOOK_MAX_LINES = 3
+HOOK_MARGIN_ABOVE_SUBS = 900  # над двумя строками субтитров (низ субтитров на 640)
+BOX_PADDING = 24
+OUTLINE_WIDTH = 6
 
 MAX_WORDS = 4
 MIN_WORDS = 2
@@ -166,8 +173,55 @@ def _sub_text(chunk: Chunk) -> str:
     return rf"{{\fs{SUB_SMALL_FONT_SIZE}}}" + r"\N".join(small)
 
 
-def build_ass(chunks: list[Chunk], hook: str, font_family: str) -> str:
-    """ASS-файл: стиль ``Sub`` (субтитры внизу) и ``Hook`` (заголовок сверху, 0–2 с)."""
+def ass_color(hex_color: str, opacity: int = 100) -> str:
+    """``#RRGGBB`` + непрозрачность в процентах → ``&HAABBGGRR`` для libass."""
+    alpha = round(255 * (100 - opacity) / 100)
+    r, g, b = hex_color[1:3], hex_color[3:5], hex_color[5:7]
+    return f"&H{alpha:02X}{b}{g}{r}".upper()
+
+
+def hook_layout(hook: str, style: CoverStyle) -> tuple[int, list[str]]:
+    """Кегль и строки заголовка: перенос по словам, при переборе строк кегль меньше (US4-4)."""
+    text = hook.upper() if style.uppercase else hook
+    sizes = [v for v in HOOK_SIZES.values() if v <= HOOK_SIZES[style.size.value]]
+    for size in reversed(sizes):
+        line_chars = max(round(HOOK_LINE_CHARS * HOOK_SIZES["L"] / size), 8)
+        lines = wrap_lines(escape_ass(text), line_chars)
+        if len(lines) <= HOOK_MAX_LINES:
+            return size, lines
+    return sizes[0], lines
+
+
+def hook_style_line(font_family: str, size: int, style: CoverStyle) -> str:
+    primary = ass_color(style.text_color)
+    if style.backdrop == Backdrop.BOX:
+        back = ass_color(style.backdrop_color, style.backdrop_opacity)
+        border, outline_col, outline, shadow = 3, back, BOX_PADDING, 0
+    elif style.backdrop == Backdrop.OUTLINE:
+        back = ass_color(style.backdrop_color, style.backdrop_opacity)
+        border, outline_col, outline, shadow = 1, ass_color(style.backdrop_color), OUTLINE_WIDTH, 0
+    else:
+        back = "&H80000000"
+        border, outline_col, outline, shadow = 1, "&H00000000", 0, 2
+    align, margin_v = {
+        HookPosition.TOP: (8, HOOK_MARGIN_V),
+        HookPosition.CENTER: (5, 0),
+        HookPosition.ABOVE_SUBS: (2, HOOK_MARGIN_ABOVE_SUBS),
+    }[style.position]
+    return (
+        f"Style: Hook,{font_family},{size},{primary},{primary},{outline_col},"
+        f"{back},0,0,0,0,100,100,0,0,{border},{outline},{shadow},{align},80,80,{margin_v},1"
+    )
+
+
+def build_ass(
+    chunks: list[Chunk], hook: str, font_family: str, style: CoverStyle | None = None
+) -> str:
+    """ASS-файл: стиль ``Sub`` (субтитры внизу) и ``Hook`` (заголовок по стилю шаблона).
+
+    Пустой заголовок не даёт события ``Hook`` (фича 004, FR-004a).
+    """
+    style = style or CoverStyle()
     fmt = (
         "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, "
         "BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, "
@@ -178,11 +232,9 @@ def build_ass(chunks: list[Chunk], hook: str, font_family: str) -> str:
         f"&H80000000,0,0,0,0,100,100,0,0,1,6,3,2,{SUB_MARGIN_H},{SUB_MARGIN_H},"
         f"{SUB_MARGIN_V},1"
     )
-    # BorderStyle 3: полупрозрачная подложка под заголовком.
-    hook_style = (
-        f"Style: Hook,{font_family},{HOOK_FONT_SIZE},&H00FFFFFF,&H00FFFFFF,&H66000000,"
-        f"&H66000000,0,0,0,0,100,100,0,0,3,24,0,8,80,80,{HOOK_MARGIN_V},1"
-    )
+    hook = " ".join(hook.split())
+    size, hook_lines = hook_layout(hook, style)
+    hook_style = hook_style_line(font_family, size, style)
     lines = [
         "[Script Info]",
         "ScriptType: v4.00+",
@@ -199,13 +251,71 @@ def build_ass(chunks: list[Chunk], hook: str, font_family: str) -> str:
         "[Events]",
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
     ]
-    hook_text = r"\N".join(wrap_lines(escape_ass(hook), HOOK_LINE_CHARS))
-    lines.append(
-        f"Dialogue: 1,{ass_time(HOOK_START_S)},{ass_time(HOOK_END_S)},Hook,,0,0,0,,"
-        f"{{\\fad(0,{HOOK_FADE_MS})}}{hook_text}"
-    )
+    if hook:
+        hook_text = r"\N".join(hook_lines)
+        lines.append(
+            f"Dialogue: 1,{ass_time(HOOK_START_S)},{ass_time(style.duration_s)},Hook,,0,0,0,,"
+            f"{{\\fad(0,{HOOK_FADE_MS})}}{hook_text}"
+        )
     for c in chunks:
         lines.append(
             f"Dialogue: 0,{ass_time(c.start)},{ass_time(c.end)},Sub,,0,0,0,,{_sub_text(c)}"
         )
     return "\n".join(lines) + "\n"
+
+
+# --- обложка фильма (фича 004, US8, research.md R12) ------------------------------------
+
+FILM_TITLE_SIZES = (112, 96, 84, 72)
+FILM_TITLE_LINE_CHARS = 16  # при кегле 112 на ширине ~920 px
+FILM_TITLE_MAX_LINES = 2
+FILM_META_SIZE = 56
+FILM_MARGIN_TOP = 260
+FILM_MARGIN_H = 80
+
+
+def film_title_layout(title: str) -> tuple[int, list[str]]:
+    """Кегль и строки названия: до 2 строк, длинное название мельче, но целиком."""
+    text = escape_ass(" ".join(title.split()))
+    lines: list[str] = []
+    for size in FILM_TITLE_SIZES:
+        chars = max(round(FILM_TITLE_LINE_CHARS * FILM_TITLE_SIZES[0] / size), 8)
+        lines = wrap_lines(text, chars)
+        if len(lines) <= FILM_TITLE_MAX_LINES:
+            return size, lines
+    return FILM_TITLE_SIZES[-1], lines
+
+
+def build_film_ass(title: str, meta: str, font_family: str) -> str:
+    """Название фильма и «Жанр · Год» поверх верха постера: один кадр, весь ролик."""
+    fmt = (
+        "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, "
+        "BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, "
+        "BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding"
+    )
+    size, lines = film_title_layout(title)
+    title_h = round(size * 1.15) * len(lines)
+    meta_v = FILM_MARGIN_TOP + title_h + 24
+    out = [
+        "[Script Info]",
+        "ScriptType: v4.00+",
+        f"PlayResX: {PLAY_W}",
+        f"PlayResY: {PLAY_H}",
+        "WrapStyle: 2",
+        "ScaledBorderAndShadow: yes",
+        "",
+        "[V4+ Styles]",
+        fmt,
+        f"Style: FilmTitle,{font_family},{size},&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,"
+        f"0,0,0,0,100,100,0,0,1,2,3,8,{FILM_MARGIN_H},{FILM_MARGIN_H},{FILM_MARGIN_TOP},1",
+        f"Style: FilmMeta,{font_family},{FILM_META_SIZE},&H00E6E6E6,&H00FFFFFF,&H00000000,"
+        f"&H80000000,0,0,0,0,100,100,1,0,1,1,2,8,{FILM_MARGIN_H},{FILM_MARGIN_H},{meta_v},1",
+        "",
+        "[Events]",
+        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
+        f"Dialogue: 1,{ass_time(0)},{ass_time(3600)},FilmTitle,,0,0,0,,{r'\N'.join(lines)}",
+    ]
+    meta = escape_ass(" ".join(meta.split()))
+    if meta:
+        out.append(f"Dialogue: 1,{ass_time(0)},{ass_time(3600)},FilmMeta,,0,0,0,,{meta}")
+    return "\n".join(out) + "\n"

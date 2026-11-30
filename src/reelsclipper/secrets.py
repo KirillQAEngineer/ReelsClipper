@@ -24,6 +24,7 @@ _PATTERNS = (
     re.compile(r"((?:access|input)_token=)[^&\s\"'<>]+", re.IGNORECASE),
     re.compile(r"(\"access_token\"\s*:\s*\")[^\"]+", re.IGNORECASE),
     re.compile(r"((?:OAuth|Bearer)\s+)[A-Za-z0-9._\-|]{8,}"),
+    re.compile(r"(api_key=)[^&\s\"'<>]+", re.IGNORECASE),
 )
 _known: set[str] = set()
 
@@ -89,3 +90,37 @@ def get_token(settings: Settings | None = None) -> str | None:
 def delete_token() -> None:
     with contextlib.suppress(Exception):
         _keyring().delete_password(SERVICE, ACCOUNT)
+
+
+# --- ключ TMDB (фича 004, research.md R12) --------------------------------------------
+
+TMDB_ACCOUNT = "tmdb"
+
+
+def set_tmdb_key(key: str) -> bool:
+    """Ключ TMDB в хранилище секретов; ``False``, если хранилища нет (тогда ``.env``)."""
+    remember(key)
+    if not can_store():
+        return False
+    try:
+        _keyring().set_password(SERVICE, TMDB_ACCOUNT, key)
+    except Exception:
+        return False
+    return True
+
+
+def get_tmdb_key(settings: Settings | None = None) -> str | None:
+    key: str | None = None
+    try:
+        key = _keyring().get_password(SERVICE, TMDB_ACCOUNT)
+    except Exception:
+        key = None
+    if not key and settings is not None and settings.tmdb_token is not None:
+        key = settings.tmdb_token.get_secret_value() or None
+    remember(key)
+    return key
+
+
+def delete_tmdb_key() -> None:
+    with contextlib.suppress(Exception):
+        _keyring().delete_password(SERVICE, TMDB_ACCOUNT)

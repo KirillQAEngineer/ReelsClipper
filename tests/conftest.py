@@ -231,6 +231,7 @@ def memory_keyring(
         return
 
     monkeypatch.delenv("REELSCLIPPER_IG_ACCESS_TOKEN", raising=False)
+    monkeypatch.delenv("REELSCLIPPER_TMDB_TOKEN", raising=False)
     previous = keyring.get_keyring()
     backend = MemoryKeyring()
     keyring.set_keyring(backend)
