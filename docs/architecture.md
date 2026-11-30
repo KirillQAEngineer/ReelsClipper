@@ -1,9 +1,9 @@
 # Архитектура ReelsClipper
 
-Статус: фича 001 реализована (T001–T067): `reelsclipper run <ссылка>` проходит все шесть
+Статус: фича 001 реализована и принята (T001–T068): `reelsclipper run <ссылка>` проходит все шесть
 этапов и кладёт клипы 9:16 с новыми метаданными и отчётом, с ручным выбором моментов и
-продолжением после сбоя. Осталась приёмка на ПК владельца (T068,
-[`checklists/acceptance.md`](../specs/001-link-to-clips/checklists/acceptance.md)). Подробности решений:
+продолжением после сбоя. Приёмка на ПК владельца:
+[`checklists/acceptance.md`](../specs/001-link-to-clips/checklists/acceptance.md). Подробности решений:
 [`specs/001-link-to-clips/plan.md`](../specs/001-link-to-clips/plan.md) и
 [`research.md`](../specs/001-link-to-clips/research.md). Порядок реализации (68 задач, MVP = US1):
 [`tasks.md`](../specs/001-link-to-clips/tasks.md).
