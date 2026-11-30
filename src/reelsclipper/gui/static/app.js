@@ -490,7 +490,7 @@ async function viewQueue() {
       <label class="switch small"><input type="checkbox" id="all" ${showAll ? "checked" : ""}><span>Показать опубликованные и снятые</span></label></div>
     <div id="plan" style="margin-top:12px"></div>`);
   document.getElementById("all").onchange = (ev) => { showAll = ev.target.checked; loadPlan(); };
-  current.onState = () => { renderSched(); if (STATE.busy) loadPlan(); };
+  current.onState = () => { renderSched(); if (STATE.busy || planInflight) loadPlan(); };
   renderSched();
   await loadPlan();
 }
@@ -518,6 +518,25 @@ function renderSched() {
   };
 }
 
+let planInflight = false;
+
+function pubProgress(r) {
+  const p = r.progress;
+  if (!p) return "";
+  const pct = p.percent;
+  const since = p.since ? new Date(p.since).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" }) : "";
+  return `<div class="pub-step"><div class="small"><b>${h(p.label)}</b>${pct != null ? ` · ${pct}%` : ""}${since ? ` <span class="muted">с ${since}</span>` : ""}</div>
+    <div class="bar ${pct == null ? "indeterminate" : ""}"><i style="width:${pct ?? 30}%"></i></div></div>`;
+}
+
+function pubError(r) {
+  if (!r.error) return "";
+  const tries = r.attempts ? `Попытка ${r.attempts} из ${r.max_attempts}` : "";
+  const retry = r.retry_local ? `${tries ? ", " : ""}повтор в ${h(r.retry_local)}` : "";
+  return `<div class="pub-error small"><b>${h(r.error_text || r.error)}</b>${tries || retry ? `<div class="muted">${tries}${retry}</div>` : ""}
+    ${r.error_text && r.error_text !== r.error ? `<details><summary class="muted">Подробнее</summary><code>${h(r.error)}</code></details>` : ""}</div>`;
+}
+
 async function loadPlan() {
   const box = document.getElementById("plan");
   if (!box || editing) return;
@@ -527,6 +546,7 @@ async function loadPlan() {
     box.innerHTML = `<div class="empty"><b>Очередь пуста</b>Открой готовую задачу, подготовь её к публикации и нажми «В очередь».</div>`;
     return;
   }
+  planInflight = rows.some((r) => ["uploading", "processing", "publishing"].includes(r.status));
   const busyPubs = new Set((STATE?.workers || []).filter((w) => w.op === "publish_now" && (w.status === "running" || w.status === "waiting")).map((w) => w.job_id + ""));
   box.innerHTML = `<table class="plan"><thead><tr><th></th><th>Когда</th><th>Reel</th><th>Статус</th><th></th></tr></thead><tbody>
     ${rows.map((r) => `<tr data-id="${r.id}">
@@ -534,7 +554,7 @@ async function loadPlan() {
       <td style="white-space:nowrap">${h(r.when_local || "—")}</td>
       <td class="what"><div><b>${h(r.hook || "Клип " + r.clip)}</b></div><div class="small muted clamp">${h(r.caption_start)}</div>
         <div class="small muted">${h(r.job_title)} · клип ${h(r.clip)}</div>
-        ${r.error ? `<div class="small" style="color:var(--bad)">${h(r.error)}</div>` : ""}</td>
+        ${pubProgress(r)}${pubError(r)}</td>
       <td>${badge(r.status, r.status_label)}${r.permalink ? `<div class="small"><a href="${h(r.permalink)}" target="_blank" rel="noreferrer">Открыть Reel</a></div>` : ""}</td>
       <td class="actions">${planActions(r, busyPubs.has(r.job_id))}</td></tr>`).join("")}
     </tbody></table>`;
@@ -547,10 +567,14 @@ function planActions(r, busy) {
   const b = (act, label, cls = "") => `<button class="btn small ${cls}" data-pact="${act}" ${busy ? "disabled" : ""}>${label}</button>`;
   if (r.status === "published") return "";
   if (r.status === "removed") return b("restore", "Вернуть");
-  if (["uploading", "processing", "publishing"].includes(r.status)) return `<span class="muted small">идёт загрузка…</span>`;
-  const out = [];
-  if (r.status === "failed") out.push(b("retry", "Повторить"));
-  out.push(b("move", "Перенести"), b("now", "Опубликовать сейчас", "primary"), b("remove", "Снять", "link"));
+  const inflight = ["uploading", "processing", "publishing"].includes(r.status);
+  const cancel = `<button class="btn small danger" data-pact="cancel">Отменить</button>`;
+  if (r.status === "publishing") return `<span class="muted small">публикуется…</span>`;
+  if (inflight && (busy || !r.retry_local)) return cancel;
+  if (inflight) return `${b("now", "Опубликовать повторно", "primary")} ${cancel}`;
+  const out = [b("move", "Перенести")];
+  out.push(r.status === "failed" ? b("now", "Опубликовать повторно", "primary") : b("now", "Опубликовать сейчас", "primary"));
+  out.push(b("remove", "Снять", "link"));
   return out.join(" ");
 }
 
@@ -567,6 +591,7 @@ function pubAction(id, act, rows) {
   if (act === "remove") return confirmBox(`Снять «${r.hook || "клип " + r.clip}» с очереди? Вернуть можно позже.`, "Снять", () => go("remove", {}, "Снято с очереди"));
   if (act === "restore") return go("restore", {}, "Вернулось в очередь");
   if (act === "retry") return go("retry", {}, "Повторю при следующем проходе");
+  if (act === "cancel") return confirmBox(`Отменить загрузку «${r.hook || "клип " + r.clip}»? Reel вернётся в план на ближайший свободный слот.`, "Отменить загрузку", () => go("cancel", {}, "Загрузка отменена, Reel снова в плане"));
   if (act === "now") return confirmBox(`Опубликовать «${r.hook || "клип " + r.clip}» в Instagram прямо сейчас?`, "Опубликовать", () => go("now", {}, "Публикую…"), false);
   if (act === "move") {
     editing = true;

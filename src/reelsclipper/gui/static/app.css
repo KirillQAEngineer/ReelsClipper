@@ -210,3 +210,9 @@ ol.steps-guide li { margin-bottom: 6px; }
 .kv dd { margin: 0; }
 
 hr.sep { border: none; border-top: 1px solid var(--line); margin: 16px 0; }
+.pub-step { margin-top: 6px; max-width: 320px; }
+.pub-step .bar { margin-top: 4px; }
+.pub-error { margin-top: 6px; color: var(--bad); }
+.pub-error .muted { color: var(--muted); font-weight: 400; }
+.pub-error details { margin-top: 2px; }
+.pub-error code { font-size: 11px; color: var(--muted); word-break: break-word; }
