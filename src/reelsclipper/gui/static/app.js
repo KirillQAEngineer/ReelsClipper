@@ -571,9 +571,9 @@ function planActions(r, busy) {
   const cancel = `<button class="btn small danger" data-pact="cancel">Отменить</button>`;
   if (r.status === "publishing") return `<span class="muted small">публикуется…</span>`;
   if (inflight && (busy || !r.retry_local)) return cancel;
-  if (inflight) return `${b("now", "Повторить сейчас", "primary")} ${cancel}`;
+  if (inflight) return `${b("now", "Опубликовать повторно", "primary")} ${cancel}`;
   const out = [b("move", "Перенести")];
-  out.push(r.status === "failed" ? b("now", "Повторить сейчас", "primary") : b("now", "Опубликовать сейчас", "primary"));
+  out.push(r.status === "failed" ? b("now", "Опубликовать повторно", "primary") : b("now", "Опубликовать сейчас", "primary"));
   out.push(b("remove", "Снять", "link"));
   return out.join(" ");
 }
