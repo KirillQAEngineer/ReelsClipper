@@ -79,6 +79,9 @@ def test_create_container_upload_status_publish(tmp_path: Path) -> None:
     assert str(up.url).startswith("https://rupload.facebook.com/ig-api-upload/v23.0/c1")
     assert up.headers["Authorization"] == f"OAuth {TOKEN}"
     assert up.headers["offset"] == "0" and up.headers["file_size"] == "3000"
+    # rupload не принимает chunked: тело должно идти с Content-Length.
+    assert up.headers["Content-Length"] == "3000"
+    assert "Transfer-Encoding" not in up.headers
     assert up.read() == b"x" * 3000
 
     assert client.container_status("c1") == ("FINISHED", "Finished")
@@ -265,3 +268,41 @@ def test_upload_reports_progress(tmp_path: Path) -> None:
     client.upload("c1", reel)
     size = reel.stat().st_size
     assert seen[-1] == (size, size) and len(seen) == 3
+
+
+def test_upload_error_from_rupload_debug_info(tmp_path: Path) -> None:
+    reel = tmp_path / "reel.mp4"
+    reel.write_bytes(b"x" * 100)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        request.read()
+        return httpx.Response(
+            400,
+            json={
+                "debug_info": {
+                    "retriable": False,
+                    "type": "ProcessingFailedError",
+                    "message": "Request processing failed",
+                }
+            },
+        )
+
+    with pytest.raises(IgError) as err:
+        _client(handler).upload("c1", reel)
+    assert not isinstance(err.value, IgTransientError)
+    assert "ProcessingFailedError" in str(err.value)
+    assert "Request processing failed" in str(err.value)
+
+
+def test_upload_retriable_rupload_error_is_transient(tmp_path: Path) -> None:
+    reel = tmp_path / "reel.mp4"
+    reel.write_bytes(b"x" * 100)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        request.read()
+        return httpx.Response(
+            400, json={"debug_info": {"retriable": True, "type": "UploadError", "message": "x"}}
+        )
+
+    with pytest.raises(IgTransientError):
+        _client(handler).upload("c1", reel)

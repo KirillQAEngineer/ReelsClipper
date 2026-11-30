@@ -490,7 +490,14 @@ async function viewQueue() {
       <label class="switch small"><input type="checkbox" id="all" ${showAll ? "checked" : ""}><span>Показать опубликованные и снятые</span></label></div>
     <div id="plan" style="margin-top:12px"></div>`);
   document.getElementById("all").onchange = (ev) => { showAll = ev.target.checked; loadPlan(); };
-  current.onState = () => { renderSched(); if (STATE.busy || planInflight) loadPlan(); };
+  current.onState = () => {
+    renderSched();
+    // Перерисовываем и в момент, когда воркер публикации завершился: иначе строка
+    // остаётся с кнопками, заблокированными на время его работы.
+    const key = busyPubKey();
+    if (STATE.busy || planInflight || key !== lastBusyPubKey) loadPlan();
+    lastBusyPubKey = key;
+  };
   renderSched();
   await loadPlan();
 }
@@ -519,6 +526,15 @@ function renderSched() {
 }
 
 let planInflight = false;
+let lastBusyPubKey = "";
+
+function busyPubKey() {
+  return (STATE?.workers || [])
+    .filter((w) => w.op === "publish_now" && (w.status === "running" || w.status === "waiting"))
+    .map((w) => w.id + "")
+    .sort()
+    .join(",");
+}
 
 function pubProgress(r) {
   const p = r.progress;
@@ -572,8 +588,13 @@ function planActions(r, busy) {
   if (r.status === "publishing") return `<span class="muted small">публикуется…</span>`;
   if (inflight && (busy || !r.retry_local)) return cancel;
   if (inflight) return `${b("now", "Опубликовать повторно", "primary")} ${cancel}`;
+  if (r.status === "failed") {
+    // После любой ошибки повтор доступен всегда; занятость проверит сервер.
+    const free = (act, label, cls = "") => `<button class="btn small ${cls}" data-pact="${act}">${label}</button>`;
+    return [free("move", "Перенести"), free("now", "Опубликовать повторно", "primary"), free("remove", "Снять", "link")].join(" ");
+  }
   const out = [b("move", "Перенести")];
-  out.push(r.status === "failed" ? b("now", "Опубликовать повторно", "primary") : b("now", "Опубликовать сейчас", "primary"));
+  out.push(b("now", "Опубликовать сейчас", "primary"));
   out.push(b("remove", "Снять", "link"));
   return out.join(" ");
 }

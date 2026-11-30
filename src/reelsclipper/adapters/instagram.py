@@ -50,6 +50,14 @@ def raise_for_graph_error(response: httpx.Response) -> dict[str, Any]:
     except ValueError:
         body = None
     error = body.get("error") if isinstance(body, dict) else None
+    if not isinstance(error, dict) and isinstance(body, dict):
+        # rupload.facebook.com отвечает не {"error": ...}, а {"debug_info": ...}.
+        debug = body.get("debug_info")
+        if isinstance(debug, dict) and (response.status_code >= 400 or debug.get("message")):
+            error = {
+                "message": " ".join(str(debug.get(k)) for k in ("type", "message") if debug.get(k)),
+                "is_transient": bool(debug.get("retriable")),
+            }
     if response.status_code < 400 and not error:
         return body if isinstance(body, dict) else {}
     err: Mapping[str, Any] = error if isinstance(error, dict) else {}
@@ -255,6 +263,9 @@ class InstagramClient:
             "Authorization": f"OAuth {self.token}",
             "offset": "0",
             "file_size": str(size),
+            # Без Content-Length httpx шлёт поток как chunked, а rupload такое тело
+            # не принимает (503/400). С ним поток уходит обычным телом.
+            "Content-Length": str(size),
         }
         try:
             response = self._http.post(
