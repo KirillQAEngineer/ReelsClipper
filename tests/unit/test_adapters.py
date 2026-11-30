@@ -267,3 +267,18 @@ def test_speech_ratio_merges_overlaps() -> None:
     ratio = speech_ratio(tr, 100)
     assert 0.2 <= ratio <= 0.25
     assert speech_ratio(phrases_to_transcript([]), 100) == 0.0
+
+
+def test_faster_whisper_decodes_audio_with_locked_av(
+    landscape_video: SyntheticVideo, tmp_path: Path
+) -> None:
+    """Декодер faster-whisper совместим с версией av из uv.lock (без модели и сети).
+
+    faster-whisper 1.2.1 вызывает ``av.open(metadata_errors=...)``, которого нет в av 17+;
+    без ограничения ``av<17`` транскрипция падала на любой чистой установке.
+    """
+    from faster_whisper.audio import decode_audio
+
+    wav = FFmpeg().extract_wav(landscape_video.path, tmp_path / "a.wav")
+    samples = decode_audio(str(wav), sampling_rate=16000)
+    assert abs(len(samples) / 16000 - landscape_video.duration_s) < 0.5

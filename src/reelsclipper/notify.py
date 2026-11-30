@@ -1,12 +1,16 @@
 """Уведомления на ПК об успехе и ошибке задачи (FR-024, research.md R10).
 
-Основной путь: desktop-notifier с заголовком «ReelsClipper». Если система уведомлений
+Основной путь: desktop-notifier с заголовком «ReelsClipper». На macOS вместо него
+``osascript``: desktop-notifier там работает только из .app-бандла, а CLI запускается из
+терминала. Если система уведомлений
 недоступна, запись в лог и звуковой сигнал терминала. Отключается ``REELSCLIPPER_NOTIFY``.
 """
 
 from __future__ import annotations
 
 import asyncio
+import shutil
+import subprocess
 import sys
 from collections.abc import Callable
 
@@ -18,8 +22,30 @@ TITLE = "ReelsClipper"
 Notifier = Callable[[str, str], None]
 
 
+# Текст передаётся аргументами, а не подставляется в скрипт: кавычки в нём безопасны.
+OSASCRIPT = (
+    "on run argv\ndisplay notification (item 2 of argv) with title (item 1 of argv)\nend run"
+)
+
+
+def macos_notify(title: str, message: str) -> None:
+    """Уведомление macOS через osascript; бросает исключение при неудаче."""
+    osascript = shutil.which("osascript")
+    if osascript is None:
+        raise RuntimeError("osascript не найден")
+    subprocess.run(
+        [osascript, "-e", OSASCRIPT, title, message],
+        check=True,
+        capture_output=True,
+        timeout=10,
+    )
+
+
 def desktop_notify(title: str, message: str) -> None:
-    """Отправка через desktop-notifier; бросает исключение, если отправить нельзя."""
+    """Отправка в систему уведомлений; бросает исключение, если отправить нельзя."""
+    if sys.platform == "darwin":
+        macos_notify(title, message)
+        return
     from desktop_notifier import DesktopNotifier
 
     notifier = DesktopNotifier(app_name=TITLE)

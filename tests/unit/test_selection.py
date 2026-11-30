@@ -8,6 +8,7 @@ from reelsclipper.core.selection import (
     NotEnoughMoments,
     Scored,
     select_non_overlapping,
+    select_preferring,
     to_candidates,
 )
 from reelsclipper.core.windows import Window
@@ -83,4 +84,29 @@ def test_packing_when_greedy_leaves_holes() -> None:
 def test_packing_returns_max_possible() -> None:
     pool = [_s(t, 30, 50) for t in range(0, 100, 10)]
     chosen = select_non_overlapping(pool, k=5, min_s=30)
+    assert len(chosen) == 3 and _no_overlap(chosen)
+
+
+def _rated(start: float, length: float, llm: int, heur: int) -> Scored:
+    s = _s(start, length, round(0.6 * llm + 0.4 * heur), speech=True)
+    return Scored(s.window, s.score, heur, llm, s.reason, s.confidence)
+
+
+def test_preferring_keeps_llm_rated_over_unrated_neighbour() -> None:
+    """Окно без LLM с чистой эвристикой 82 не вытесняет пересекающееся оценённое (0,6·70+0,4·82)."""
+    rated = [_rated(0, 40, 70, 82), _rated(100, 40, 90, 60)]
+    unrated = [_s(5, 40, 82, speech=True), _s(200, 40, 50, speech=True)]
+    chosen = select_preferring(rated, unrated, k=3, min_s=30)
+    assert [c.start for c in sorted(chosen, key=lambda c: c.start)] == [0, 100, 200]
+    assert sum(c.llm_score is not None for c in chosen) == 2
+    plain = select_non_overlapping(rated + unrated, k=3, min_s=30)
+    assert any(c.start == 5 for c in plain)  # без предпочтения так и было
+
+
+def test_preferring_without_rated_and_fallback() -> None:
+    unrated = [_s(i * 50.0, 40, 50 + i, speech=True) for i in range(3)]
+    assert len(select_preferring([], unrated, k=3, min_s=30)) == 3
+    # оценённые занимают всё так, что остальным нет места: выбор по всем окнам
+    rated = [_rated(0, 140, 90, 90)]
+    chosen = select_preferring(rated, unrated, k=3, min_s=30)
     assert len(chosen) == 3 and _no_overlap(chosen)

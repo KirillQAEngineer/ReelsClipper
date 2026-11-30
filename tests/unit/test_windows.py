@@ -121,3 +121,14 @@ def test_build_windows_combines() -> None:
     assert any(w.has_speech for w in all_w) and any(not w.has_speech for w in all_w)
     empty = build_windows(Transcript(), signals, duration_s=100, min_s=10, max_s=20)
     assert empty and all(w.low_speech for w in empty)
+
+
+def test_grid_windows_dropped_where_there_is_speech() -> None:
+    """На участке с речью нет окон по сетке: они начинались бы посреди фразы (FR-010)."""
+    tr = _regular_transcript(n=10)  # речь 1–50 с, дальше тишина до 100 с
+    signals = Signals(loudness=[0.0] * 200, scene_cuts=[], speech_ratio=0.5)
+    windows = build_windows(tr, signals, duration_s=100, min_s=10, max_s=20)
+    silent = [w for w in windows if not w.has_speech]
+    assert silent, "тихий хвост ролика должен закрываться окнами без речи"
+    assert all(w.speech_ratio < 0.2 for w in silent)
+    assert all(w.start >= 40 for w in silent)

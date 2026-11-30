@@ -13,7 +13,7 @@ from reelsclipper.core.scoring import (
     make_reason,
     shortlist,
 )
-from reelsclipper.core.selection import Scored, select_non_overlapping, to_candidates
+from reelsclipper.core.selection import Scored, select_preferring, to_candidates
 from reelsclipper.core.windows import Window, build_windows
 from reelsclipper.models import (
     CandidateList,
@@ -101,7 +101,9 @@ def run(job: Job, ctx: StageContext) -> list[Path]:
     windows = build_windows(transcript, signals, source.duration_s, s.clip_min_s, s.clip_max_s)
     ctx.log.info("select.windows", STAGE, windows=len(windows), n_clips=n, k=k)
     pool, model = score_windows(windows, signals, n, ctx, source.language)
-    chosen = select_non_overlapping(pool, k, s.clip_min_s)
+    rated = [p for p in pool if p.llm_score is not None]
+    others = [p for p in pool if p.llm_score is None]
+    chosen = select_preferring(rated, others, k, s.clip_min_s)
     candidates = to_candidates(chosen, n, context={"settings": s})
     result = CandidateList.model_validate(
         {
