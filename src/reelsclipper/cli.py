@@ -17,7 +17,7 @@ from pydantic import ValidationError
 from rich.console import Console
 from rich.table import Table
 
-from reelsclipper import __version__
+from reelsclipper import __version__, osscheduler
 from reelsclipper.adapters.downloader import source_key
 from reelsclipper.config import Settings, load_settings
 from reelsclipper.core.publish_state import error_phrase
@@ -682,6 +682,7 @@ def ig_login(
     )
     if resumed:
         typer.echo(f"Очередь снята с паузы: {resumed} публикаций.")
+    _scheduler_hint(settings)
 
 
 @ig_app.command("status")
@@ -813,6 +814,7 @@ def queue_add(
             typer.echo("Задача уже в очереди.")
             return
         _print_plan(settings, store, added)
+    _scheduler_hint(settings)
 
 
 def _get_pub(store: Store, pub_id: int) -> Publication:
@@ -936,6 +938,7 @@ def publish_cmd(
     if not due:
         _fail("Укажи --due или используй queue now <PUB>", EXIT_ARGS)
     settings = _settings()
+    osscheduler.touch_stamp(settings.data_dir, _now())
     if not settings.db_path.exists():
         return
     with publish_lock(settings.publish_lock) as locked:
@@ -947,3 +950,83 @@ def publish_cmd(
                 _publisher(store, settings, log).run(_now())
             finally:
                 log.close()
+
+
+# --- фоновый планировщик (US3, research.md R8) -----------------------------------------
+
+scheduler_app = typer.Typer(help="Автозапуск публикации каждые 5 минут.", no_args_is_help=True)
+app.add_typer(scheduler_app, name="scheduler")
+KIND_LABELS = {
+    "launchd": "macOS LaunchAgent",
+    "systemd": "systemd user timer",
+    "schtasks": "Планировщик заданий Windows",
+}
+
+
+def _scheduler_plan(settings: Settings) -> osscheduler.Plan:
+    return osscheduler.render(
+        osscheduler.platform_kind(),
+        cmd=osscheduler.command(),
+        workdir=Path.cwd().resolve(),
+        data_dir=settings.data_dir,
+    )
+
+
+def _scheduler_hint(settings: Settings) -> None:
+    try:
+        if osscheduler.installed(_scheduler_plan(settings)):
+            return
+    except Exception:
+        return
+    typer.echo("Автозапуск публикации не установлен: reelsclipper scheduler install")
+
+
+@scheduler_app.command("install")
+def scheduler_install(
+    dry_run: bool = typer.Option(False, "--dry-run", help="Показать конфигурацию, не ставить."),
+) -> None:
+    """Запускать publish --due каждые 5 минут и при входе в систему."""
+    settings = _settings()
+    plan = _scheduler_plan(settings)
+    if dry_run:
+        typer.echo(osscheduler.dry_run_text(plan), nl=False)
+        return
+    settings.data_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        osscheduler.install(plan)
+    except osscheduler.SchedulerError as exc:
+        _fail(str(exc), EXIT_STAGE)
+    typer.echo(f"Автозапуск установлен ({KIND_LABELS[plan.kind]}): каждые 5 минут из {Path.cwd()}")
+
+
+@scheduler_app.command("uninstall")
+def scheduler_uninstall() -> None:
+    """Убрать автозапуск. Очередь остаётся, публиковать можно вручную."""
+    settings = _settings()
+    osscheduler.uninstall(_scheduler_plan(settings))
+    typer.echo("Автозапуск убран.")
+
+
+@scheduler_app.command("status")
+def scheduler_status() -> None:
+    """Установлен ли автозапуск, когда был последний проход, ближайшая публикация."""
+    settings = _settings()
+    plan = _scheduler_plan(settings)
+    on = osscheduler.installed(plan)
+    typer.echo(f"Автозапуск: {'установлен' if on else 'не установлен'} ({KIND_LABELS[plan.kind]})")
+    last = osscheduler.last_pass(settings.data_dir)
+    typer.echo(f"Последний проход: {_local(settings, last) if last else 'ещё не было'}")
+    nearest = None
+    if settings.db_path.exists():
+        with Store(settings.db_path) as store:
+            queued = store.list_publications((PublicationStatus.QUEUED,))
+            nearest = queued[0] if queued else None
+    if nearest is None:
+        typer.echo("Ближайшая публикация: очередь пуста")
+    else:
+        typer.echo(
+            f"Ближайшая публикация: {_local(settings, nearest.slot_at)} "
+            f"(№ {nearest.id}, клип {nearest.clip_index})"
+        )
+    if not on:
+        raise typer.Exit(EXIT_STAGE)

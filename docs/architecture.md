@@ -56,7 +56,16 @@ US2 публикация по расписанию (T025–T040) готова: `
 чему пора. Ошибки Graph API разведены: временные повторяются через 1 и 5 мин (3 попытки),
 код 190 ставит очередь на паузу до `ig login`, суточный лимит переносит Reel на следующий
 слот, остальное помечается ошибкой одной фразой. Токен вырезается из логов, отчётов,
-уведомлений и текстов ошибок. Дальше: US3 догон пропусков и установка планировщика ОС.
+уведомлений и текстов ошибок.
+
+US3 догон и автозапуск (T041–T046) готовы: `scheduler install` регистрирует
+`publish --due` каждые 5 минут в планировщике ОС (macOS LaunchAgent с `StartInterval=300`
+и `RunAtLoad`, Linux systemd user timer с `Persistent=true`, Windows `schtasks /SC MINUTE
+/MO 5`) с абсолютным путём к `reelsclipper` и запуском из папки с `.env`. Если ПК был
+выключен и слоты пропущены (слот старше 15 минут), первый пропущенный Reel выходит сразу,
+следующие через `REELSCLIPPER_CATCHUP_GAP_MIN` (60 мин), будущий план сдвигается так,
+чтобы в сутки было не больше публикаций, чем времён в `REELSCLIPPER_PUBLISH_TIMES`.
+Приостановленная очередь не догоняется до `ig login`. Дальше: Polish и приёмка на ПК.
 
 Решения: [`research.md`](../specs/002-instagram-publishing/research.md). Порядок реализации (51 задача, MVP = US1 подготовка Reels): [`tasks.md`](../specs/002-instagram-publishing/tasks.md).
 
@@ -86,6 +95,8 @@ src/reelsclipper/
   publisher.py    [002] очередь (queue_job, пауза), проход publish --due: блокировка
                       publish.lock, продление токена, восстановление, шаги R2, повторы
   secrets.py      [002] токен в keyring с фолбэком на .env, маскирование в логах
+  osscheduler.py  [002] автозапуск publish --due: plist launchd, systemd timer, schtasks;
+                      отметка последнего прохода publish.last
   config.py       [+] настройки REELSCLIPPER_* и .env, пороги длительности, только локальный Ollama
   models.py       [+] pydantic-модели data-model.md (Job, StageRun, SourceVideo, Transcript,
                       Signals, MomentCandidate, CandidateList, Clip, MetadataCheck, JobReport)
@@ -181,6 +192,7 @@ tests/
 | `reelsclipper queue [list] [--all] [--json]` | план публикаций в местном времени |
 | `reelsclipper queue move <№> <когда>` / `remove` / `restore` / `retry` / `now` | перенести, снять, вернуть, повторить, опубликовать сразу |
 | `reelsclipper publish --due` | один проход планировщика (его вызывает ОС каждые 5 минут) |
+| `reelsclipper scheduler install [--dry-run]` / `uninstall` / `status` | автозапуск публикации каждые 5 минут, последний проход, ближайшая публикация |
 | `reelsclipper doctor` | проверка ffmpeg (и libass), шрифта, Ollama, моделей, места |
 
 Настройки через переменные `REELSCLIPPER_*` или `.env` (папка задач, модели Whisper и
@@ -188,8 +200,8 @@ Ollama, уведомления). Ollama принимается только по
 
 Контракт команд публикации: [`contracts/cli.md`](../specs/002-instagram-publishing/contracts/cli.md).
 Код выхода 5: публиковать нельзя (аккаунт не подключён, доступ истёк, нет права).
-Лог проходов: `<data_dir>/publish.log`. Установка запуска по расписанию в ОС: US3, в
-работе. Графический интерфейс: будущая фича.
+Лог проходов: `<data_dir>/publish.log`, отметка последнего прохода `<data_dir>/publish.last`.
+Графический интерфейс: будущая фича.
 
 ## CI/CD
 
