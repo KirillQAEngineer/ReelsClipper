@@ -192,7 +192,7 @@ FR-023, FR-024).
 - [x] T065 [P] Обновить `docs/architecture.md`: статус «реализовано», фактическая структура `src/` и `tests/`, CI/CD из `.github/workflows/ci.yml`
 - [x] T066 [P] Обновить `README.md`: установка и запуск по quickstart.md, статус фичи 001, структура папок с `src/` и `tests/`, предупреждение о правах на ролики
 - [x] T067 Проверить покрытие `core/` ≥ 80% и зелёный CI (`ruff check`, `ruff format --check`, `mypy src`, `pytest`), дописать недостающие тесты в `tests/unit/`
-- [ ] T068 Пройти сценарии `specs/001-link-to-clips/quickstart.md` разделы 1–3 на ПК владельца и записать результаты SC-001, SC-004, SC-005 в `specs/001-link-to-clips/checklists/acceptance.md`
+- [x] T068 Пройти сценарии `specs/001-link-to-clips/quickstart.md` разделы 1–3 на ПК владельца и записать результаты SC-001, SC-004, SC-005 в `specs/001-link-to-clips/checklists/acceptance.md`
 
 ---
 
