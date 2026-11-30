@@ -103,6 +103,30 @@ def select_non_overlapping(
     return chosen
 
 
+def select_preferring(
+    preferred: list[Scored],
+    rest: list[Scored],
+    k: int,
+    min_s: float,
+    gap: float = MIN_GAP_S,
+) -> list[Scored]:
+    """Сначала окна из ``preferred`` (оценённые LLM), остальные только на свободные места.
+
+    Без этого окно без оценки LLM с чистой эвристикой обгоняет соседнее оценённое окно,
+    и оценка LLM до выбора не доходит. Если вместе всё равно меньше ``k``, выбор по всем.
+    """
+    if not preferred:
+        return select_non_overlapping(rest, k, min_s, gap)
+    chosen = select_non_overlapping(preferred, k, min_s, gap)
+    if len(chosen) < k:
+        chosen = _greedy(rest, k, gap, list(chosen))
+    if len(chosen) < k:
+        fallback = select_non_overlapping(preferred + rest, k, min_s, gap)
+        if len(fallback) > len(chosen):
+            chosen = fallback
+    return chosen
+
+
 def _best_k(pool: list[Scored], k: int, gap: float) -> list[Scored]:
     """Динамика по окнам, отсортированным по концу: до k непересекающихся окон.
 

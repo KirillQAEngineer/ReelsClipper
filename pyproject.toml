@@ -8,6 +8,8 @@ license = { text = "Proprietary" }
 dependencies = [
     "yt-dlp>=2025.1.1",
     "faster-whisper>=1.1.0",
+    # faster-whisper 1.2.1 зовёт av.open(metadata_errors=...), в av 17+ этого аргумента нет
+    "av>=11,<17",
     "ollama>=0.4.0",
     "opencv-python-headless>=4.10",
     "numpy>=1.26",

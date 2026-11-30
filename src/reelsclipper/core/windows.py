@@ -212,8 +212,16 @@ def build_windows(
     min_s: float,
     max_s: float,
 ) -> list[Window]:
-    """Окна по фразам плюс окна по паузам/сценам, чтобы закрыть участки без речи."""
+    """Окна по фразам плюс окна по паузам/сценам, чтобы закрыть участки без речи.
+
+    Окно по сетке или сцене берётся, только если речи в нём меньше ``LOW_SPEECH_RATIO``:
+    иначе оно начинается посреди фразы и вытесняет окна по границам фраз (FR-010).
+    """
     speech = build_speech_windows(transcript, duration_s, min_s, max_s)
     words = [w for p in split_phrases(transcript) for w in p.words]
-    silent = build_silent_windows(signals, duration_s, min_s, max_s, words)
+    silent = [
+        w
+        for w in build_silent_windows(signals, duration_s, min_s, max_s, words)
+        if w.speech_ratio < LOW_SPEECH_RATIO
+    ]
     return speech + silent
