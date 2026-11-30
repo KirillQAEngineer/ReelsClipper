@@ -23,6 +23,7 @@ from reelsclipper.stages import (
     atomic_write_json,
     download,
     metadata,
+    prepare,
     read_json,
     relative_outputs,
     render,
@@ -37,6 +38,7 @@ STAGE_FUNCS: dict[Stage, StageFn] = {
     Stage.SELECT: select.run,
     Stage.RENDER: render.run,
     Stage.METADATA: metadata.run,
+    Stage.PREPARE: prepare.run,
     Stage.REPORT: report.run,
 }
 LABELS = {
@@ -45,6 +47,7 @@ LABELS = {
     Stage.SELECT: "Выбор моментов",
     Stage.RENDER: "Нарезка",
     Stage.METADATA: "Метаданные",
+    Stage.PREPARE: "Подготовка",
     Stage.REPORT: "Отчёт",
 }
 INTERRUPTED = "Прервано"

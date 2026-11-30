@@ -27,9 +27,9 @@ def test_run_success_prints_progress_and_clips_path(
     result = runner.invoke(app, ["run", URL])
     assert result.exit_code == 0, result.output
     lines = result.stdout.strip().splitlines()
-    assert [ln[:5] for ln in lines[:6]] == [f"[{k}/6]" for k in range(1, 7)]
-    assert lines[0].startswith("[1/6] Загрузка ........ готово (")
-    assert lines[2].startswith("[3/6] Выбор моментов .. готово (5 из 8 кандидатов)")
+    assert [ln[:5] for ln in lines[:7]] == [f"[{k}/7]" for k in range(1, 8)]
+    assert lines[0].startswith("[1/7] Загрузка ........ готово (")
+    assert lines[2].startswith("[3/7] Выбор моментов .. готово (5 из 8 кандидатов)")
     last = lines[-1]
     assert last.startswith("Готово за ")
     clips = Path(last.split("Клипы: ", 1)[1])
@@ -107,7 +107,7 @@ def test_run_stage_error_exit_1_one_phrase(
     err = result.stderr.strip()
     assert "\n" not in err
     assert err == "Ошибка этапа анализ: модель Whisper не загрузилась"
-    assert result.stdout.startswith("[1/6] Загрузка")
+    assert result.stdout.startswith("[1/7] Загрузка")
 
 
 def test_run_bad_config_exit_2(

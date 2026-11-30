@@ -125,3 +125,60 @@ def test_load_settings_overrides_ignore_none(tmp_path: Path) -> None:
     s = load_settings(jobs_dir=tmp_path, whisper_model=None)
     assert s.jobs_dir == tmp_path
     assert s.whisper_model == "small"
+
+
+# --- Публикация (фича 002, data-model.md › Schedule) -------------------------------
+
+
+def test_publish_defaults() -> None:
+    s = Settings()
+    assert s.publish_times == ["18:00"]
+    assert s.catchup_gap_min == 60
+    assert s.auto_queue is False
+    assert s.hashtags == []
+    assert s.ig_api_version == "v23.0"
+    assert s.ig_access_token is None
+    assert s.tz.key == s.timezone
+    assert s.publish_lock == s.data_dir / "publish.lock"
+
+
+def test_publish_times_parsed_and_sorted(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("REELSCLIPPER_PUBLISH_TIMES", "20:30, 9:05")
+    s = Settings()
+    assert s.publish_times == ["09:05", "20:30"]
+    assert [t.hour for t in s.slot_times] == [9, 20]
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["8:00,9:00,10:00,11:00", "18:00,18:00", "25:00", "18-00", ""],
+)
+def test_publish_times_rejected(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
+    monkeypatch.setenv("REELSCLIPPER_PUBLISH_TIMES", value)
+    with pytest.raises(ValidationError):
+        Settings()
+
+
+def test_catchup_gap_minimum(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("REELSCLIPPER_CATCHUP_GAP_MIN", "10")
+    with pytest.raises(ValidationError):
+        Settings()
+
+
+def test_hashtags_normalized(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("REELSCLIPPER_HASHTAGS", "#Reels, Подкаст ,reels, мой тег")
+    assert Settings().hashtags == ["reels", "подкаст", "мой_тег"]
+
+
+def test_unknown_timezone_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("REELSCLIPPER_TIMEZONE", "Mars/Olympus")
+    with pytest.raises(ValidationError):
+        Settings()
+
+
+def test_token_is_secret(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("REELSCLIPPER_IG_ACCESS_TOKEN", "IGAAsecret123")
+    s = Settings()
+    assert s.ig_access_token is not None
+    assert s.ig_access_token.get_secret_value() == "IGAAsecret123"
+    assert "IGAAsecret123" not in repr(s)

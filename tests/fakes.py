@@ -111,3 +111,161 @@ class FakeLLM:
             hook="?" in text or "!" in text,
             complete=text.rstrip().endswith((".", "!", "?")),
         )
+
+
+# --- Фича 002 ----------------------------------------------------------------------
+
+
+@dataclass
+class FakeCaptionLLM(FakeLLM):
+    """``FakeLLM`` с генерацией описания: ``caption_reply`` отдаётся как разобранный JSON.
+
+    ``caption_reply=None`` значит пустой ответ (модель не справилась).
+    """
+
+    caption_reply: dict[str, Any] | None = field(
+        default_factory=lambda: {
+            "hook": "Главная ошибка новичков",
+            "caption": "Почему большинство бросает уже в первый месяц и как этого избежать.",
+            "hashtags": ["спорт", "мотивация", "советы"],
+        }
+    )
+    caption_calls: int = 0
+
+    def caption(self, text: str, language: Language | None = None) -> dict[str, Any] | None:
+        if not self.is_available:
+            return None
+        self.caption_calls += 1
+        return dict(self.caption_reply) if self.caption_reply is not None else None
+
+
+# Точки, в которых FakeInstagram может «упасть» (research.md R9, SC-003).
+IG_FAIL_POINTS = (
+    "create",  # до создания контейнера
+    "after_create",  # контейнер создан, ответ потерян
+    "upload",  # во время загрузки файла
+    "status",  # при опросе статуса
+    "publish",  # до media_publish
+    "after_publish",  # Reel опубликован, ответ потерян
+)
+
+
+@dataclass
+class FakeInstagram:
+    """Фейковый Graph API: журнал вызовов, контейнеры, медиа и внедрение сбоев.
+
+    ``fail[point] = исключение`` срабатывает один раз в точке из ``IG_FAIL_POINTS``.
+    ``processing_polls`` раз подряд контейнер отвечает ``IN_PROGRESS``.
+    """
+
+    user_id: str = "17841400000000000"
+    username: str = "kirill_reels"
+    account_type: str = "MEDIA_CREATOR"
+    quota_used: int = 0
+    quota_total: int = 100
+    processing_polls: int = 0
+    fail: dict[str, Exception] = field(default_factory=dict)
+    auth_error: Exception | None = None
+    calls: list[tuple[str, Any]] = field(default_factory=list)
+    containers: dict[str, dict[str, Any]] = field(default_factory=dict)
+    media: list[dict[str, Any]] = field(default_factory=list)
+    refreshed: int = 0
+
+    def _maybe_fail(self, point: str) -> None:
+        exc = self.fail.pop(point, None)
+        if exc is not None:
+            raise exc
+
+    def _auth(self) -> None:
+        if self.auth_error is not None:
+            raise self.auth_error
+
+    def me(self) -> dict[str, Any]:
+        self._auth()
+        self.calls.append(("me", None))
+        return {
+            "user_id": self.user_id,
+            "username": self.username,
+            "account_type": self.account_type,
+        }
+
+    def refresh_token(self) -> tuple[str, int]:
+        self._auth()
+        self.refreshed += 1
+        self.calls.append(("refresh", None))
+        return (f"IGAArefreshed{self.refreshed}", 60 * 24 * 3600)
+
+    def publishing_limit(self) -> tuple[int, int]:
+        self._auth()
+        self.calls.append(("limit", None))
+        return (self.quota_used, self.quota_total)
+
+    def create_reel_container(self, caption: str, thumb_offset_ms: int) -> str:
+        self._auth()
+        self._maybe_fail("create")
+        cid = f"c{len(self.containers) + 1}"
+        self.containers[cid] = {
+            "caption": caption,
+            "thumb_offset_ms": thumb_offset_ms,
+            "status": "IN_PROGRESS",
+            "uploaded": False,
+            "polls": 0,
+        }
+        self.calls.append(("create", cid))
+        self._maybe_fail("after_create")
+        return cid
+
+    def upload(self, container_id: str, path: Path) -> None:
+        self._auth()
+        self._maybe_fail("upload")
+        if not path.exists():
+            raise FileNotFoundError(path)
+        self.containers[container_id]["uploaded"] = True
+        self.containers[container_id]["size"] = path.stat().st_size
+        self.calls.append(("upload", container_id))
+
+    def container_status(self, container_id: str) -> tuple[str, str]:
+        self._auth()
+        self._maybe_fail("status")
+        c = self.containers[container_id]
+        self.calls.append(("status", container_id))
+        if c["status"] == "IN_PROGRESS" and c["uploaded"]:
+            c["polls"] += 1
+            if c["polls"] > self.processing_polls:
+                c["status"] = "FINISHED"
+        return (c["status"], "")
+
+    def publish(self, container_id: str) -> str:
+        self._auth()
+        self._maybe_fail("publish")
+        c = self.containers[container_id]
+        if c["status"] != "FINISHED":
+            raise AssertionError(f"publish контейнера в статусе {c['status']}")
+        media_id = f"18{len(self.media) + 1:015d}"
+        c["status"] = "PUBLISHED"
+        c["media_id"] = media_id
+        self.media.append(
+            {
+                "id": media_id,
+                "caption": c["caption"],
+                "permalink": f"https://www.instagram.com/reel/R{len(self.media) + 1}/",
+                "timestamp": "2026-12-01T15:00:00+0000",
+            }
+        )
+        self.quota_used += 1
+        self.calls.append(("publish", container_id))
+        self._maybe_fail("after_publish")
+        return media_id
+
+    def permalink(self, media_id: str) -> str:
+        self._auth()
+        return next(m["permalink"] for m in self.media if m["id"] == media_id)
+
+    def recent_media(self, limit: int = 25) -> list[dict[str, Any]]:
+        self._auth()
+        self.calls.append(("recent", limit))
+        return list(reversed(self.media))[:limit]
+
+    @property
+    def published_count(self) -> int:
+        return sum(1 for name, _ in self.calls if name == "publish")

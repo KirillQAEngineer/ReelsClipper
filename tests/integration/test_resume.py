@@ -128,7 +128,7 @@ def test_cli_rerun_continues_then_reports_ready(
     second = runner.invoke(app, ["run", "https://www.youtube.com/watch?v=fakeVideo42"])
     assert second.exit_code == 0, second.output
     assert "Продолжаю задачу" in second.stdout and "«нарезка»" in second.stdout
-    assert "[1/6]" not in second.stdout
+    assert "[1/7]" not in second.stdout
     assert adapters.downloader.downloads == 1
     clips_path = second.stdout.strip().splitlines()[-1].split("Клипы: ", 1)[1]
 

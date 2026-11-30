@@ -38,9 +38,11 @@ def test_stage_order() -> None:
         "select",
         "render",
         "metadata",
+        "prepare",
         "report",
     ]
     assert Stage.RENDER.order == 3
+    assert Stage.PREPARE.order == Stage.METADATA.order + 1
 
 
 # --- Job ---------------------------------------------------------------------------

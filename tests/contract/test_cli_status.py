@@ -50,6 +50,7 @@ def test_status_of_failed_job(
         "select",
         "render",
         "metadata",
+        "prepare",
         "report",
     ]
     assert data["stages"][0]["status"] == "done" and data["stages"][0]["started_at"]
@@ -86,7 +87,7 @@ def test_stage_requires_previous_and_force(
     adapters.transcriber.transcribe = real
     ok = runner.invoke(app, ["stage", "analyze", "last"])
     assert ok.exit_code == 0, ok.output
-    assert ok.stdout.startswith("[2/6] Анализ")
+    assert ok.stdout.startswith("[2/7] Анализ")
 
     again = runner.invoke(app, ["stage", "analyze", "last"])
     assert again.exit_code == 0 and "уже готов" in again.stdout

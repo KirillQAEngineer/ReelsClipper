@@ -31,7 +31,7 @@ def waiting_job(
     result = runner.invoke(app, ["run", URL, "--pick"])
     assert result.exit_code == 3, result.output
     assert "Задача ждёт выбора моментов: reelsclipper pick" in result.stdout
-    assert "[3/6]" not in result.stdout  # этап выбора не завершён
+    assert "[3/7]" not in result.stdout  # этап выбора не завершён
     with Store(Path(cli_env["REELSCLIPPER_DATA_DIR"]) / "reelsclipper.db") as store:
         job = store.last_job()
         assert job is not None and job.status == JobStatus.WAITING_SELECTION

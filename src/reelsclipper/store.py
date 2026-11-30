@@ -1,7 +1,8 @@
-"""Хранилище задач и статусов этапов: SQLite через stdlib ``sqlite3`` в режиме WAL.
+"""Хранилище задач, этапов и публикаций: SQLite через stdlib ``sqlite3`` в режиме WAL.
 
 Этап считается готовым, только если в БД он ``done`` и все его выходы существуют на диске
-(research.md R9). Выходы хранятся относительно ``job_dir``.
+(research.md R9 фичи 001). Выходы хранятся относительно ``job_dir``. Время хранится строкой
+ISO 8601 в UTC, поэтому сравнение строк в SQL совпадает со сравнением моментов времени.
 """
 
 from __future__ import annotations
@@ -11,15 +12,19 @@ import secrets
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from reelsclipper.models import (
     STAGES,
+    IgAccount,
+    IgAccountStatus,
     Job,
     JobMode,
     JobStatus,
+    Publication,
+    PublicationStatus,
     Stage,
     StageRun,
     StageStatus,
@@ -51,7 +56,58 @@ CREATE TABLE IF NOT EXISTS stages (
     error       TEXT,
     PRIMARY KEY (job_id, stage)
 );
+CREATE TABLE IF NOT EXISTS ig_account (
+    id               INTEGER PRIMARY KEY CHECK (id = 1),
+    ig_user_id       TEXT NOT NULL,
+    username         TEXT NOT NULL,
+    account_type     TEXT NOT NULL,
+    token_issued_at  TEXT NOT NULL,
+    token_expires_at TEXT NOT NULL,
+    status           TEXT NOT NULL,
+    last_warned_at   TEXT
+);
+CREATE TABLE IF NOT EXISTS publications (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    job_id          TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+    clip_index      INTEGER NOT NULL,
+    slot_at         TEXT NOT NULL,
+    status          TEXT NOT NULL,
+    attempts        INTEGER NOT NULL DEFAULT 0,
+    next_attempt_at TEXT,
+    started_at      TEXT,
+    container_id    TEXT,
+    media_id        TEXT,
+    permalink       TEXT,
+    published_at    TEXT,
+    caught_up       INTEGER NOT NULL DEFAULT 0,
+    error           TEXT,
+    queued_at       TEXT NOT NULL,
+    updated_at      TEXT NOT NULL,
+    UNIQUE (job_id, clip_index)
+);
+CREATE INDEX IF NOT EXISTS publications_slot ON publications(status, slot_at);
 """
+
+# Версия схемы (PRAGMA user_version): 1 = фича 001, 2 = фича 002 (этап prepare, публикации).
+SCHEMA_VERSION = 2
+INFLIGHT = (
+    PublicationStatus.UPLOADING,
+    PublicationStatus.PROCESSING,
+    PublicationStatus.PUBLISHING,
+)
+_PUB_FIELDS = (
+    "slot_at",
+    "status",
+    "attempts",
+    "next_attempt_at",
+    "started_at",
+    "container_id",
+    "media_id",
+    "permalink",
+    "published_at",
+    "caught_up",
+    "error",
+)
 
 # Разрешённые переходы статуса задачи (data-model.md › Job, «Переходы статуса»).
 JOB_TRANSITIONS: dict[JobStatus, frozenset[JobStatus]] = {
@@ -85,7 +141,7 @@ def new_job_id(now: datetime | None = None) -> str:
 
 
 def _dt(value: datetime | None) -> str | None:
-    return value.isoformat() if value is not None else None
+    return value.astimezone(UTC).isoformat() if value is not None else None
 
 
 class Store:
@@ -97,6 +153,24 @@ class Store:
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.execute("PRAGMA foreign_keys=ON")
         self._conn.executescript(SCHEMA)
+        self._migrate()
+
+    def _migrate(self) -> None:
+        """Догоняет базу старой версии: у задач появляются строки новых этапов.
+
+        Новый этап получает ``pending``; готовые задачи остаются ``done``, этап можно
+        выполнить командой ``stage`` (data-model.md фичи 002 › Stage).
+        """
+        version = self._conn.execute("PRAGMA user_version").fetchone()[0]
+        if version >= SCHEMA_VERSION:
+            return
+        with self._tx() as c:
+            for (job_id,) in c.execute("SELECT id FROM jobs").fetchall():
+                c.executemany(
+                    "INSERT OR IGNORE INTO stages (job_id, stage, status) VALUES (?, ?, ?)",
+                    [(job_id, st.value, StageStatus.PENDING.value) for st in STAGES],
+                )
+            c.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
     def close(self) -> None:
         self._conn.close()
@@ -292,7 +366,139 @@ class Store:
                 return stage
         return None
 
+    # --- аккаунт Instagram -----------------------------------------------------------
+
+    def get_account(self) -> IgAccount | None:
+        row = self._row("SELECT * FROM ig_account WHERE id = 1")
+        if row is None:
+            return None
+        return IgAccount.model_validate({k: v for k, v in dict(row).items() if k != "id"})
+
+    def upsert_account(self, account: IgAccount) -> IgAccount:
+        account = IgAccount.model_validate(account.model_dump())
+        with self._tx() as c:
+            c.execute(
+                "INSERT INTO ig_account (id, ig_user_id, username, account_type,"
+                " token_issued_at, token_expires_at, status, last_warned_at)"
+                " VALUES (1, ?, ?, ?, ?, ?, ?, ?)"
+                " ON CONFLICT(id) DO UPDATE SET ig_user_id=excluded.ig_user_id,"
+                " username=excluded.username, account_type=excluded.account_type,"
+                " token_issued_at=excluded.token_issued_at,"
+                " token_expires_at=excluded.token_expires_at, status=excluded.status,"
+                " last_warned_at=excluded.last_warned_at",
+                (
+                    account.ig_user_id,
+                    account.username,
+                    account.account_type.value,
+                    _dt(account.token_issued_at),
+                    _dt(account.token_expires_at),
+                    account.status.value,
+                    _dt(account.last_warned_at),
+                ),
+            )
+        return account
+
+    def update_account(self, **fields: Any) -> IgAccount:
+        current = self.get_account()
+        if current is None:
+            raise StoreError("Instagram не подключён: reelsclipper ig login")
+        return self.upsert_account(current.model_copy(update=fields))
+
+    def delete_account(self) -> None:
+        with self._tx() as c:
+            c.execute("DELETE FROM ig_account")
+
+    def set_account_status(self, status: IgAccountStatus) -> IgAccount:
+        return self.update_account(status=status)
+
+    # --- публикации -------------------------------------------------------------------
+
+    def add_publications(self, job_id: str, slots: list[tuple[int, datetime]]) -> list[Publication]:
+        """Ставит клипы задачи в очередь; уже стоящие клипы не добавляются (FR-019)."""
+        now = _dt(utcnow())
+        added: list[Publication] = []
+        with self._tx() as c:
+            for clip_index, slot_at in slots:
+                cur = c.execute(
+                    "INSERT OR IGNORE INTO publications (job_id, clip_index, slot_at, status,"
+                    " queued_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+                    (job_id, clip_index, _dt(slot_at), PublicationStatus.QUEUED.value, now, now),
+                )
+                if cur.rowcount:
+                    added.append(self._pub(self._one_pub(c, cur.lastrowid)))
+        return added
+
+    def get_publication(self, pub_id: int) -> Publication:
+        row = self._row("SELECT * FROM publications WHERE id = ?", pub_id)
+        if row is None:
+            raise StoreError(f"Публикация не найдена: {pub_id}")
+        return self._pub(row)
+
+    def job_publications(self, job_id: str) -> list[Publication]:
+        rows = self._conn.execute(
+            "SELECT * FROM publications WHERE job_id = ? ORDER BY clip_index", (job_id,)
+        ).fetchall()
+        return [self._pub(r) for r in rows]
+
+    def list_publications(
+        self, statuses: tuple[PublicationStatus, ...] | None = None
+    ) -> list[Publication]:
+        """Публикации по времени слота; без ``statuses`` все."""
+        if statuses:
+            marks = ",".join("?" * len(statuses))
+            rows = self._conn.execute(
+                f"SELECT * FROM publications WHERE status IN ({marks}) ORDER BY slot_at, id",
+                [s.value for s in statuses],
+            ).fetchall()
+        else:
+            rows = self._conn.execute("SELECT * FROM publications ORDER BY slot_at, id").fetchall()
+        return [self._pub(r) for r in rows]
+
+    def due_publications(self, now: datetime) -> list[Publication]:
+        """В очереди, слот наступил и пауза перед повтором прошла."""
+        ts = _dt(now)
+        rows = self._conn.execute(
+            "SELECT * FROM publications WHERE status = ? AND slot_at <= ?"
+            " AND (next_attempt_at IS NULL OR next_attempt_at <= ?) ORDER BY slot_at, id",
+            (PublicationStatus.QUEUED.value, ts, ts),
+        ).fetchall()
+        return [self._pub(r) for r in rows]
+
+    def inflight_publications(self) -> list[Publication]:
+        """Публикации, прерванные посреди процесса (research.md R9)."""
+        return self.list_publications(INFLIGHT)
+
+    def update_publication(self, pub_id: int, **fields: Any) -> Publication:
+        unknown = set(fields) - set(_PUB_FIELDS)
+        if unknown:
+            raise StoreError(f"Нельзя менять поля публикации: {sorted(unknown)}")
+        current = self.get_publication(pub_id)
+        updated = Publication.model_validate(
+            current.model_copy(update=fields | {"updated_at": utcnow()}).model_dump()
+        )
+        values = [
+            _dt(v) if isinstance(v, datetime) else v.value if hasattr(v, "value") else v
+            for v in (getattr(updated, f) for f in (*_PUB_FIELDS, "updated_at"))
+        ]
+        sets = ", ".join(f"{f}=?" for f in (*_PUB_FIELDS, "updated_at"))
+        with self._tx() as c:
+            c.execute(f"UPDATE publications SET {sets} WHERE id=?", (*values, pub_id))
+        return updated
+
     # --- служебное ------------------------------------------------------------------
+
+    @staticmethod
+    def _one_pub(c: sqlite3.Connection, pub_id: int | None) -> sqlite3.Row:
+        row: sqlite3.Row = c.execute(
+            "SELECT * FROM publications WHERE id = ?", (pub_id,)
+        ).fetchone()
+        return row
+
+    @staticmethod
+    def _pub(row: sqlite3.Row) -> Publication:
+        data = dict(row)
+        data["caught_up"] = bool(data["caught_up"])
+        return Publication.model_validate(data)
 
     def _row(self, sql: str, *params: object) -> sqlite3.Row | None:
         row: sqlite3.Row | None = self._conn.execute(sql, params).fetchone()
