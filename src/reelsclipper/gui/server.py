@@ -346,7 +346,9 @@ def make_app(ctx: GuiContext) -> Bottle:
             "type": TYPE_LABELS.get(acc.account_type.value, acc.account_type.value),
             "status": acc.status.value,
             "expires_at": acc.token_expires_at,
-            "expires_local": f"{acc.token_expires_at.astimezone(settings.tz):%d.%m.%Y}",
+            "expires_local": "бессрочно"
+            if services.never_expires(acc)
+            else f"{acc.token_expires_at.astimezone(settings.tz):%d.%m.%Y}",
             "expired": acc.token_expires_at <= ctx.now(),
         }
 
@@ -786,14 +788,18 @@ def make_app(ctx: GuiContext) -> Bottle:
     @app.post("/api/ig/login")
     @api
     def ig_login() -> dict[str, Any]:
-        token = str(body().get("token") or "")
+        data = body()
+        token = str(data.get("token") or "")
+        ig_user_id = str(data.get("ig_user_id") or "") or None
         settings = ctx.settings()
         try:
-            account, resumed = services.ig_login(settings, token, ctx.client_factory, ctx.now())
+            account, resumed = services.ig_login(
+                settings, token, ctx.client_factory, ctx.now(), ig_user_id
+            )
         except ServiceError as exc:
             status = 422 if exc.code == 2 else 401 if exc.field == "token" else 502
             raise ApiError(status, exc.message, exc.field, exc.code) from None
-        del token
+        del token, data
         return {"account": account_view(settings), "resumed": resumed, "username": account.username}
 
     @app.post("/api/ig/logout")

@@ -19,6 +19,7 @@ from typing import Any, Literal
 from pydantic import ValidationError
 
 from reelsclipper import osscheduler
+from reelsclipper.adapters.instagram import IgAccountNotFound
 from reelsclipper.config import Settings
 from reelsclipper.core.publish_state import error_phrase
 from reelsclipper.core.schedule import ScheduleError, parse_when
@@ -46,6 +47,8 @@ EXIT_PUBLISH = 5
 
 TYPE_LABELS = {"BUSINESS": "Business", "MEDIA_CREATOR": "Creator"}
 TOKEN_DAYS = 60  # токен из панели Meta живёт 60 дней (002 research.md R11)
+# Бессрочный ключ (системный пользователь бизнес-портфеля): срок «через 10 лет».
+NEVER_DAYS = 3650
 QUEUE_LABELS = {
     "queued": "в очереди",
     "uploading": "загрузка",
@@ -102,25 +105,36 @@ def resolve_job(store: Store, ref: str) -> Job:
 
 
 def ig_login(
-    settings: Settings, token: str, client_factory: ClientFactory, now: datetime
+    settings: Settings,
+    token: str,
+    client_factory: ClientFactory,
+    now: datetime,
+    ig_user_id: str | None = None,
 ) -> tuple[IgAccount, int]:
     """Проверяет токен через ``GET /me``, кладёт его в хранилище секретов.
 
+    ``ig_user_id`` нужен только ключу через Facebook Login, если по нему не найти аккаунт.
     Возвращает аккаунт и число публикаций, снятых с паузы.
     """
     token = (token or "").strip()
     if not token:
         raise ServiceError("Токен пустой", EXIT_ARGS, "token")
+    ig_user_id = (ig_user_id or "").strip() or None
+    if ig_user_id is not None and not ig_user_id.isdigit():
+        raise ServiceError("ID аккаунта Instagram состоит из цифр", EXIT_ARGS, "ig_user_id")
     remember(token)
-    client = client_factory(settings, token)
+    client = client_factory(settings, token, ig_user_id)
     try:
         me = client.me()
     except IgAuthError as exc:
         raise ServiceError(
             f"Токен не подошёл: {error_phrase(exc)}", EXIT_PUBLISH, "token"
         ) from None
+    except IgAccountNotFound as exc:
+        raise ServiceError(str(exc), EXIT_ARGS, "ig_user_id") from None
     except IgError as exc:
         raise ServiceError(f"Instagram не ответил: {error_phrase(exc)}", EXIT_STAGE) from None
+    expires_in = _token_expires_in(client)
     username = str(me.get("username") or "")
     kind = str(me.get("account_type") or "")
     if kind not in TYPE_LABELS:
@@ -143,12 +157,35 @@ def ig_login(
         username=username,
         account_type=IgAccountType(kind),
         token_issued_at=now,
-        token_expires_at=now + timedelta(days=TOKEN_DAYS),
+        token_expires_at=now
+        + (
+            timedelta(days=NEVER_DAYS)
+            if expires_in == 0
+            else timedelta(seconds=expires_in)
+            if expires_in
+            else timedelta(days=TOKEN_DAYS)
+        ),
     )
     with Store(settings.db_path) as store:
         store.upsert_account(account)
         resumed = resume_queue(store)
     return account, resumed
+
+
+def _token_expires_in(client: Any) -> int | None:
+    """Срок ключа от клиента, если тот его знает (ключи через Facebook Login)."""
+    probe = getattr(client, "token_expires_in", None)
+    if probe is None:
+        return None
+    try:
+        value = probe()
+    except IgError:
+        return None
+    return value if isinstance(value, int) and value >= 0 else None
+
+
+def never_expires(account: IgAccount) -> bool:
+    return account.token_expires_at - account.token_issued_at >= timedelta(days=NEVER_DAYS - 1)
 
 
 def ig_logout(settings: Settings) -> int:

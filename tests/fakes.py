@@ -173,6 +173,7 @@ class FakeInstagram:
     containers: dict[str, dict[str, Any]] = field(default_factory=dict)
     media: list[dict[str, Any]] = field(default_factory=list)
     refreshed: int = 0
+    expires_in: int | None = None  # срок ключа Facebook Login: 0 бессрочный, None неизвестно
 
     def _maybe_fail(self, point: str) -> None:
         exc = self.fail.pop(point, None)
@@ -185,12 +186,16 @@ class FakeInstagram:
 
     def me(self) -> dict[str, Any]:
         self._auth()
+        self._maybe_fail("me")
         self.calls.append(("me", None))
         return {
             "user_id": self.user_id,
             "username": self.username,
             "account_type": self.account_type,
         }
+
+    def token_expires_in(self) -> int | None:
+        return self.expires_in
 
     def refresh_token(self) -> tuple[str, int]:
         self._auth()

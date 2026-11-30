@@ -1,4 +1,4 @@
-"""Instagram API with Instagram Login (research.md R1, R2, R10, R12 фичи 002).
+"""Instagram API: Instagram Login (graph.instagram.com) и Facebook Login (graph.facebook.com).
 
 Узкий клиент на ``httpx``: профиль, контейнер Reel, загрузка файла с ПК (resumable upload,
 без хостинга), статус обработки, публикация, ссылка, свежие медиа, суточный лимит и
@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import time
 from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import Any
@@ -18,15 +19,20 @@ from reelsclipper.errors import IgAuthError, IgError, IgQuotaError, IgTransientE
 from reelsclipper.secrets import mask
 
 __all__ = [
+    "IgAccountNotFound",
     "IgAuthError",
     "IgError",
     "IgQuotaError",
     "IgTransientError",
     "InstagramClient",
+    "is_facebook_token",
     "raise_for_graph_error",
 ]
 
 GRAPH_HOST = "https://graph.instagram.com"
+# Ключи «Instagram API через Facebook Login» (EAA…, в том числе бессрочный ключ системного
+# пользователя бизнес-портфеля) работают только через graph.facebook.com.
+FB_GRAPH_HOST = "https://graph.facebook.com"
 UPLOAD_HOST = "https://rupload.facebook.com"
 REQUEST_TIMEOUT_S = 30.0
 UPLOAD_TIMEOUT_S = 600.0
@@ -64,6 +70,15 @@ def raise_for_graph_error(response: httpx.Response) -> dict[str, Any]:
     raise IgError(text, code, subcode)
 
 
+class IgAccountNotFound(IgError):
+    """По ключу Facebook Login не определить аккаунт Instagram: нужен его ID."""
+
+
+def is_facebook_token(token: str) -> bool:
+    """Ключ выдан через Facebook Login (а не «Instagram API with Instagram login»)."""
+    return token.strip().startswith("EAA")
+
+
 def _chunks(path: Path) -> Iterator[bytes]:
     with path.open("rb") as f:
         while chunk := f.read(CHUNK):
@@ -84,6 +99,8 @@ class InstagramClient:
         self.token = token
         self.api_version = api_version
         self.user_id = user_id
+        self.facebook = is_facebook_token(token)
+        self.host = FB_GRAPH_HOST if self.facebook else GRAPH_HOST
         self._http = httpx.Client(transport=transport, timeout=REQUEST_TIMEOUT_S)
 
     def close(self) -> None:
@@ -98,7 +115,7 @@ class InstagramClient:
     # --- HTTP -------------------------------------------------------------------------
 
     def _url(self, path: str) -> str:
-        return f"{GRAPH_HOST}/{self.api_version}/{path.lstrip('/')}"
+        return f"{self.host}/{self.api_version}/{path.lstrip('/')}"
 
     def _send(self, method: str, url: str, **kwargs: Any) -> dict[str, Any]:
         params = dict(kwargs.pop("params", None) or {})
@@ -127,13 +144,76 @@ class InstagramClient:
 
     def me(self) -> dict[str, Any]:
         """``user_id``, ``username``, ``account_type`` текущего токена."""
+        if self.facebook:
+            return self._me_facebook()
         data = self._get("me", fields="user_id,username,account_type")
         if data.get("user_id"):
             self.user_id = str(data["user_id"])
         return data
 
+    def _me_facebook(self) -> dict[str, Any]:
+        """Аккаунт Instagram для ключа через Facebook Login.
+
+        Через Facebook API доступны только профессиональные аккаунты, а ``account_type``
+        не отдаётся, поэтому он считается ``BUSINESS``. Без известного ID аккаунт ищется
+        среди страниц Facebook ключа (нужно право ``pages_show_list``).
+        """
+        if self.user_id is None:
+            pages = self._get("me/accounts", fields="instagram_business_account{id,username}")
+            data_rows = pages.get("data")
+            rows: list[Any] = data_rows if isinstance(data_rows, list) else []
+            found = [
+                r["instagram_business_account"]
+                for r in rows
+                if isinstance(r, dict) and isinstance(r.get("instagram_business_account"), dict)
+            ]
+            if len(found) != 1:
+                raise IgAccountNotFound(
+                    "Не удалось определить аккаунт Instagram по ключу: укажи ID аккаунта"
+                    if not found
+                    else "К ключу привязано несколько аккаунтов Instagram: укажи ID нужного"
+                )
+            self.user_id = str(found[0]["id"])
+        try:
+            data = self._get(self.user_id, fields="id,username")
+        except IgAuthError:
+            raise
+        except IgError:
+            raise IgAccountNotFound("Instagram не нашёл аккаунт с таким ID") from None
+        if not data.get("id"):
+            raise IgAccountNotFound("Instagram не нашёл аккаунт с таким ID")
+        self.user_id = str(data["id"])
+        return {
+            "user_id": self.user_id,
+            "username": data.get("username"),
+            "account_type": "BUSINESS",
+        }
+
+    def token_expires_in(self) -> int | None:
+        """Сколько секунд живёт ключ: 0 бессрочный, ``None`` неизвестно.
+
+        Срок знает только Facebook (``debug_token``); для ключей Instagram login он
+        известен заранее (60 дней) и продлевается ``refresh_token``.
+        """
+        if not self.facebook:
+            return None
+        try:
+            data = self._get("debug_token", input_token=self.token).get("data") or {}
+        except IgAuthError:
+            raise
+        except IgError:
+            return None
+        expires_at = data.get("expires_at")
+        if not isinstance(expires_at, int):
+            return None
+        if expires_at == 0:
+            return 0
+        return max(1, expires_at - int(time.time()))
+
     def refresh_token(self) -> tuple[str, int]:
         """Новый долгоживущий токен и его срок в секундах; клиент переходит на него."""
+        if self.facebook:
+            raise IgError("Ключ через Facebook Login не продлевается автоматически")
         data = self._send(
             "GET", f"{GRAPH_HOST}/refresh_access_token", params={"grant_type": "ig_refresh_token"}
         )

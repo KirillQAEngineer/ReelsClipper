@@ -619,16 +619,18 @@ async function viewIg() {
   const lost = data.account ? `<div class="alert warn"><span class="msg">Доступ к @${h(data.account.username)} истёк или отключён. Вставь новый ключ, очередь продолжится.</span></div>` : "";
   box.innerHTML = `${lost}<ol class="steps-guide">
       <li>Аккаунт Instagram профессиональный: Business или Creator.</li>
-      <li>В <a href="https://developers.facebook.com/apps" target="_blank" rel="noreferrer">панели Meta</a> приложение типа Business с продуктом «Instagram API with Instagram login».</li>
-      <li>В разделе «Roles» добавь свой аккаунт тестером и прими приглашение в Instagram.</li>
-      <li>В «API setup with Instagram login» нажми «Generate token» и скопируй ключ.</li>
+      <li>В <a href="https://developers.facebook.com/apps" target="_blank" rel="noreferrer">панели Meta</a> приложение типа Business с продуктом Instagram API.</li>
+      <li>Ключ через «Instagram login» (начинается с IGAA) живёт 60 дней и продлевается сам. Ключ через «Facebook Login for Business» (EAA…, например системного пользователя бизнес-портфеля) нужен с правами instagram_basic и instagram_content_publish.</li>
+      <li>Скопируй ключ. Для ключа EAA… укажи ещё ID аккаунта Instagram, если окно попросит.</li>
     </ol>${loginForm(data)}`;
   bindLogin();
 }
 
 function loginForm(data) {
   return `<form id="login" autocomplete="off"><label class="field"><span>Ключ доступа (хранится только в Keychain)</span>
-      <input type="password" name="token" placeholder="IGAA…" autocomplete="off" spellcheck="false"><div class="field-error"></div></label>
+      <input type="password" name="token" placeholder="IGAA… или EAA…" autocomplete="off" spellcheck="false"><div class="field-error"></div></label>
+      <label class="field"><span>ID аккаунта Instagram (только для ключа EAA…, можно оставить пустым)</span>
+      <input type="text" name="ig_user_id" inputmode="numeric" placeholder="17841…" autocomplete="off" spellcheck="false"><div class="field-error"></div></label>
       <div class="row"><span class="muted small">${data.can_store_secret ? "" : "Системного хранилища секретов нет: ключ нужно положить в .env."}</span><span class="spacer"></span>
       <button class="btn primary">Подключить</button></div></form>`;
 }
@@ -640,14 +642,17 @@ function bindLogin() {
     const btn = form.querySelector("button");
     btn.disabled = true;
     try {
-      const r = await api("/api/ig/login", { method: "POST", body: { token: form.elements.token.value } });
+      form.querySelectorAll(".field-error").forEach((el) => { el.textContent = ""; });
+      form.querySelectorAll("input").forEach((el) => el.classList.remove("invalid"));
+      const r = await api("/api/ig/login", { method: "POST", body: { token: form.elements.token.value, ig_user_id: form.elements.ig_user_id.value } });
       form.elements.token.value = "";
       toast(`Подключён @${r.username}` + (r.resumed ? `, очередь продолжена (${r.resumed})` : ""));
       poll();
       viewIg();
     } catch (e) {
-      form.elements.token.classList.add("invalid");
-      form.querySelector(".field-error").textContent = e.message;
+      const input = form.elements[e.field === "ig_user_id" ? "ig_user_id" : "token"];
+      input.classList.add("invalid");
+      input.closest("label").querySelector(".field-error").textContent = e.message;
     } finally { btn.disabled = false; }
   };
 }

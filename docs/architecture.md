@@ -148,7 +148,8 @@ src/reelsclipper/
   adapters/       [+] downloader (yt-dlp), ffmpeg (probe, WAV, scdet+YDIF, кодер из stdin,
                       перепаковка), transcriber (faster-whisper), llm (Ollama, JSON-схема),
                       faces (YuNet, SHA-256), exiftool (опционально),
-                      instagram [002] (httpx, graph.instagram.com, rupload.facebook.com)
+                      instagram [002] (httpx, rupload.facebook.com; ключ IGAA… через
+                      graph.instagram.com, ключ EAA… через Facebook Login через graph.facebook.com)
   stages/         [+] download, analyze, select, render, metadata, prepare [002], report
                       + общие помощники; metadata.clean_and_check общая для клипов и Reels
 tests/
@@ -214,7 +215,7 @@ scripts/
 | `reelsclipper jobs` | список задач |
 | `reelsclipper stage <этап> <задача> [--force]` | один этап отдельно |
 | `reelsclipper caption <задача> <№> [--hook …] [--text …] [--tags …]` | показать или поправить хук, описание и хэштеги Reel (фича 002) |
-| `reelsclipper ig login [--token …]` / `ig status` / `ig logout` | подключить аккаунт Instagram (токен скрытым вводом), проверить доступ и квоту, отключить |
+| `reelsclipper ig login [--token …] [--ig-user-id …]` / `ig status` / `ig logout` | подключить аккаунт Instagram (токен скрытым вводом; ключ EAA… через Facebook Login, при необходимости с ID аккаунта), проверить доступ и квоту, отключить |
 | `reelsclipper queue add <задача>` | поставить Reels задачи в очередь по слотам |
 | `reelsclipper queue [list] [--all] [--json]` | план публикаций в местном времени |
 | `reelsclipper queue move <№> <когда>` / `remove` / `restore` / `retry` / `now` | перенести, снять, вернуть, повторить, опубликовать сразу |
@@ -273,3 +274,10 @@ ReelsClipper.app (~/Applications, скрипт запускает .venv прое
 первый запуск не тратил секунды на компиляцию), затем ReelsClipper в Launchpad или
 `~/Applications`. Нагрузка в простое: `uv run --with psutil python scripts/measure_idle.py` (окно, его
 дочерние процессы и XPC-процессы WebKit, запущенные вместе с ним).
+
+Ключи Instagram двух видов. «Instagram API with Instagram login» (IGAA…) работает через
+graph.instagram.com, живёт 60 дней и продлевается планировщиком. «Instagram API with
+Facebook Login for Business» (EAA…, в том числе бессрочный ключ системного пользователя
+бизнес-портфеля с правами instagram_basic и instagram_content_publish) работает через
+graph.facebook.com: аккаунт берётся по ID (поле в окне, `--ig-user-id`) или ищется среди
+страниц ключа, срок узнаётся через `debug_token`, бессрочный ключ не продлевается.

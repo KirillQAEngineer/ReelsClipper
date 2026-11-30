@@ -378,3 +378,22 @@ def test_doctor_lists_checks_with_instagram_and_scheduler(
     assert checks["llm"]["status"] == "warn" and "ollama pull" in checks["llm"]["text"]
     assert checks["instagram"]["status"] == "warn"
     assert checks["scheduler"]["status"] == "warn"
+
+
+def test_ig_login_with_facebook_token_and_account_id(
+    gui: dict[str, Any], memory_keyring: MemoryKeyring
+) -> None:
+    from reelsclipper.adapters.instagram import IgAccountNotFound
+
+    app = gui["app"]
+    ig = gui["ig"]
+    bad = call(app, "POST", "/api/ig/login", {"token": SECRET_TOKEN, "ig_user_id": "abc"})
+    assert bad.status == 422 and bad.json["field"] == "ig_user_id"
+    ig.fail["me"] = IgAccountNotFound("Не удалось определить аккаунт Instagram по ключу: укажи ID")
+    ask = call(app, "POST", "/api/ig/login", {"token": SECRET_TOKEN})
+    assert ask.status == 422 and ask.json["field"] == "ig_user_id"
+    ig.expires_in = 0
+    ok = call(app, "POST", "/api/ig/login", {"token": SECRET_TOKEN, "ig_user_id": "1784"})
+    assert ok.status == 200
+    assert ok.json["account"]["expires_local"] == "бессрочно"
+    assert SECRET_TOKEN.encode() not in ok.body
