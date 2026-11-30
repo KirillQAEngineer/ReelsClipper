@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import time
 from collections.abc import Callable
@@ -152,6 +153,54 @@ class PassResult:
     paused: bool = False
 
 
+# --- шаг и прогресс публикации для окна (приёмка 003) ---------------------------------
+
+
+def progress_path(data_dir: Path, pub_id: int) -> Path:
+    return data_dir / "publish_progress" / f"{pub_id}.json"
+
+
+def write_progress(
+    data_dir: Path,
+    pub_id: int,
+    step: str,
+    done: int | None = None,
+    total: int | None = None,
+    since: str | None = None,
+) -> None:
+    """Шаг публикации (статус), когда он начался и сколько байт ушло; ошибки не мешают."""
+    path = progress_path(data_dir, pub_id)
+    data = {"step": str(step), "since": since or utcnow().isoformat(), "done": done, "total": total}
+    with contextlib.suppress(OSError):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data), encoding="utf-8")
+        tmp.replace(path)
+
+
+def read_progress(data_dir: Path, pub_id: int) -> dict[str, Any] | None:
+    try:
+        data = json.loads(progress_path(data_dir, pub_id).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def upload_progress(data_dir: Path, pub_id: int) -> Callable[[int, int], None]:
+    """Колбэк загрузки: пишет прогресс не чаще раза в секунду и в конце."""
+    since = utcnow().isoformat()
+    last = [0.0]
+
+    def report(done: int, total: int) -> None:
+        now = time.monotonic()
+        if done < total and now - last[0] < 1.0:
+            return
+        last[0] = now
+        write_progress(data_dir, pub_id, S.UPLOADING, done, total, since)
+
+    return report
+
+
 @dataclass
 class Publisher:
     """Один проход ``publish --due``. ``ig_factory`` создаёт клиент только при работе."""
@@ -179,6 +228,7 @@ class Publisher:
         status = fields.get("status")
         if status is not None and status != pub.status:
             check_transition(pub.status, status)
+            write_progress(self.settings.data_dir, pub.id, status)
         return self.store.update_publication(pub.id, **fields)
 
     def _job_asset(self, pub: Publication) -> tuple[Job, PublishAsset]:
@@ -332,7 +382,9 @@ class Publisher:
             self.log.info("publish.start", pub=pub.id, job=pub.job_id, clip=pub.clip_index)
             container_id = self.ig().create_reel_container(asset.caption, asset.thumb_offset_ms)
             pub = self._set(pub, container_id=container_id)
-            self.ig().upload(container_id, reel)
+            client = self.ig()
+            client.on_upload_progress = upload_progress(self.settings.data_dir, pub.id)
+            client.upload(container_id, reel)
             pub = self._set(pub, status=S.PROCESSING)
             self._finish(pub, asset, now)
         except _Stop:

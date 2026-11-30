@@ -33,6 +33,7 @@ def gui(settings: Settings, tmp_path: Path) -> dict[str, Any]:
     spawned: list[list[str]] = []
     ig = FakeInstagram()
     opened: list[Path] = []
+    stopped: list[str] = []
 
     def spawner(argv: list[str]) -> int:
         spawned.append(argv)
@@ -46,6 +47,7 @@ def gui(settings: Settings, tmp_path: Path) -> dict[str, Any]:
         now=lambda: NOW,
         opener=opened.append,
         workdir=tmp_path,
+        stop_worker=lambda data_dir, run: stopped.append(run.id) or True,
     )
     return {
         "app": make_app(ctx),
@@ -54,6 +56,7 @@ def gui(settings: Settings, tmp_path: Path) -> dict[str, Any]:
         "ig": ig,
         "opened": opened,
         "ctx": ctx,
+        "stopped": stopped,
     }
 
 
@@ -397,3 +400,40 @@ def test_ig_login_with_facebook_token_and_account_id(
     assert ok.status == 200
     assert ok.json["account"]["expires_local"] == "бессрочно"
     assert SECRET_TOKEN.encode() not in ok.body
+
+
+def test_publication_progress_error_text_and_cancel(gui: dict[str, Any]) -> None:
+    from datetime import timedelta
+
+    from reelsclipper.publisher import write_progress
+
+    app, settings = gui["app"], gui["settings"]
+    with _store(gui) as s:
+        job = prepared_job(s, settings)
+        connect(s, NOW)
+        pubs = services.queue_add(s, settings, job, NOW)
+        pid = pubs[0].id
+        s.update_publication(
+            pid,
+            status=PublicationStatus.UPLOADING,
+            attempts=1,
+            error="Instagram ответил HTTP 503",
+            next_attempt_at=NOW + timedelta(minutes=1),
+        )
+    write_progress(settings.data_dir, pid, "uploading", 6 * 2**20, 12 * 2**20)
+    row = next(r for r in call(app, "GET", "/api/queue").json if r["id"] == pid)
+    assert row["progress"]["label"] == "Загрузка видео в Instagram"
+    assert row["progress"]["percent"] == 50
+    assert "временно недоступен (код 503)" in row["error_text"]
+    assert row["retry_local"] and row["max_attempts"] == 3
+    # «Повторить сейчас» на ждущей повтора публикации запускает воркер.
+    assert call(app, "POST", f"/api/queue/{pid}/now").status == 202
+    # Отмена останавливает воркер и возвращает Reel в план.
+    cancel = call(app, "POST", f"/api/queue/{pid}/cancel")
+    assert cancel.status == 200, cancel.json
+    assert cancel.json["status"] == "queued" and cancel.json["progress"] is None
+    assert len(gui["stopped"]) == 1
+    assert call(app, "POST", f"/api/queue/{pid}/cancel").status in (409, 422)
+    with _store(gui) as s:
+        s.update_publication(pid, status=PublicationStatus.PUBLISHING)
+    assert call(app, "POST", f"/api/queue/{pid}/cancel").status == 409

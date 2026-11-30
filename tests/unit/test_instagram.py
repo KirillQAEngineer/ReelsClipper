@@ -249,3 +249,19 @@ def test_facebook_token_expiry_from_debug_token() -> None:
 
     assert 3500 < (_fb(handler).token_expires_in() or 0) <= 3600
     assert InstagramClient(TOKEN, "v23.0").token_expires_in() is None
+
+
+def test_upload_reports_progress(tmp_path: Path) -> None:
+    reel = tmp_path / "reel.mp4"
+    reel.write_bytes(b"x" * (2 * 1024 * 1024 + 10))
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        request.read()
+        return httpx.Response(200, json={"success": True})
+
+    client = _client(handler)
+    seen: list[tuple[int, int]] = []
+    client.on_upload_progress = lambda done, total: seen.append((done, total))
+    client.upload("c1", reel)
+    size = reel.stat().st_size
+    assert seen[-1] == (size, size) and len(seen) == 3
