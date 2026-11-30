@@ -34,9 +34,26 @@
 | Этап | Фича | Спецификация |
 |---|---|---|
 | Загрузка, анализ, выбор, нарезка, метаданные, отчёт | 001 | [`spec.md`](../specs/001-link-to-clips/spec.md), [`plan.md`](../specs/001-link-to-clips/plan.md) |
-| Подготовка к публикации, очередь, публикация, догон | 002 (спека) | [`spec.md`](../specs/002-instagram-publishing/spec.md) |
+| Подготовка к публикации, очередь, публикация, догон | 002 (план) | [`spec.md`](../specs/002-instagram-publishing/spec.md), [`plan.md`](../specs/002-instagram-publishing/plan.md) |
 
 Количество клипов: N = min(10, max(5, ⌈длина в минутах / 6⌉)).
+
+## Публикация (фича 002, план)
+
+Решения: [`research.md`](../specs/002-instagram-publishing/research.md).
+
+```
+metadata -> prepare   субтитры 2–4 слова (ASS, libass) + хук на 0–2 с, описание Qwen 3B
+                      или шаблон, перепаковка и проверка метаданных -> publish/reel_NN_*.mp4
+очередь (SQLite publications): слоты REELSCLIPPER_PUBLISH_TIMES, по умолчанию 18:00
+планировщик ОС каждые 5 мин -> reelsclipper publish --due:
+  токен (keyring, продление) -> восстановление незавершённых -> догон -> публикация:
+  контейнер REELS (resumable, thumb_offset) -> загрузка файла с ПК -> статус -> media_publish
+  -> permalink -> отчёт и уведомление
+```
+
+Против дублей: каждый шаг публикации фиксируется в базе до следующего вызова API, после
+сбоя статус контейнера проверяется в Instagram. Между публикациями ничего не висит в памяти.
 
 ## Код
 
