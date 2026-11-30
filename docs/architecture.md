@@ -38,7 +38,11 @@
 
 Количество клипов: N = min(10, max(5, ⌈длина в минутах / 6⌉)).
 
-## Публикация (фича 002, план)
+## Публикация (фича 002, в работе)
+
+Готово: Setup + Foundational (T001–T012): настройки публикации, модели, таблицы
+`ig_account` и `publications` (миграция базы 001 через `PRAGMA user_version`), этап
+`prepare` в порядке этапов (пока каркас, прогресс `[k/7]`), шрифт в пакете, фейки.
 
 Решения: [`research.md`](../specs/002-instagram-publishing/research.md). Порядок реализации (51 задача, MVP = US1 подготовка Reels): [`tasks.md`](../specs/002-instagram-publishing/tasks.md).
 
@@ -122,8 +126,13 @@ tests/
   candidates.json  кандидаты с оценками и выбором
   work/            промежуточный рендер, брак
   clips/           итоговые клипы clip_NN_<8hex>.mp4
+  publish/         фича 002: captions.json, Reels с субтитрами, обложки (этап prepare)
   report.json, report.md
 ```
+
+Фича 002 добавляет в базу таблицы `ig_account` (одна строка, токен вне базы) и
+`publications` (очередь и статусы публикаций, уникальная пара задача + клип).
+Раскладка: [`contracts/job-folder.md`](../specs/002-instagram-publishing/contracts/job-folder.md).
 
 ## Способы взаимодействия
 
@@ -149,8 +158,10 @@ Ollama, уведомления). Ollama принимается только по
 `.github/workflows/ci.yml`, запускается на каждый pull request и push в `main`:
 GitHub Actions на ubuntu-latest, ffmpeg из apt, `uv sync --locked` (Python 3.12 из
 `.python-version`), затем `ruff check`, `ruff format --check`, `mypy src` (strict),
-`pytest -m "not models" --cov=reelsclipper.core --cov-fail-under=80`.
+проверка, что ffmpeg собран с libass (фильтр `ass` для субтитров),
+`pytest -m "not models and not instagram" --cov=reelsclipper.core --cov-fail-under=80`.
 Тесты не ходят в сеть и не скачивают модели (декодер faster-whisper проверяется без модели,
 это ловит несовместимую версию `av`, она ограничена `av<17`); тест с настоящими моделями запускается
-вручную: `uv run pytest -m models -s`. Зелёный CI обязателен перед merge
+вручную: `uv run pytest -m models -s`, боевая публикация в Instagram тоже только вручную
+(`-m instagram`). Зелёный CI обязателен перед merge
 (конституция, принцип VI). Релизов и деплоя нет: приложение ставится на ПК из git.

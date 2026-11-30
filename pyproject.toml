@@ -19,6 +19,10 @@ dependencies = [
     "pydantic-settings>=2.3",
     "platformdirs>=4.2",
     "desktop-notifier>=6.0",
+    # Instagram Graph API (фича 002); уже ставится вместе с ollama, объявлен явно
+    "httpx>=0.27",
+    # токен Instagram в системном хранилище секретов (Keychain и аналоги)
+    "keyring>=25.0",
 ]
 
 [project.scripts]
@@ -70,6 +74,7 @@ testpaths = ["tests"]
 addopts = "-ra"
 markers = [
     "models: тесты с настоящими моделями (faster-whisper, Ollama, YuNet); в CI не запускаются",
+    "instagram: боевая публикация в аккаунт владельца; только вручную на его ПК",
 ]
 
 [tool.coverage.run]

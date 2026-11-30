@@ -30,6 +30,7 @@ STAGE_OUTPUTS: dict[Stage, tuple[str, ...]] = {
     Stage.SELECT: ("candidates.json",),
     Stage.RENDER: ("work/render",),
     Stage.METADATA: ("clips",),
+    Stage.PREPARE: ("publish/captions.json", "publish"),
     Stage.REPORT: ("report.json", "report.md"),
 }
 

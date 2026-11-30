@@ -74,7 +74,7 @@ def test_auto_pipeline_produces_clean_vertical_clips(
         assert {f"work/render/clip_0{i}.mp4" for i in range(1, 6)} <= files
         assert not any(f.endswith(".tmp") or ".tmp." in f for f in files)
 
-        assert [line[:5] for line in h.lines] == [f"[{k}/6]" for k in range(1, 7)]
+        assert [line[:5] for line in h.lines] == [f"[{k}/7]" for k in range(1, 8)]
         assert h.notes.sent and h.notes.sent[-1].startswith("Готово: 5 клипов")
         events = [e["event"] for e in read_events(job.job_dir / "job.log")]
         assert events[0] == "download.start" and "job.done" in events

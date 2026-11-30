@@ -34,10 +34,10 @@ description: "Задачи реализации фичи 002 «Публикац�
 
 **Purpose**: зависимости, шрифт, настройки, CI
 
-- [ ] T001 Добавить в `pyproject.toml` зависимости `httpx` и `keyring`, маркер pytest `instagram` (боевая публикация), включить `src/reelsclipper/assets/**` в пакет; `uv lock` → `uv.lock`
-- [ ] T002 [P] Положить шрифт `src/reelsclipper/assets/fonts/Montserrat-ExtraBold.ttf` и лицензию `OFL.txt` (research.md R4), записать SHA-256 шрифта в `src/reelsclipper/assets/__init__.py` для проверки в `doctor`
-- [ ] T003 [P] Дополнить `.env.example` переменными из contracts/cli.md (раздел «Конфигурация (дополнение)»), `REELSCLIPPER_IG_ACCESS_TOKEN` без значения и с комментарием, что токен лучше хранить через `ig login`
-- [ ] T004 [P] Обновить `.github/workflows/ci.yml`: pytest с `-m "not models and not instagram"`; проверка, что ffmpeg в CI имеет фильтр `ass` (`ffmpeg -filters | grep -w ass`)
+- [x] T001 Добавить в `pyproject.toml` зависимости `httpx` и `keyring`, маркер pytest `instagram` (боевая публикация), включить `src/reelsclipper/assets/**` в пакет; `uv lock` → `uv.lock`
+- [x] T002 [P] Положить шрифт `src/reelsclipper/assets/fonts/Montserrat-ExtraBold.ttf` и лицензию `OFL.txt` (research.md R4), записать SHA-256 шрифта в `src/reelsclipper/assets/__init__.py` для проверки в `doctor`
+- [x] T003 [P] Дополнить `.env.example` переменными из contracts/cli.md (раздел «Конфигурация (дополнение)»), `REELSCLIPPER_IG_ACCESS_TOKEN` без значения и с комментарием, что токен лучше хранить через `ig login`
+- [x] T004 [P] Обновить `.github/workflows/ci.yml`: pytest с `-m "not models and not instagram"`; проверка, что ffmpeg в CI имеет фильтр `ass` (`ffmpeg -filters | grep -w ass`)
 
 ---
 
@@ -47,14 +47,14 @@ description: "Задачи реализации фичи 002 «Публикац�
 
 **⚠️ CRITICAL**: ни одна история не начинается до завершения этой фазы
 
-- [ ] T005 [P] Тесты настроек в `tests/unit/test_config.py`: значения по умолчанию из data-model.md › Schedule; `REELSCLIPPER_PUBLISH_TIMES` 1–3 разных `ЧЧ:ММ`, отказ на 4 значения, дубли и неверный формат; `REELSCLIPPER_CATCHUP_GAP_MIN` ≥ 15; нормализация `REELSCLIPPER_HASHTAGS`; неизвестный `REELSCLIPPER_TIMEZONE` отклоняется
-- [ ] T006 Расширить `src/reelsclipper/config.py` полями `publish_times`, `timezone`, `catchup_gap_min`, `auto_queue`, `hashtags`, `ig_api_version`, `ig_access_token` (SecretStr) с валидаторами (data-model.md › Schedule)
-- [ ] T007 [P] Тесты моделей в `tests/unit/test_models.py`: `Stage.PREPARE` между `METADATA` и `REPORT`; `PublishAsset` с ограничениями data-model.md › PublishAsset.hook, PublishAsset.caption, PublishAsset.hashtags, PublishAsset.text_source, PublishAsset.thumb_offset_ms, PublishAsset.duration_s, PublishAsset.size_bytes; `Captions`; `IgAccount` (data-model.md › IgAccount.account_type, IgAccount.status); `Publication` (data-model.md › Publication.status, Publication.attempts); новые необязательные поля `Clip` в отчёте
-- [ ] T008 Реализовать модели в `src/reelsclipper/models.py`: `Stage.PREPARE`, `PublishAsset`, `Captions`, `CaptionEntry`, `IgAccount`, `PublicationStatus` (queued, uploading, processing, publishing, published, failed, paused, removed), `Publication`, поля публикации у `Clip` (data-model.md › Clip в отчёте); `STAGES` с новым порядком
-- [ ] T009 [P] Тесты хранилища в `tests/unit/test_store.py`: миграция базы фичи 001 (существующие `done` задачи получают `prepare = pending`), таблица `ig_account` с одной строкой, `publications` с уникальной парой `(job_id, clip_index)`, выборки «пора публиковать», «незавершённые», «просроченные», обновление статуса с `updated_at`
-- [ ] T010 Реализовать в `src/reelsclipper/store.py` версию схемы и миграцию, таблицы `ig_account` и `publications` (data-model.md › Publication), функции `upsert_account`, `get_account`, `add_publications`, `get_publication`, `list_publications`, `due_publications`, `inflight_publications`, `update_publication`
-- [ ] T011 [P] Добавить `prepare` в `src/reelsclipper/stages/__init__.py` (`STAGE_OUTPUTS`: `publish/captions.json`, `publish`) и в `src/reelsclipper/pipeline.py` (порядок, подпись «Подготовка», прогресс `[k/7]`); заглушка `src/reelsclipper/stages/prepare.py`; обновить ожидания `[k/6]` в существующих тестах
-- [ ] T012 [P] Добавить в `tests/fakes.py` `FakeLLM.caption()` (настраиваемый ответ, пустой ответ, мусор, недоступность) и `FakeInstagram` с журналом вызовов и внедрением сбоя в каждой точке (после создания контейнера, после загрузки, при статусе, после `media_publish` до ответа), кодами ошибок 190, 4, 5xx и квотой
+- [x] T005 [P] Тесты настроек в `tests/unit/test_config.py`: значения по умолчанию из data-model.md › Schedule; `REELSCLIPPER_PUBLISH_TIMES` 1–3 разных `ЧЧ:ММ`, отказ на 4 значения, дубли и неверный формат; `REELSCLIPPER_CATCHUP_GAP_MIN` ≥ 15; нормализация `REELSCLIPPER_HASHTAGS`; неизвестный `REELSCLIPPER_TIMEZONE` отклоняется
+- [x] T006 Расширить `src/reelsclipper/config.py` полями `publish_times`, `timezone`, `catchup_gap_min`, `auto_queue`, `hashtags`, `ig_api_version`, `ig_access_token` (SecretStr) с валидаторами (data-model.md › Schedule)
+- [x] T007 [P] Тесты моделей в `tests/unit/test_models.py`: `Stage.PREPARE` между `METADATA` и `REPORT`; `PublishAsset` с ограничениями data-model.md › PublishAsset.hook, PublishAsset.caption, PublishAsset.hashtags, PublishAsset.text_source, PublishAsset.thumb_offset_ms, PublishAsset.duration_s, PublishAsset.size_bytes; `Captions`; `IgAccount` (data-model.md › IgAccount.account_type, IgAccount.status); `Publication` (data-model.md › Publication.status, Publication.attempts); новые необязательные поля `Clip` в отчёте
+- [x] T008 Реализовать модели в `src/reelsclipper/models.py`: `Stage.PREPARE`, `PublishAsset`, `Captions`, `CaptionEntry`, `IgAccount`, `PublicationStatus` (queued, uploading, processing, publishing, published, failed, paused, removed), `Publication`, поля публикации у `Clip` (data-model.md › Clip в отчёте); `STAGES` с новым порядком
+- [x] T009 [P] Тесты хранилища в `tests/unit/test_store.py`: миграция базы фичи 001 (существующие `done` задачи получают `prepare = pending`), таблица `ig_account` с одной строкой, `publications` с уникальной парой `(job_id, clip_index)`, выборки «пора публиковать», «незавершённые», «просроченные», обновление статуса с `updated_at`
+- [x] T010 Реализовать в `src/reelsclipper/store.py` версию схемы и миграцию, таблицы `ig_account` и `publications` (data-model.md › Publication), функции `upsert_account`, `get_account`, `add_publications`, `get_publication`, `list_publications`, `due_publications`, `inflight_publications`, `update_publication`
+- [x] T011 [P] Добавить `prepare` в `src/reelsclipper/stages/__init__.py` (`STAGE_OUTPUTS`: `publish/captions.json`, `publish`) и в `src/reelsclipper/pipeline.py` (порядок, подпись «Подготовка», прогресс `[k/7]`); заглушка `src/reelsclipper/stages/prepare.py`; обновить ожидания `[k/6]` в существующих тестах
+- [x] T012 [P] Добавить в `tests/fakes.py` `FakeLLM.caption()` (настраиваемый ответ, пустой ответ, мусор, недоступность) и `FakeInstagram` с журналом вызовов и внедрением сбоя в каждой точке (после создания контейнера, после загрузки, при статусе, после `media_publish` до ответа), кодами ошибок 190, 4, 5xx и квотой
 
 **Checkpoint**: старые тесты 001 зелёные с новым этапом, модели и таблицы готовы
 

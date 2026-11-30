@@ -1,4 +1,4 @@
-"""Модели данных фичи 001 (specs/001-link-to-clips/data-model.md).
+"""Модели данных фич 001 и 002 (specs/*/data-model.md).
 
 Время везде UTC ISO 8601, таймкоды и длительности в секундах с 3 знаками. Пороги
 длительности берутся из настроек (``Settings``), переданных в контексте валидации
@@ -36,6 +36,18 @@ CLIP_WIDTH = 1080
 CLIP_HEIGHT = 1920
 MIN_CLIPS = 5
 MAX_CLIPS = 10
+
+# Фича 002: лимиты Instagram для Reels и правила текста (research.md R5, R10).
+REEL_FILE_RE = re.compile(r"^publish/reel_\d{2}_[0-9a-f]{8}\.mp4$")
+CAPTION_MAX_CHARS = 2200
+HASHTAGS_MAX = 30
+MENTIONS_MAX = 20
+HOOK_MAX_WORDS = 6
+HOOK_MAX_CHARS = 40
+REEL_MIN_S = 3.0
+REEL_MAX_S = 900.0
+REEL_MAX_BYTES = 300 * 1024 * 1024
+MAX_PUBLISH_ATTEMPTS = 3
 
 
 def _to_utc(value: datetime) -> datetime:
@@ -98,6 +110,7 @@ class Stage(StrEnum):
     SELECT = "select"
     RENDER = "render"
     METADATA = "metadata"
+    PREPARE = "prepare"
     REPORT = "report"
 
     @property
@@ -389,11 +402,27 @@ class Clip(_Model):
         return self
 
 
+class ReportPublication(_Model):
+    status: PublicationStatus
+    slot_at: UtcDatetime | None = None
+    published_at: UtcDatetime | None = None
+    permalink: str | None = None
+    error: str | None = None
+
+
 class ReportClip(Clip):
     score: Score
     reason: str = Field(min_length=1)
     text: str = ""
     confidence: Confidence
+    # Фича 002 (data-model.md › Clip в отчёте); у отчётов 001 этих полей нет.
+    hook: str | None = None
+    caption: str | None = None
+    text_source: TextSource | None = None
+    has_subtitles: bool | None = None
+    reel_file: str | None = None
+    cover_preview: str | None = None
+    publication: ReportPublication | None = None
 
 
 class ReportSource(_Model):
@@ -438,3 +467,175 @@ class LLMVerdict(_Model):
     reason: str = Field(min_length=1, max_length=120)
     hook: bool
     complete: bool
+
+
+# --- Фича 002: подготовка и публикация (specs/002-instagram-publishing/data-model.md) ---
+
+
+class TextSource(StrEnum):
+    LLM = "llm"
+    TEMPLATE = "template"
+    OWNER = "owner"
+
+
+def _check_hook(value: str) -> str:
+    value = " ".join(value.split())
+    if not value:
+        raise ValueError("хук не может быть пустым")
+    if len(value.split()) > HOOK_MAX_WORDS or len(value) > HOOK_MAX_CHARS:
+        raise ValueError(f"хук до {HOOK_MAX_WORDS} слов и {HOOK_MAX_CHARS} символов")
+    return value
+
+
+def _check_tags(value: list[str]) -> list[str]:
+    for tag in value:
+        if not tag or tag.startswith("#") or tag != tag.lower() or not re.fullmatch(r"\w+", tag):
+            raise ValueError(f"хэштег «{tag}» должен быть без #, в нижнем регистре, из букв и _")
+    if len(set(value)) != len(value):
+        raise ValueError("хэштеги не должны повторяться")
+    if len(value) > HASHTAGS_MAX:
+        raise ValueError(f"не больше {HASHTAGS_MAX} хэштегов")
+    return value
+
+
+Hook = Annotated[str, AfterValidator(_check_hook)]
+Hashtags = Annotated[list[str], AfterValidator(_check_tags)]
+
+
+class CaptionEntry(_Model):
+    """Запись ``publish/captions.json``: то, что владелец может править (FR-008)."""
+
+    index: int = Field(ge=1, le=MAX_CLIPS)
+    hook: Hook
+    text: str = Field(max_length=CAPTION_MAX_CHARS)
+    hashtags: Hashtags = Field(default_factory=list)
+    source: TextSource = TextSource.TEMPLATE
+    edited: bool = False
+
+
+class Captions(_Model):
+    clips: list[CaptionEntry] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _unique(self) -> Captions:
+        idx = [c.index for c in self.clips]
+        if len(set(idx)) != len(idx):
+            raise ValueError("номера клипов в captions.json не должны повторяться")
+        return self
+
+    def get(self, index: int) -> CaptionEntry | None:
+        return next((c for c in self.clips if c.index == index), None)
+
+
+class PublishAsset(_Model):
+    """``publish/clip_NN.json``: готовый к публикации Reel (data-model.md › PublishAsset)."""
+
+    clip_index: int = Field(ge=1, le=MAX_CLIPS)
+    clip_file: str
+    file: str
+    hook: Hook
+    caption: str = Field(min_length=1, max_length=CAPTION_MAX_CHARS)
+    hashtags: Hashtags = Field(default_factory=list)
+    text_source: TextSource
+    has_subtitles: bool
+    thumb_offset_ms: int = Field(ge=0)
+    cover_preview: str
+    fingerprint: str = Field(pattern=r"^[0-9a-f]{64}$")
+    duration_s: Seconds
+    size_bytes: int = Field(gt=0, le=REEL_MAX_BYTES)
+    metadata_check: MetadataCheck
+
+    @field_validator("clip_file")
+    @classmethod
+    def _clip_file(cls, value: str) -> str:
+        if not CLIP_FILE_RE.match(value):
+            raise ValueError("clip_file должен быть clips/clip_NN_<8 hex>.mp4")
+        return value
+
+    @field_validator("file")
+    @classmethod
+    def _reel_file(cls, value: str) -> str:
+        if not REEL_FILE_RE.match(value):
+            raise ValueError("файл Reel должен быть publish/reel_NN_<8 hex>.mp4 (FR-018)")
+        return value
+
+    @model_validator(mode="after")
+    def _check(self) -> PublishAsset:
+        if not REEL_MIN_S <= self.duration_s <= REEL_MAX_S:
+            raise ValueError(f"длина Reel {self.duration_s:.1f} с вне 3 с–15 мин")
+        if self.thumb_offset_ms >= self.duration_s * 1000:
+            raise ValueError("кадр обложки должен быть внутри клипа")
+        return self
+
+
+class IgAccountType(StrEnum):
+    BUSINESS = "BUSINESS"
+    MEDIA_CREATOR = "MEDIA_CREATOR"
+
+
+class IgAccountStatus(StrEnum):
+    ACTIVE = "active"
+    EXPIRED = "expired"
+    REVOKED = "revoked"
+
+
+class IgAccount(_Model):
+    """Подключённый аккаунт; сам токен хранится вне базы (research.md R11)."""
+
+    ig_user_id: str = Field(min_length=1)
+    username: str = Field(min_length=1)
+    account_type: IgAccountType
+    token_issued_at: UtcDatetime
+    token_expires_at: UtcDatetime
+    status: IgAccountStatus = IgAccountStatus.ACTIVE
+    last_warned_at: UtcDatetime | None = None
+
+    @model_validator(mode="after")
+    def _dates(self) -> IgAccount:
+        if self.token_expires_at <= self.token_issued_at:
+            raise ValueError("срок токена раньше времени выдачи")
+        return self
+
+
+class PublicationStatus(StrEnum):
+    QUEUED = "queued"
+    UPLOADING = "uploading"
+    PROCESSING = "processing"
+    PUBLISHING = "publishing"
+    PUBLISHED = "published"
+    FAILED = "failed"
+    PAUSED = "paused"
+    REMOVED = "removed"
+
+
+class Publication(_Model):
+    """Строка таблицы ``publications`` (data-model.md › Publication)."""
+
+    id: int = Field(ge=1)
+    job_id: str
+    clip_index: int = Field(ge=1, le=MAX_CLIPS)
+    slot_at: UtcDatetime
+    status: PublicationStatus = PublicationStatus.QUEUED
+    attempts: int = Field(default=0, ge=0, le=MAX_PUBLISH_ATTEMPTS)
+    next_attempt_at: UtcDatetime | None = None
+    started_at: UtcDatetime | None = None
+    container_id: str | None = None
+    media_id: str | None = None
+    permalink: str | None = None
+    published_at: UtcDatetime | None = None
+    caught_up: bool = False
+    error: str | None = None
+    queued_at: UtcDatetime = Field(default_factory=utcnow)
+    updated_at: UtcDatetime = Field(default_factory=utcnow)
+
+    @model_validator(mode="after")
+    def _check(self) -> Publication:
+        if self.status == PublicationStatus.PUBLISHED and not (self.media_id and self.published_at):
+            raise ValueError("у опубликованного Reel должны быть media_id и published_at")
+        if self.error is not None and "\n" in self.error.strip():
+            raise ValueError("ошибка публикации пишется одной фразой")
+        return self
+
+
+ReportClip.model_rebuild()
+JobReport.model_rebuild()

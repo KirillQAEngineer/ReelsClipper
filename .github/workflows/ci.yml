@@ -14,6 +14,9 @@ jobs:
       - name: Install ffmpeg
         run: sudo apt-get update && sudo apt-get install -y ffmpeg
 
+      - name: Check ffmpeg has libass (subtitles burn-in)
+        run: ffmpeg -hide_banner -filters | grep -w ass
+
       - uses: astral-sh/setup-uv@v6
         with:
           enable-cache: true
@@ -31,4 +34,4 @@ jobs:
         run: uv run mypy src
 
       - name: Pytest + coverage core/
-        run: uv run pytest -m "not models" --cov=reelsclipper.core --cov-report=term-missing --cov-fail-under=80
+        run: uv run pytest -m "not models and not instagram" --cov=reelsclipper.core --cov-report=term-missing --cov-fail-under=80

@@ -6,20 +6,55 @@
 
 from __future__ import annotations
 
+import re
+from datetime import time
 from pathlib import Path
-from typing import Literal, Self
+from typing import Annotated, Literal, Self
 from urllib.parse import urlparse
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from platformdirs import user_data_dir, user_videos_dir
-from pydantic import Field, field_validator, model_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic import Field, SecretStr, field_validator, model_validator
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 APP_NAME = "ReelsClipper"
 LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+MAX_PUBLISH_TIMES = 3
+_TIME_RE = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)$")
+_TAG_RE = re.compile(r"[^\w]+", re.UNICODE)
 
 
 class ConfigError(ValueError):
     """Неверная настройка, текст понятен владельцу."""
+
+
+def _split_csv(value: object) -> object:
+    if isinstance(value, str):
+        return [part.strip() for part in value.split(",") if part.strip()]
+    return value
+
+
+def normalize_hashtag(raw: str) -> str:
+    """``#Reels Подкаст`` → ``reels_подкаст``: нижний регистр, буквы, цифры и ``_``."""
+    tag = _TAG_RE.sub("_", raw.strip().lstrip("#").lower()).strip("_")
+    return tag
+
+
+def _local_timezone_name() -> str:
+    """Системный часовой пояс по ``/etc/localtime`` (macOS, Linux) или ``TZ``.
+
+    На Windows имени IANA нет: там нужно задать ``REELSCLIPPER_TIMEZONE``.
+    """
+    import os
+
+    if os.environ.get("TZ"):
+        return os.environ["TZ"]
+    link = Path("/etc/localtime")
+    if link.is_symlink():
+        target = str(link.resolve())
+        if "zoneinfo/" in target:
+            return target.split("zoneinfo/", 1)[1]
+    return "UTC"
 
 
 def _default_jobs_dir() -> Path:
@@ -52,9 +87,74 @@ class Settings(BaseSettings):
     clip_min_s: float = 30.0
     clip_max_s: float = 60.0
 
+    # Публикация (фича 002, data-model.md › Schedule).
+    publish_times: Annotated[list[str], NoDecode] = Field(default_factory=lambda: ["18:00"])
+    timezone: str = Field(default_factory=_local_timezone_name)
+    catchup_gap_min: int = Field(default=60, ge=15)
+    auto_queue: bool = False
+    hashtags: Annotated[list[str], NoDecode] = Field(default_factory=list)
+    ig_api_version: str = Field(default="v23.0", pattern=r"^v\d+\.\d+$")
+    ig_access_token: SecretStr | None = None
+
     @field_validator("llm_model", mode="before")
     @classmethod
     def _empty_llm_means_none(cls, value: object) -> object:
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
+    @field_validator("publish_times", mode="before")
+    @classmethod
+    def _parse_times(cls, value: object) -> object:
+        return _split_csv(value)
+
+    @field_validator("publish_times")
+    @classmethod
+    def _valid_times(cls, value: list[str]) -> list[str]:
+        if not 1 <= len(value) <= MAX_PUBLISH_TIMES:
+            raise ValueError(
+                f"REELSCLIPPER_PUBLISH_TIMES: нужно от 1 до {MAX_PUBLISH_TIMES} времён, "
+                f"получено {len(value)}"
+            )
+        normalized = []
+        for item in value:
+            m = _TIME_RE.match(item.strip())
+            if not m:
+                raise ValueError(
+                    f"REELSCLIPPER_PUBLISH_TIMES: неверное время «{item}», нужно ЧЧ:ММ"
+                )
+            normalized.append(f"{int(m.group(1)):02d}:{m.group(2)}")
+        if len(set(normalized)) != len(normalized):
+            raise ValueError("REELSCLIPPER_PUBLISH_TIMES: времена не должны повторяться")
+        return sorted(normalized)
+
+    @field_validator("timezone")
+    @classmethod
+    def _valid_timezone(cls, value: str) -> str:
+        try:
+            ZoneInfo(value)
+        except (ZoneInfoNotFoundError, ValueError) as exc:
+            raise ValueError(f"REELSCLIPPER_TIMEZONE: неизвестный часовой пояс «{value}»") from exc
+        return value
+
+    @field_validator("hashtags", mode="before")
+    @classmethod
+    def _parse_hashtags(cls, value: object) -> object:
+        return _split_csv(value)
+
+    @field_validator("hashtags")
+    @classmethod
+    def _normalize_hashtags(cls, value: list[str]) -> list[str]:
+        out: list[str] = []
+        for raw in value:
+            tag = normalize_hashtag(raw)
+            if tag and tag not in out:
+                out.append(tag)
+        return out
+
+    @field_validator("ig_access_token", mode="before")
+    @classmethod
+    def _empty_token_means_none(cls, value: object) -> object:
         if isinstance(value, str) and not value.strip():
             return None
         return value
@@ -87,6 +187,22 @@ class Settings(BaseSettings):
     @property
     def models_dir(self) -> Path:
         return self.data_dir / "models"
+
+    @property
+    def tz(self) -> ZoneInfo:
+        return ZoneInfo(self.timezone)
+
+    @property
+    def slot_times(self) -> list[time]:
+        return [time.fromisoformat(t) for t in self.publish_times]
+
+    @property
+    def publish_lock(self) -> Path:
+        return self.data_dir / "publish.lock"
+
+    @property
+    def publish_log(self) -> Path:
+        return self.data_dir / "publish.log"
 
 
 def load_settings(**overrides: object) -> Settings:
