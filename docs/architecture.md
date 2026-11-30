@@ -34,13 +34,13 @@
 | Этап | Фича | Спецификация |
 |---|---|---|
 | Загрузка, анализ, выбор, нарезка, метаданные, отчёт | 001 | [`spec.md`](../specs/001-link-to-clips/spec.md), [`plan.md`](../specs/001-link-to-clips/plan.md) |
-| Подготовка к публикации, очередь, публикация, догон | 002 (план) | [`spec.md`](../specs/002-instagram-publishing/spec.md), [`plan.md`](../specs/002-instagram-publishing/plan.md) |
+| Подготовка к публикации, очередь, публикация, догон | 002 (задачи) | [`spec.md`](../specs/002-instagram-publishing/spec.md), [`plan.md`](../specs/002-instagram-publishing/plan.md), [`tasks.md`](../specs/002-instagram-publishing/tasks.md) |
 
 Количество клипов: N = min(10, max(5, ⌈длина в минутах / 6⌉)).
 
 ## Публикация (фича 002, план)
 
-Решения: [`research.md`](../specs/002-instagram-publishing/research.md).
+Решения: [`research.md`](../specs/002-instagram-publishing/research.md). Порядок реализации (51 задача, MVP = US1 подготовка Reels): [`tasks.md`](../specs/002-instagram-publishing/tasks.md).
 
 ```
 metadata -> prepare   субтитры 2–4 слова (ASS, libass) + хук на 0–2 с, описание Qwen 3B
