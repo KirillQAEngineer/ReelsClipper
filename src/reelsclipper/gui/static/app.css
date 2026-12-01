@@ -333,3 +333,27 @@ details.dl .menu { position: absolute; right: 0; top: calc(100% + 4px); z-index:
 .acc-dot.bad { background: var(--bad); }
 .acc-select { font: inherit; font-size: 12px; padding: 2px 4px; max-width: 160px; }
 .acc-pick { display: flex; align-items: center; gap: 6px; }
+/* Баннеры на Reel (фича 005, US6) */
+.ban-grid { display: grid; grid-template-columns: 180px 1fr; gap: 14px; }
+.ban-lib { display: flex; flex-direction: column; gap: 6px; }
+.ban-tiles { display: flex; flex-direction: column; gap: 6px; max-height: 300px; overflow: auto; }
+.ban-tile { position: relative; display: flex; align-items: center; gap: 6px; padding: 4px 22px 4px 4px; border: 1px solid var(--line); border-radius: 8px; cursor: pointer; background: var(--chip); }
+.ban-tile:hover { border-color: var(--accent); }
+.ban-tile img { width: 40px; height: 40px; object-fit: contain; background: repeating-conic-gradient(#ccc 0 25%, #fff 0 50%) 0 0 / 10px 10px; border-radius: 4px; }
+.ban-chip { max-width: 110px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 2px 6px; border-radius: 4px; font-size: 12px; }
+.ban-del { position: absolute; top: 2px; right: 4px; border: 0; background: none; color: var(--muted); cursor: pointer; font-size: 16px; }
+.ban-file { cursor: pointer; text-align: center; }
+.ban-text-form { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
+.ban-center { display: flex; flex-direction: column; align-items: center; }
+.ban-stage { position: relative; width: 240px; aspect-ratio: 9 / 16; background: #000; border-radius: 10px; overflow: hidden; user-select: none; touch-action: none; }
+.ban-stage img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.ban-box { position: absolute; border: 2px dashed rgba(255, 255, 255, .8); border-radius: 4px; cursor: move; box-sizing: border-box; }
+.ban-box.on { border-color: var(--accent); border-style: solid; }
+.ban-box.off { opacity: .35; }
+.ban-n { position: absolute; top: -2px; left: -2px; background: var(--accent); color: #fff; font-size: 11px; padding: 0 4px; border-radius: 3px; }
+.ban-resize { position: absolute; right: -6px; bottom: -6px; width: 12px; height: 12px; background: var(--accent); border-radius: 50%; cursor: nwse-resize; }
+.ban-list { margin-top: 10px; display: flex; flex-direction: column; gap: 6px; }
+.ban-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; }
+.ban-row.on { border-color: var(--accent); }
+.ban-row input[type="number"] { width: 70px; }
+.ban-warn { color: var(--warn, #b7791f); font-size: 13px; margin-top: 4px; }

@@ -125,15 +125,15 @@ US1 → US4 → US3 → поправка конституции → US2 → US6 
 
 **Independent Test**: quickstart.md › 6.
 
-- [ ] T043 [P] [US6] Unit-тесты в `tests/unit/test_banners_geometry.py`: прямоугольник по долям кадра, пересечение с зоной заголовка и субтитров, фильтр `overlay` с `enable=between`, событие ASS текстовой плашки, отрезок вне длины Reel → ошибка, больше 5 баннеров → ошибка
-- [ ] T044 [P] [US6] Интеграционные тесты в `tests/integration/test_banners_render.py`: PNG виден на 7 с и не виден на 3 с, прозрачность сохраняется, плашка весь ролик, удаление из библиотеки не меняет Reel, отпечаток меняется только у Reel с баннером
-- [ ] T045 [P] [US6] Контрактные тесты `banners`/`banner` в `tests/contract/test_cli_banners.py` и `/api/banners*`, `.../banners/preview` в `tests/contract/test_gui_api.py`
-- [ ] T046 [US6] `src/reelsclipper/core/banners.py`: геометрия, перекрытия, фильтры и события ASS (research.md R5; data-model.md › BannerPlacement.x, BannerPlacement.y, BannerPlacement.width, BannerPlacement.start_s, BannerPlacement.end_s)
-- [ ] T047 [US6] Библиотека в `src/reelsclipper/banners.py` и `src/reelsclipper/store.py`: добавить картинку (проверка PNG, размер и сторона по data-model.md › Banner.image), добавить текст (data-model.md › Banner.text, Banner.style), список, удаление с очисткой файла без ссылок (research.md R6)
-- [ ] T048 [US6] Прожиг баннеров: `burn_ass(..., overlays)` в `src/reelsclipper/adapters/ffmpeg.py`, баннеры и отпечаток в `src/reelsclipper/stages/prepare.py`, `PublishAsset.banners`; баннеры на Reel в `src/reelsclipper/edits.py` (`set_banners`, событие `edit.banners`)
-- [ ] T049 [US6] CLI `banners list/add-image/add-text/delete`, `banner put/remove/list` в `src/reelsclipper/cli.py`
-- [ ] T050 [US6] API библиотеки и предпросмотра кадра с баннерами в `src/reelsclipper/gui/server.py`
-- [ ] T051 [US6] Окно: вкладка «Баннеры»: библиотека, добавление картинки и текста, перетаскивание и размер на кадре, отрезок времени, список на Reel, предупреждения в `src/reelsclipper/gui/static/app.js` и `app.css`
+- [x] T043 [P] [US6] Unit-тесты в `tests/unit/test_banners_geometry.py`: прямоугольник по долям кадра, пересечение с зоной заголовка и субтитров, фильтр `overlay` с `enable=between`, событие ASS текстовой плашки, отрезок вне длины Reel → ошибка, больше 5 баннеров → ошибка
+- [x] T044 [P] [US6] Интеграционные тесты в `tests/integration/test_banners_render.py`: PNG виден на 7 с и не виден на 3 с, прозрачность сохраняется, плашка весь ролик, удаление из библиотеки не меняет Reel, отпечаток меняется только у Reel с баннером
+- [x] T045 [P] [US6] Контрактные тесты `banners`/`banner` в `tests/contract/test_cli_banners.py` и `/api/banners*`, `.../banners/preview` в `tests/contract/test_gui_api.py`
+- [x] T046 [US6] `src/reelsclipper/core/banners.py`: геометрия, перекрытия, фильтры и события ASS (research.md R5; data-model.md › BannerPlacement.x, BannerPlacement.y, BannerPlacement.width, BannerPlacement.start_s, BannerPlacement.end_s)
+- [x] T047 [US6] Библиотека в `src/reelsclipper/banners.py` и `src/reelsclipper/store.py`: добавить картинку (проверка PNG, размер и сторона по data-model.md › Banner.image), добавить текст (data-model.md › Banner.text, Banner.style), список, удаление с очисткой файла без ссылок (research.md R6)
+- [x] T048 [US6] Прожиг баннеров: `burn_ass(..., overlays)` в `src/reelsclipper/adapters/ffmpeg.py`, баннеры и отпечаток в `src/reelsclipper/stages/prepare.py`, `PublishAsset.banners`; баннеры на Reel в `src/reelsclipper/edits.py` (`set_banners`, событие `edit.banners`)
+- [x] T049 [US6] CLI `banners list/add-image/add-text/delete`, `banner put/remove/list` в `src/reelsclipper/cli.py`
+- [x] T050 [US6] API библиотеки и предпросмотра кадра с баннерами в `src/reelsclipper/gui/server.py`
+- [x] T051 [US6] Окно: вкладка «Баннеры»: библиотека, добавление картинки и текста, перетаскивание и размер на кадре, отрезок времени, список на Reel, предупреждения в `src/reelsclipper/gui/static/app.js` и `app.css`
 
 ---
 

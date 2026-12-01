@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import os
 import secrets
 import subprocess
@@ -27,7 +28,16 @@ from reelsclipper.models import UtcDatetime, utcnow
 from reelsclipper.secrets import mask
 
 Op = Literal[
-    "run", "resume", "stage", "pick", "prepare", "caption", "publish_now", "template", "trim"
+    "run",
+    "resume",
+    "stage",
+    "pick",
+    "prepare",
+    "caption",
+    "publish_now",
+    "template",
+    "trim",
+    "banners",
 ]
 Status = Literal["waiting", "running", "done", "failed", "interrupted"]
 ACTIVE: tuple[Status, ...] = ("waiting", "running")
@@ -45,6 +55,7 @@ LABELS = {
     "caption": "Пересборка клипа",
     "publish_now": "Публикация",
     "trim": "Обрезка Reel",
+    "banners": "Баннеры Reel",
 }
 
 
@@ -214,6 +225,9 @@ def cli_args(op: str, args: dict[str, Any], job_id: str | None) -> list[str]:
         if args.get("snap") is False:
             out.append("--exact")
         return out
+    if op == "banners":
+        data = json.dumps(args.get("banners") or [], ensure_ascii=False, separators=(",", ":"))
+        return ["banner", "set", job_id, str(int(args["clip"])), "--data", data]
     raise ValueError(f"неизвестная операция: {op}")
 
 

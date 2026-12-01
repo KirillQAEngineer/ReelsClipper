@@ -613,7 +613,7 @@ async function editReel(job, index) {
         ${film ? `<div class="muted small" style="margin-top:8px">Обложка из постера фильма. Сменить постер можно кнопкой «Постер» над списком.</div>` : ""}
       </div>
       <div class="re-main">
-      <div class="re-tabs" role="tablist"><button type="button" class="on" data-tab="text">Текст и обложка</button><button type="button" data-tab="len">Длина</button></div>
+      <div class="re-tabs" role="tablist"><button type="button" class="on" data-tab="text">Текст и обложка</button><button type="button" data-tab="len">Длина</button><button type="button" data-tab="ban">Баннеры</button></div>
       <form id="re-form" autocomplete="off">
         <label class="pub-pick"><input type="checkbox" name="publish" ${r.publish ? "checked" : ""}><span>Публиковать (в очередь попадут только отмеченные)</span></label>
         <label class="field"><span>Заголовок на обложке (необязательно, до 6 слов)</span><input type="text" name="hook" value="${h(r.hook)}"><div class="field-error" data-for="hook"></div></label>
@@ -634,16 +634,19 @@ async function editReel(job, index) {
           <button class="btn" type="button" data-act="cancel">Отмена</button><button class="btn primary" type="submit">Сохранить</button></div>
       </form>
       <div id="re-len" hidden></div>
+      <div id="re-ban" hidden></div>
       </div>
     </div>`, "wide re-box");
-  let lenReady = false;
+  const ready = { len: false, ban: false };
   modal.querySelectorAll(".re-tabs [data-tab]").forEach((b) => {
     b.onclick = () => {
       modal.querySelectorAll(".re-tabs [data-tab]").forEach((x) => x.classList.toggle("on", x === b));
-      const len = b.dataset.tab === "len";
-      modal.querySelector("#re-form").hidden = len;
-      modal.querySelector("#re-len").hidden = !len;
-      if (len && !lenReady) { lenReady = true; trimPanel(job, index, modal.querySelector("#re-len")); }
+      const tab = b.dataset.tab;
+      modal.querySelector("#re-form").hidden = tab !== "text";
+      modal.querySelector("#re-len").hidden = tab !== "len";
+      modal.querySelector("#re-ban").hidden = tab !== "ban";
+      if (tab === "len" && !ready.len) { ready.len = true; trimPanel(job, index, modal.querySelector("#re-len")); }
+      if (tab === "ban" && !ready.ban) { ready.ban = true; bannersPanel(job, index, modal.querySelector("#re-ban")); }
     };
   });
   const form = modal.querySelector("#re-form");
@@ -854,6 +857,260 @@ async function trimPanel(job, index, box) {
       await poll();
       refreshJob(job.id, true);
     } catch (err) { q("#tr-warn").innerHTML = `<div class="field-error">${h(err.message)}</div>`; }
+  };
+}
+
+// --- Баннеры на Reel (фича 005, US6) -------------------------------------------------
+
+const BANNER_SIZES = { S: 44, M: 60, L: 80 };
+
+function readFileBase64(file) {
+  return new Promise((resolve) => {
+    const r = new FileReader();
+    r.onload = () => resolve(String(r.result).split(",")[1] || "");
+    r.readAsDataURL(file);
+  });
+}
+
+// Высота плашки в долях кадра: та же оценка, что в core/banners.py (кегль, перенос по словам).
+function textBoxShare(p) {
+  const size = BANNER_SIZES[(p.style && p.style.size) || "M"];
+  const inner = Math.max(p.width * 1080 - 32, size);
+  const chars = Math.max(4, Math.floor(inner / (size * 0.55)));
+  const lines = [];
+  for (const word of String(p.text || "").split(/\s+/).filter(Boolean)) {
+    const last = lines[lines.length - 1];
+    if (last && (last + " " + word).length <= chars) lines[lines.length - 1] = last + " " + word;
+    else lines.push(word);
+  }
+  const longest = Math.max(1, ...lines.map((l) => l.length));
+  const w = Math.min(p.width * 1080, longest * size * 0.55 + 32);
+  const hgt = Math.max(1, lines.length) * size * 1.25 + 32;
+  return { w: w / 1080, h: hgt / 1920 };
+}
+
+async function bannersPanel(job, index, box) {
+  box.innerHTML = `<div class="muted">Загружаю баннеры…</div>`;
+  let e;
+  let lib;
+  try {
+    [e, lib] = await Promise.all([api(`/api/jobs/${job.id}/clips/${index}/edit`), api("/api/banners")]);
+  } catch (err) { box.innerHTML = `<div class="alert bad"><span class="msg">${h(err.message)}</span></div>`; return; }
+  const dur = e.duration_s;
+  let placed = e.banners.map((p) => ({ ...p }));
+  if (e.locked) {
+    box.innerHTML = `<div class="alert warn"><span class="msg">${h(e.locked_reason || "Баннеры этого Reel менять нельзя")}</span></div>
+      <div class="muted small">Баннеров на Reel: ${placed.length}.</div>`;
+    return;
+  }
+  const ratios = {}; // картинка → высота/ширина
+  let selected = placed.length ? 0 : -1;
+  let atS = Math.min(1, dur / 2);
+  const nameOf = (p) => {
+    const b = lib.find((x) => x.id === p.banner_id);
+    return b ? b.name : p.kind === "image" ? "Картинка" : `«${p.text}»`;
+  };
+  const imgUrl = (p, k) => {
+    const b = lib.find((x) => x.id === p.banner_id && x.image === p.image);
+    return b ? b.image_url : `/banner-placed/${job.id}/${index}/${k + 1}?t=${TOKEN}`;
+  };
+  box.innerHTML = `
+    <div class="ban-grid">
+      <div class="ban-lib">
+        <div class="small"><b>Библиотека</b></div>
+        <div id="bn-tiles" class="ban-tiles"></div>
+        <label class="btn small ban-file">Добавить картинку<input type="file" id="bn-png" accept="image/png" hidden></label>
+        <details id="bn-text-box"><summary class="btn small">Добавить текст</summary>
+          <form id="bn-text" class="ban-text-form" autocomplete="off">
+            <input type="text" name="name" placeholder="Имя в библиотеке" maxlength="60" required>
+            <input type="text" name="text" placeholder="Текст плашки" maxlength="80" required>
+            <div class="row small" style="gap:6px"><span>Текст</span><input type="color" name="color" value="#ffffff">
+              <span>Фон</span><input type="color" name="bg" value="#000000"></div>
+            <div class="row small" style="gap:6px"><span>Фон</span><input type="range" name="op" min="0" max="100" value="60" style="flex:1"></div>
+            <div class="row small" style="gap:6px"><span>Размер</span><select name="size"><option>S</option><option selected>M</option><option>L</option></select>
+              <span class="spacer"></span><button class="btn small primary" type="submit">В библиотеку</button></div>
+          </form>
+        </details>
+        <div id="bn-lib-err"></div>
+      </div>
+      <div class="ban-center">
+        <div class="ban-stage" id="bn-stage"><img id="bn-frame" alt=""><div id="bn-boxes"></div></div>
+        <div class="row small" style="gap:8px;margin-top:6px"><span>Кадр</span>
+          <input type="range" id="bn-at" min="0" max="${Math.max(0, dur - 0.1).toFixed(1)}" step="0.1" value="${atS}" style="flex:1"><b id="bn-at-val"></b></div>
+        <div class="muted small">Тяни баннер мышью, размер меняй за правый нижний угол.</div>
+      </div>
+    </div>
+    <div id="bn-list" class="ban-list"></div>
+    <div id="bn-warn"></div>
+    <div class="row" style="margin-top:14px">
+      <span class="muted small">Пересоберётся только этот Reel.</span><span class="spacer"></span>
+      <button class="btn primary" type="button" data-act="bn-save">Сохранить баннеры</button></div>`;
+  const q = (sel) => box.querySelector(sel);
+  const stage = q("#bn-stage");
+  const warn = (list, bad = false) => {
+    q("#bn-warn").innerHTML = list.map((w) => `<div class="${bad ? "field-error" : "ban-warn"}">${h(w)}</div>`).join("");
+  };
+  const tiles = () => {
+    q("#bn-tiles").innerHTML = lib.length ? lib.map((b) => `
+      <div class="ban-tile" data-id="${b.id}" title="Поставить на Reel">
+        ${b.image_url ? `<img src="${h(b.image_url)}" alt="">` : `<span class="ban-chip" style="color:${h(b.style.text_color)};background:${h(b.style.backdrop_color)}">${h(b.text)}</span>`}
+        <span class="small">${h(b.name)}</span>
+        <button type="button" class="ban-del" data-del="${b.id}" title="Удалить из библиотеки">×</button>
+      </div>`).join("") : `<div class="muted small">Пока пусто</div>`;
+    box.querySelectorAll(".ban-tile").forEach((t) => {
+      t.onclick = (ev) => {
+        if (ev.target.closest("[data-del]")) return;
+        if (placed.length >= 5) { warn(["На Reel не больше 5 баннеров"], true); return; }
+        const b = lib.find((x) => x.id === Number(t.dataset.id));
+        placed.push({ banner_id: b.id, kind: b.kind, image: b.image, text: b.text, style: b.style, x: 0.5, y: 0.85, width: b.kind === "image" ? 0.3 : 0.6, start_s: null, end_s: null });
+        selected = placed.length - 1;
+        loadRatio(placed[selected], b.image_url);
+        render();
+      };
+    });
+    box.querySelectorAll("[data-del]").forEach((d) => {
+      d.onclick = async () => {
+        try {
+          await api(`/api/banners/${d.dataset.del}`, { method: "DELETE" });
+          lib = lib.filter((x) => x.id !== Number(d.dataset.del));
+          tiles();
+          render();
+          toast("Баннер удалён из библиотеки. Reels, где он стоит, не меняются");
+        } catch (err) { q("#bn-lib-err").innerHTML = `<div class="field-error">${h(err.message)}</div>`; }
+      };
+    });
+  };
+  const addToLib = async (body) => {
+    try {
+      const b = await api("/api/banners", { method: "POST", body });
+      lib = [...lib, b].sort((a, c) => a.name.localeCompare(c.name));
+      q("#bn-lib-err").innerHTML = "";
+      tiles();
+      return b;
+    } catch (err) { q("#bn-lib-err").innerHTML = `<div class="field-error">${h(err.message)}</div>`; return null; }
+  };
+  q("#bn-png").onchange = async (ev) => {
+    const file = ev.target.files[0];
+    if (!file) return;
+    const name = file.name.replace(/\.png$/i, "").slice(0, 60) || "Картинка";
+    await addToLib({ name, kind: "image", file: { name: file.name, data: await readFileBase64(file) } });
+    ev.target.value = "";
+  };
+  q("#bn-text").onsubmit = async (ev) => {
+    ev.preventDefault();
+    const f = ev.target.elements;
+    const b = await addToLib({ name: f.name.value.trim(), kind: "text", text: f.text.value.trim(), style: {
+      text_color: f.color.value.toUpperCase(), backdrop_color: f.bg.value.toUpperCase(),
+      backdrop_opacity: Number(f.op.value), size: f.size.value } });
+    if (b) { ev.target.reset(); q("#bn-text-box").open = false; }
+  };
+  const boxShare = (p) => {
+    if (p.kind === "text") return textBoxShare(p);
+    const r = ratios[p.image] || 1;
+    return { w: p.width, h: (p.width * 1080 * r) / 1920 };
+  };
+  const drawBoxes = () => {
+    q("#bn-boxes").innerHTML = placed.map((p, k) => {
+      const s = boxShare(p);
+      const left = Math.min(Math.max(p.x - s.w / 2, 0), 1 - s.w);
+      const top = Math.min(Math.max(p.y - s.h / 2, 0), 1 - s.h);
+      const live = p.start_s === null || (atS >= p.start_s && atS <= p.end_s);
+      return `<div class="ban-box ${k === selected ? "on" : ""} ${live ? "" : "off"}" data-k="${k}"
+        style="left:${(left * 100).toFixed(2)}%;top:${(top * 100).toFixed(2)}%;width:${(s.w * 100).toFixed(2)}%;height:${(s.h * 100).toFixed(2)}%">
+        <span class="ban-n">${k + 1}</span><i class="ban-resize" data-k="${k}"></i></div>`;
+    }).join("");
+    box.querySelectorAll(".ban-box").forEach((el) => {
+      el.onpointerdown = (ev) => {
+        const k = Number(el.dataset.k);
+        const p = placed[k];
+        selected = k;
+        const rect = stage.getBoundingClientRect();
+        const resize = ev.target.classList.contains("ban-resize");
+        const start = { x: ev.clientX, y: ev.clientY, px: p.x, py: p.y, w: p.width };
+        el.setPointerCapture(ev.pointerId);
+        ev.preventDefault();
+        el.onpointermove = (mv) => {
+          const dx = (mv.clientX - start.x) / rect.width;
+          const dy = (mv.clientY - start.y) / rect.height;
+          if (resize) p.width = Math.min(1, Math.max(0.05, start.w + dx * 2));
+          else { p.x = Math.min(1, Math.max(0, start.px + dx)); p.y = Math.min(1, Math.max(0, start.py + dy)); }
+          drawBoxes();
+        };
+        el.onpointerup = () => {
+          el.onpointermove = null;
+          p.x = Math.round(p.x * 1000) / 1000; p.y = Math.round(p.y * 1000) / 1000; p.width = Math.round(p.width * 1000) / 1000;
+          render();
+        };
+      };
+    });
+  };
+  const list = () => {
+    q("#bn-list").innerHTML = placed.length ? placed.map((p, k) => `
+      <div class="ban-row ${k === selected ? "on" : ""}" data-k="${k}">
+        <b>${k + 1}.</b><span>${h(nameOf(p))}</span>
+        <label class="small"><input type="checkbox" data-whole="${k}" ${p.start_s === null ? "checked" : ""}> весь ролик</label>
+        ${p.start_s === null ? "" : `<span class="small">с <input type="number" step="0.1" min="0" max="${dur.toFixed(1)}" data-from="${k}" value="${p.start_s}"> по
+          <input type="number" step="0.1" min="0" max="${dur.toFixed(1)}" data-to="${k}" value="${p.end_s}"> с</span>`}
+        <span class="spacer"></span><button type="button" class="btn small" data-rm="${k}">Убрать</button>
+      </div>`).join("") : `<div class="muted small">На Reel баннеров нет. Выбери баннер в библиотеке слева.</div>`;
+    box.querySelectorAll("[data-whole]").forEach((c) => {
+      c.onchange = () => {
+        const p = placed[Number(c.dataset.whole)];
+        if (c.checked) { p.start_s = null; p.end_s = null; } else { p.start_s = 0; p.end_s = Math.round(Math.min(dur, 5) * 10) / 10; }
+        render();
+      };
+    });
+    box.querySelectorAll("[data-from],[data-to]").forEach((i) => {
+      i.onchange = () => {
+        const p = placed[Number(i.dataset.from ?? i.dataset.to)];
+        p[i.dataset.from !== undefined ? "start_s" : "end_s"] = Number(i.value);
+        render();
+      };
+    });
+    box.querySelectorAll("[data-rm]").forEach((b) => {
+      b.onclick = () => { placed.splice(Number(b.dataset.rm), 1); selected = Math.min(selected, placed.length - 1); render(); };
+    });
+  };
+  let timer = null;
+  let seq = 0;
+  let valid = true;
+  const preview = () => {
+    clearTimeout(timer);
+    timer = setTimeout(async () => {
+      const my = ++seq;
+      try {
+        const res = await api(`/api/jobs/${job.id}/clips/${index}/banners/preview`, { method: "POST", body: { at_s: atS, banners: placed } });
+        if (my !== seq) return;
+        q("#bn-frame").src = res.frame;
+        valid = true;
+        warn(res.warnings);
+      } catch (err) { if (my === seq) { valid = false; warn([err.message], true); } }
+    }, 300);
+  };
+  const render = () => { drawBoxes(); list(); preview(); };
+  // Пропорции картинок для рамок: грузим каждую один раз.
+  function loadRatio(p, url) {
+    if (p.kind !== "image" || ratios[p.image] || !url) return;
+    const im = new Image();
+    im.onload = () => { ratios[p.image] = im.naturalHeight / im.naturalWidth; drawBoxes(); };
+    im.src = url;
+  }
+  placed.forEach((p, k) => loadRatio(p, imgUrl(p, k)));
+  q("#bn-at").oninput = () => { atS = Number(q("#bn-at").value); q("#bn-at-val").textContent = `${atS.toFixed(1)} с`; drawBoxes(); };
+  q("#bn-at").onchange = () => preview();
+  q("#bn-at-val").textContent = `${atS.toFixed(1)} с`;
+  tiles();
+  render();
+  q('[data-act="bn-save"]').onclick = async () => {
+    if (!valid) return;
+    try {
+      const res = await api(`/api/jobs/${job.id}/clips/${index}/edit`, { method: "PUT", body: { banners: placed } });
+      editing = false;
+      closeModal();
+      toast(res.warnings && res.warnings.length ? `Сохранено. ${res.warnings.join(". ")}` : "Баннеры сохранены, Reel пересобирается");
+      await poll();
+      refreshJob(job.id, true);
+    } catch (err) { warn([err.message], true); }
   };
 }
 

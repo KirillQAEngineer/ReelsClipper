@@ -17,20 +17,30 @@ from pathlib import Path
 from typing import Any
 
 from reelsclipper.config import Settings
+from reelsclipper.core import banners as banner_core
 from reelsclipper.core import trim
 from reelsclipper.joblog import JobLog
 from reelsclipper.locks import job_lock
 from reelsclipper.models import (
+    BannerPlacement,
     CandidateList,
     Captions,
     ClipEdit,
+    CoverStyle,
     Job,
     MomentCandidate,
     PublicationStatus,
     Stage,
+    TemplateSnapshot,
     Word,
 )
-from reelsclipper.stages import Adapters, StageContext, atomic_write_json, read_json
+from reelsclipper.stages import (
+    Adapters,
+    StageContext,
+    atomic_write_json,
+    atomic_write_text,
+    read_json,
+)
 from reelsclipper.stages.render import edit_path, load_edit
 from reelsclipper.store import INFLIGHT, Store
 
@@ -187,6 +197,7 @@ def view(store: Store, settings: Settings, job: Job, index: int) -> dict[str, An
         ],
         "phrases": _phrases_near(job, lo, hi),
         "banners": [b.model_dump(mode="json") for b in edit.banners] if edit else [],
+        "banner_warnings": banner_warnings(job, settings, index, edit.banners if edit else []),
         "locked": reason is not None,
         "locked_reason": reason[0] if reason else None,
         "warnings": warnings,
@@ -357,7 +368,20 @@ def apply(
         path = edit_path(job, index)
         old_edit = load_edit(job, index)
         backup = _Backup(job, index)
-        if bounds is None:
+        if bounds is None and old_edit is not None and old_edit.banners:
+            # Сброс длины не убирает баннеры (US6): правка остаётся с отрезком системы.
+            auto = auto_segment(job, settings, index)
+            atomic_write_json(
+                path,
+                ClipEdit(
+                    index=index,
+                    start_s=auto.start_s,
+                    end_s=auto.end_s,
+                    snap=old_edit.snap,
+                    banners=old_edit.banners,
+                ),
+            )
+        elif bounds is None:
             path.unlink(missing_ok=True)
         else:
             edit = ClipEdit(
@@ -394,16 +418,244 @@ def apply(
     return new_seg
 
 
+# --- баннеры (US6) ---------------------------------------------------------------------
+
+
+def _cover_style(job: Job) -> CoverStyle:
+    from reelsclipper.stages.prepare import snapshot_file
+
+    path = snapshot_file(job)
+    if not path.exists():
+        return CoverStyle()
+    try:
+        return TemplateSnapshot.model_validate(read_json(path)).cover
+    except (OSError, ValueError):
+        return CoverStyle()
+
+
+def _image_sizes(
+    settings: Settings, placements: list[BannerPlacement]
+) -> dict[str, tuple[int, int]]:
+    out: dict[str, tuple[int, int]] = {}
+    for p in placements:
+        if p.image and p.image not in out:
+            try:
+                out[p.image] = banner_core.image_size(settings.data_dir / p.image)
+            except (OSError, banner_core.BannerError):
+                continue
+    return out
+
+
+def banner_warnings(
+    job: Job, settings: Settings, index: int, placements: list[BannerPlacement]
+) -> list[str]:
+    """Предупреждения о перекрытии заголовка и субтитров (FR-053)."""
+    if not placements:
+        return []
+    from reelsclipper.stages.prepare import load_asset
+
+    try:
+        asset = load_asset(job, index)
+    except (OSError, ValueError):
+        asset = None
+    seg = current_segment(job, settings, index)
+    late = [
+        f"Баннер {n} показывается до {p.end_s:g} с, а Reel теперь {seg.duration_s:.1f} с"
+        for n, p in enumerate(placements, start=1)
+        if p.end_s is not None and p.end_s > seg.duration_s + 0.05
+    ]
+    return late + banner_core.overlaps(
+        placements,
+        hook=asset.hook if asset is not None else "",
+        style=_cover_style(job),
+        subtitles=asset.has_subtitles if asset is not None else True,
+        images=_image_sizes(settings, placements),
+    )
+
+
+def check_banners(
+    job: Job, settings: Settings, index: int, placements: list[BannerPlacement]
+) -> list[str]:
+    """Проверка баннеров без сохранения: число, отрезок, файлы. Возвращает предупреждения."""
+    seg = current_segment(job, settings, index)
+    try:
+        banner_core.validate(placements, seg.duration_s)
+    except banner_core.BannerError as exc:
+        raise EditError(str(exc)) from None
+    for n, p in enumerate(placements, start=1):
+        if p.image and not (settings.data_dir / p.image).is_file():
+            raise EditError(f"Баннер {n}: картинка не найдена, добавь её в библиотеку заново")
+    return banner_warnings(job, settings, index, placements)
+
+
+def set_banners(
+    store: Store,
+    settings: Settings,
+    adapters: Adapters,
+    job: Job,
+    index: int,
+    placements: list[BannerPlacement],
+    *,
+    progress: Progress | None = None,
+) -> list[str]:
+    """Сохраняет баннеры Reel и пересобирает только его (``prepare`` одного номера).
+
+    Видео клипа не перекодируется заново: баннеры прожигаются вместе с субтитрами. Если
+    пересборка не удалась, возвращается прежняя правка. Если Reel уже успел замениться
+    (сбой на отчёте), его отпечаток не совпадёт с правкой и следующий ``prepare``
+    пересоберёт его по прежним баннерам.
+    """
+    emit = progress or (lambda _line: None)
+    ensure_ready(store, job)
+    ensure_unlocked(store, job, index)
+    warnings = check_banners(job, settings, index, placements)
+    with job_lock(job.job_dir) as got:
+        if not got:
+            raise EditError("Задача сейчас занята, подожди", EXIT_BUSY, 409)
+        ensure_unlocked(store, job, index)
+        path = edit_path(job, index)
+        old_raw = path.read_bytes() if path.exists() else None
+        old_edit = load_edit(job, index)
+        auto = auto_segment(job, settings, index)
+        if old_edit is not None:
+            new_edit: ClipEdit | None = old_edit.model_copy(update={"banners": placements})
+            trimmed = (old_edit.start_s, old_edit.end_s) != (auto.start_s, auto.end_s)
+            if not placements and not trimmed:
+                new_edit = None
+        elif placements:
+            new_edit = ClipEdit(
+                index=index, start_s=auto.start_s, end_s=auto.end_s, banners=placements
+            )
+        else:
+            new_edit = None
+        if new_edit is None:
+            path.unlink(missing_ok=True)
+        else:
+            atomic_write_json(path, ClipEdit.model_validate(new_edit.model_dump()))
+        with JobLog(job.job_dir) as log:
+            log.info(
+                "edit.banners",
+                index=index,
+                count=len(placements),
+                ids=[p.banner_id for p in placements],
+            )
+            try:
+                _rebuild_banners(store, settings, adapters, job, index, log, emit)
+            except BaseException:
+                if old_raw is None:
+                    path.unlink(missing_ok=True)
+                else:
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(old_raw)
+                log.error("edit.banners.failed", index=index, exc_info=True)
+                raise
+    return warnings
+
+
+def _rebuild_banners(
+    store: Store,
+    settings: Settings,
+    adapters: Adapters,
+    job: Job,
+    index: int,
+    log: JobLog,
+    progress: Progress,
+) -> None:
+    from reelsclipper import templates
+    from reelsclipper.stages import prepare, report
+
+    if not store.stage_is_done(job, Stage.PREPARE):
+        return  # Reels ещё не собраны: баннеры возьмёт обычный этап prepare
+    ctx = StageContext(settings=settings, log=log, adapters=adapters)
+    progress(f"Клип {index}: баннеры, субтитры и заголовок")
+    templates.ensure_snapshot(store, settings, job)
+    ctx.locked_clips = templates.locked_clips(store, job)
+    prepare.run(job, ctx, only=frozenset({index}))
+    if store.stage_is_done(job, Stage.REPORT):
+        report.run(job, ctx)
+
+
+def banner_frame(
+    settings: Settings,
+    ffmpeg: Any,
+    job: Job,
+    index: int,
+    at_s: float,
+    placements: list[BannerPlacement],
+) -> Path:
+    """Кадр Reel в момент ``at_s`` с баннерами до сохранения (FR-053, кэш ``data_dir/preview``)."""
+    from reelsclipper.assets import FONT_FAMILY
+    from reelsclipper.core.subtitles import build_ass
+    from reelsclipper.stages.metadata import load_meta
+    from reelsclipper.stages.prepare import _workdir, publish_dir
+    from reelsclipper.templates import _trim_cache, preview_dir
+
+    try:
+        clip_file = job.job_dir / load_meta(job, index)["file"]
+    except (OSError, KeyError, ValueError):
+        raise EditError("Клипа ещё нет: дождись нарезки", status=409) from None
+    info = ffmpeg.stream_info(clip_file)
+    at = min(max(0.0, at_s), max(0.0, info.duration_s - 0.05))
+    ass_file = publish_dir(job) / f"clip_{index:02d}.ass"
+    base = (
+        ass_file.read_text(encoding="utf-8")
+        if ass_file.exists()
+        else build_ass([], "", FONT_FAMILY, _cover_style(job))
+    )
+    ass = banner_core.add_to_ass(
+        banner_core.strip_banners(base), placements, FONT_FAMILY, info.duration_s
+    )
+    try:
+        items = banner_core.overlays(
+            placements, settings.data_dir, (info.width, info.height), info.duration_s
+        )
+    except (OSError, banner_core.BannerError) as exc:
+        raise EditError(f"Картинка баннера недоступна: {exc}") from None
+    st = clip_file.stat()
+    key = hashlib.sha256(
+        "\0".join(
+            [
+                "banners",
+                str(clip_file.resolve()),
+                str(st.st_mtime_ns),
+                f"{at:.2f}",
+                ass,
+                *(f"{o.path.name}:{o.x}:{o.y}:{o.w}:{o.h}" for o in items),
+            ]
+        ).encode()
+    ).hexdigest()[:32]
+    work = preview_dir(settings)
+    dest = work / f"cover_{key}.jpg"
+    if not dest.exists():
+        wd = _workdir(job)
+        # Имя по ключу: параллельные предпросмотры не читают чужой ASS (сервер многопоточный).
+        name = f"preview_banners_{index:02d}_{key[:12]}.ass"
+        atomic_write_text(wd / name, ass)
+        tmp = dest.with_name(dest.stem + ".part.jpg")
+        try:
+            ffmpeg.render_banner_frame(clip_file, at, name, wd, tmp, items)
+            os.replace(tmp, dest)
+        finally:
+            (wd / name).unlink(missing_ok=True)
+            tmp.unlink(missing_ok=True)
+    _trim_cache(work)
+    return dest
+
+
 __all__ = [
     "EditError",
     "EditLocked",
     "Segment",
     "apply",
     "auto_segment",
+    "banner_frame",
+    "banner_warnings",
     "boundary_frames",
+    "check_banners",
     "current_segment",
     "ensure_ready",
     "ensure_unlocked",
     "plan",
+    "set_banners",
     "view",
 ]

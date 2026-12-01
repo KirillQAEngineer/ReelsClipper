@@ -199,7 +199,8 @@ def _read_json(path: Path) -> Any:
 
 def make_app(ctx: GuiContext) -> Bottle:
     app = Bottle()
-    bottle.BaseRequest.MEMFILE_MAX = 1024 * 1024
+    # PNG баннера до 5 МБ приходит в base64 (фича 005, US6): ~6,7 МБ JSON.
+    bottle.BaseRequest.MEMFILE_MAX = 8 * 1024 * 1024
 
     def media_token_ok() -> bool:
         return hmac.compare_digest(str(request.query.get("t") or ""), ctx.token)
@@ -1150,8 +1151,10 @@ def make_app(ctx: GuiContext) -> Bottle:
         from reelsclipper import edits
 
         data = body()
-        if data.get("banners"):
-            raise ApiError(422, "Баннеры появятся в следующем обновлении", "banners")
+        if "banners" in data:
+            if any(data.get(k) is not None for k in ("start_s", "end_s")):
+                raise ApiError(422, "Длину и баннеры сохраняй по отдельности", "banners")
+            return _put_banners(job_id, n, data.get("banners"))
         start, end = _num(data, "start_s"), _num(data, "end_s")
         snap = data.get("snap", True) is not False
         settings = ctx.settings()
@@ -1164,6 +1167,152 @@ def make_app(ctx: GuiContext) -> Bottle:
         out = spawn("trim", args, job_id)
         out["warnings"] = bounds.warnings
         return out
+
+    def _placements(raw: Any) -> list[Any]:
+        from pydantic import TypeAdapter, ValidationError
+
+        from reelsclipper.models import BannerPlacement
+
+        if not isinstance(raw, list):
+            raise ApiError(400, "banners: нужен список", "banners")
+        try:
+            return TypeAdapter(list[BannerPlacement]).validate_python(raw)
+        except ValidationError as exc:
+            err = exc.errors()[0]
+            msg = str(err.get("msg", "неверное значение")).removeprefix("Value error, ")
+            raise ApiError(422, f"Баннер: {msg}", "banners") from None
+
+    def _put_banners(job_id: str, n: int, raw: Any) -> dict[str, Any]:
+        from reelsclipper import edits
+
+        items = _placements(raw)
+        settings = ctx.settings()
+        with store() as s:
+            job = get_job(s, job_id)
+            _edit_guard(s, job, n)
+        warnings = _edit_call(lambda: edits.check_banners(job, settings, n, items))
+        response.status = 202
+        args = {"clip": n, "banners": [p.model_dump(mode="json") for p in items]}
+        out = spawn("banners", args, job_id)
+        out["warnings"] = warnings
+        return out
+
+    @app.post("/api/jobs/<job_id>/clips/<n:int>/banners/preview")
+    @api
+    def clip_banners_preview(job_id: str, n: int) -> dict[str, Any]:
+        from reelsclipper import edits
+
+        data = body()
+        items = _placements(data.get("banners") or [])
+        at = _num(data, "at_s") or 0.0
+        settings = ctx.settings()
+        with store() as s:
+            job = get_job(s, job_id)
+        frame = _edit_call(lambda: edits.banner_frame(settings, ctx.ffmpeg(), job, n, at, items))
+        warnings = edits.banner_warnings(job, settings, n, items)
+        return {"frame": f"/preview/{frame.name}?t={ctx.token}", "warnings": warnings}
+
+    # --- библиотека баннеров (фича 005, US6) -------------------------------------------
+
+    def _lib_call(fn: Callable[[], Any]) -> Any:
+        from reelsclipper import banners as lib
+
+        try:
+            return fn()
+        except lib.LibraryError as exc:
+            raise ApiError(exc.status, exc.message) from None
+
+    @app.get("/api/banners")
+    @api
+    def banners_list() -> list[dict[str, Any]]:
+        from reelsclipper import banners as lib
+
+        with store() as s:
+            items = s.list_banners()
+        out = []
+        for b in items:
+            v = lib.view(b)
+            if v["image_url"]:
+                v["image_url"] += f"?t={ctx.token}"
+            out.append(v)
+        return out
+
+    @app.post("/api/banners")
+    @api
+    def banners_add() -> dict[str, Any]:
+        import base64
+        import binascii
+
+        from reelsclipper import banners as lib
+
+        data = body()
+        name = str(data.get("name") or "")
+        settings = ctx.settings()
+        with store() as s:
+            if data.get("kind") == "image":
+                file = data.get("file") or {}
+                try:
+                    raw = base64.b64decode(str(file.get("data") or ""), validate=True)
+                except (binascii.Error, ValueError):
+                    raise ApiError(422, "Файл картинки не прочитан", "file") from None
+                b = _lib_call(lambda: lib.add_image(s, settings, name, raw))
+            elif data.get("kind") == "text":
+                style = data.get("style") if isinstance(data.get("style"), dict) else {}
+                b = _lib_call(lambda: lib.add_text(s, name, str(data.get("text") or ""), style))
+            else:
+                raise ApiError(400, "kind: image или text", "kind")
+        response.status = 201
+        v: dict[str, Any] = lib.view(b)
+        if v["image_url"]:
+            v["image_url"] += f"?t={ctx.token}"
+        return v
+
+    @app.delete("/api/banners/<bid:int>")
+    @api
+    def banners_delete(bid: int) -> Any:
+        from reelsclipper import banners as lib
+
+        settings = ctx.settings()
+        with store() as s:
+            _lib_call(lambda: lib.delete(s, settings, bid))
+        response.status = 204
+        return None
+
+    @app.get("/banner-image/<bid:int>")
+    def banner_image(bid: int) -> Any:
+        if not hmac.compare_digest(request.query.get("t") or "", ctx.token):
+            return _error(403, "Нет доступа")
+        from reelsclipper.store import BannerNotFound
+
+        with store() as s:
+            try:
+                b = s.get_banner(bid)
+            except BannerNotFound:
+                return _error(404, "Нет такого баннера")
+        if not b.image:
+            return _error(404, "Нет такого файла")
+        root = ctx.settings().data_dir
+        if not (root / b.image).is_file():
+            return _error(404, "Нет такого файла")
+        return static_file(b.image, root=str(root), mimetype="image/png")
+
+    @app.get("/banner-placed/<job_id>/<n:int>/<k:int>")
+    def banner_placed_image(job_id: str, n: int, k: int) -> Any:
+        """Картинка баннера, уже стоящего на Reel (даже если из библиотеки он удалён)."""
+        if not hmac.compare_digest(request.query.get("t") or "", ctx.token):
+            return _error(403, "Нет доступа")
+        from reelsclipper.stages.render import load_edit
+
+        with store() as s:
+            job = get_job(s, job_id)
+        edit = load_edit(job, n)
+        if edit is None or not 1 <= k <= len(edit.banners) or not edit.banners[k - 1].image:
+            return _error(404, "Нет такого файла")
+        rel = edit.banners[k - 1].image or ""
+        root = ctx.settings().data_dir
+        if not re.fullmatch(r"banners/[0-9a-f]{64}\.png", rel) or not (root / rel).is_file():
+            return _error(404, "Нет такого файла")
+        return static_file(rel, root=str(root), mimetype="image/png")
 
     @app.delete("/api/jobs/<job_id>/clips/<n:int>/edit")
     @api

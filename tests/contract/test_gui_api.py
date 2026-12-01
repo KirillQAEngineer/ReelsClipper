@@ -1091,3 +1091,99 @@ def test_trim_locked_and_reset(gui: dict[str, Any]) -> None:
 
     run = worker.list_runs(gui["settings"].data_dir)[0]
     assert worker.cli_args(run.op, run.args, run.job_id) == ["trim", job.id, "3", "--reset"]
+
+
+class _BannerFF(_FrameFF):
+    def __init__(self) -> None:
+        super().__init__()
+        self.rendered: list[tuple[float, int]] = []
+
+    def stream_info(self, path: Path) -> Any:
+        from reelsclipper.adapters.ffmpeg import StreamInfo
+
+        return StreamInfo(width=1080, height=1920, fps=30.0, duration_s=5.0, has_audio=True)
+
+    def render_banner_frame(
+        self, src: Path, at_s: float, ass_name: str, workdir: Path, dest: Path, overlays: Any = ()
+    ) -> Path:
+        assert "Style: Banner2" in (workdir / ass_name).read_text("utf-8")
+        self.rendered.append((at_s, len(overlays)))
+        dest.write_bytes(b"\xff\xd8jpeg")
+        return dest
+
+
+def test_banners_library_preview_and_save(gui: dict[str, Any]) -> None:
+    import base64
+
+    from tests.unit.test_banners_geometry import _png
+
+    ff = _BannerFF()
+    gui["ctx"].ffmpeg_factory = lambda: ff
+    app = gui["app"]
+    with _store(gui) as s:
+        job = trimmable_job(s, gui["settings"])
+    meta = job.job_dir / "work" / "metadata" / "clip_02.json"
+    meta.parent.mkdir(parents=True, exist_ok=True)
+    meta.write_text(json.dumps({"file": "clips/clip_02_00000002.mp4"}), "utf-8")
+
+    assert call(app, "GET", "/api/banners").json == []
+    t = call(
+        app,
+        "POST",
+        "/api/banners",
+        {"name": "Скидка", "kind": "text", "text": "−20%", "style": {"backdrop_opacity": 80}},
+    )
+    assert t.status == 201, t.json
+    assert t.json["style"]["backdrop_opacity"] == 80 and t.json["image_url"] is None
+    data = base64.b64encode(_png(40, 20)).decode()
+    img = call(
+        app,
+        "POST",
+        "/api/banners",
+        {"name": "Промо", "kind": "image", "file": {"name": "p.png", "data": data}},
+    )
+    assert img.status == 201 and img.json["image"].startswith("banners/")
+    assert call(app, "GET", img.json["image_url"]).status == 200
+    dup = call(app, "POST", "/api/banners", {"name": "скидка", "kind": "text", "text": "x"})
+    assert dup.status == 422 and "уже есть" in dup.json["error"]
+    jpeg = base64.b64encode(b"\xff\xd8jpeg" * 10).decode()
+    bad = call(app, "POST", "/api/banners", {"name": "J", "kind": "image", "file": {"data": jpeg}})
+    assert bad.status == 422 and "PNG" in bad.json["error"]
+    assert [b["name"] for b in call(app, "GET", "/api/banners").json] == ["Промо", "Скидка"]
+
+    base = f"/api/jobs/{job.id}/clips/2"
+    placed = [
+        {
+            "banner_id": img.json["id"],
+            "kind": "image",
+            "image": img.json["image"],
+            "x": 0.8,
+            "y": 0.9,
+            "width": 0.3,
+            "start_s": 1,
+            "end_s": 3,
+        },
+        {"banner_id": t.json["id"], "kind": "text", "text": "−20%", "y": 0.62, "width": 0.8},
+    ]
+    p = call(app, "POST", f"{base}/banners/preview", {"at_s": 2.0, "banners": placed})
+    assert p.status == 200, p.json
+    assert p.json["frame"].startswith("/preview/cover_") and ff.rendered == [(2.0, 1)]
+    assert call(app, "GET", p.json["frame"]).status == 200
+    assert any("субтитры" in w for w in p.json["warnings"])
+
+    too_long = [dict(placed[0], end_s=9.0)]
+    r = call(app, "PUT", f"{base}/edit", {"banners": too_long})
+    assert r.status == 422 and "длится" in r.json["error"]
+    both = call(app, "PUT", f"{base}/edit", {"banners": placed, "end_s": 21.0})
+    assert both.status == 422
+    put = call(app, "PUT", f"{base}/edit", {"banners": placed})
+    assert put.status == 202 and put.json["worker"]["op"] == "banners"
+    from reelsclipper import worker
+
+    run = worker.list_runs(gui["settings"].data_dir)[0]
+    argv = worker.cli_args(run.op, run.args, run.job_id)
+    assert argv[:5] == ["banner", "set", job.id, "2", "--data"]
+    assert json.loads(argv[5])[0]["image"] == img.json["image"]
+
+    assert call(app, "DELETE", f"/api/banners/{t.json['id']}").status == 204
+    assert call(app, "DELETE", f"/api/banners/{t.json['id']}").status == 404
