@@ -168,7 +168,14 @@ def plan_catch_up(
     которые сдвигать нельзя (строки с точным временем): сдвинутые на них не встают.
     """
     ordered = sorted(overdue, key=lambda p: (p[1], p[0]))
-    catch_up = [(pid, now + gap * i) for i, (pid, _) in enumerate(ordered)]
+    fixed = set(taken)
+    catch_up: list[tuple[int, datetime]] = []
+    at = now
+    for pid, _ in ordered:
+        while at in fixed:  # на точное время другой строки не встаём
+            at += gap
+        catch_up.append((pid, at))
+        at += gap
     if not catch_up:
         return CatchUpPlan([], [])
     load: Counter[date] = Counter(_local_day(t, tz) for _, t in catch_up)

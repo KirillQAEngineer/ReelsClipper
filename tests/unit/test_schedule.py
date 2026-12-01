@@ -141,3 +141,17 @@ def test_catch_up_shift_skips_fixed_time() -> None:
     )
     assert plan.catch_up == [(1, msk(4, 9))]
     assert plan.shifted == [(2, msk(6, 18))]
+
+
+def test_catch_up_skips_fixed_time() -> None:
+    # Точное время другой строки ровно в момент догона: догоняемые встают после него.
+    plan = plan_catch_up(
+        now=msk(4, 9),
+        overdue=[(1, msk(2, 18)), (2, msk(3, 18))],
+        upcoming=[],
+        gap=H,
+        times=SIX,
+        tz=MSK,
+        taken=[msk(4, 9), msk(4, 11)],
+    )
+    assert plan.catch_up == [(1, msk(4, 10)), (2, msk(4, 12))]
