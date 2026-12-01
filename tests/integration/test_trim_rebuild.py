@@ -192,3 +192,31 @@ def test_repick_drops_edits(done: tuple[Harness, object]) -> None:
     assert edit_path(job, 1).exists()  # type: ignore[arg-type]
     accept_selection(h.store, h.settings, job, None)  # type: ignore[arg-type]
     assert not edit_path(job, 1).exists()  # type: ignore[arg-type]
+
+
+def test_failed_metadata_restores_render_and_clip_record(
+    done: tuple[Harness, object], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    h, job = done
+    from reelsclipper.stages import metadata
+    from reelsclipper.stages.render import load_render_meta, render_paths
+
+    meta_before = load_meta(job, 1)  # type: ignore[arg-type]
+    render_before = load_render_meta(job, 1)  # type: ignore[arg-type]
+    mp4 = render_paths(job, 1)[0]  # type: ignore[arg-type]
+    size_before = mp4.stat().st_size
+    cur = edits.current_segment(job, h.settings, 1)  # type: ignore[arg-type]
+    bounds = edits.plan(job, h.settings, 1, cur.start_s, cur.end_s + 1, snap=False)  # type: ignore[arg-type]
+
+    def rejected(*_a: object, **_k: object) -> None:
+        raise metadata.StageFailed("В клипе 1 остались исходные метаданные")
+
+    monkeypatch.setattr(metadata, "metadata_one", rejected)
+    with pytest.raises(metadata.StageFailed):
+        edits.apply(h.store, h.settings, h.adapters, job, 1, bounds)  # type: ignore[arg-type]
+    assert load_edit(job, 1) is None  # type: ignore[arg-type]
+    assert load_meta(job, 1) == meta_before  # type: ignore[arg-type]
+    assert load_render_meta(job, 1) == render_before  # type: ignore[arg-type]
+    assert mp4.stat().st_size == size_before
+    assert not list(mp4.parent.glob("*.bak"))
+    assert h.store.stage_is_done(job, metadata.Stage.METADATA)  # type: ignore[arg-type]

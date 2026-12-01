@@ -816,14 +816,14 @@ async function trimPanel(job, index, box) {
       }
     }, 250);
   };
-  const want = () => ({ start_s: Number(q("#tr-start").value), end_s: Number(q("#tr-end").value) });
+  // Сдвигается только тронутый край: другой берётся из cur, а не со слайдера (сетка 0,1 с).
   for (const k of ["start", "end"]) {
     q(`#tr-${k}`).oninput = () => {
       q(`#tr-${k}-val`).textContent = fmtClock(Number(q(`#tr-${k}`).value));
       q(`#tr-${k}-num`).value = Number(q(`#tr-${k}`).value).toFixed(1);
     };
-    q(`#tr-${k}`).onchange = () => ask(want());
-    q(`#tr-${k}-num`).onchange = () => ask({ ...want(), [`${k}_s`]: Number(q(`#tr-${k}-num`).value) });
+    q(`#tr-${k}`).onchange = () => ask({ ...cur, [`${k}_s`]: Number(q(`#tr-${k}`).value) });
+    q(`#tr-${k}-num`).onchange = () => ask({ ...cur, [`${k}_s`]: Number(q(`#tr-${k}-num`).value) });
   }
   box.querySelectorAll("[data-nudge]").forEach((b) => {
     b.onclick = () => {

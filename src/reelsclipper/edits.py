@@ -9,6 +9,8 @@ Reel это ``render_one`` → ``metadata_one`` → ``prepare`` только э�
 from __future__ import annotations
 
 import hashlib
+import os
+import shutil
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -283,6 +285,50 @@ def _rebuild(
         report.run(job, ctx)
 
 
+class _Backup:
+    """Состояние одного клипа до пересборки: вернуть его, если клип не заменился.
+
+    Нарезка (``work/render``) сохраняется жёсткой ссылкой: ``commit_tmp`` заменяет файл
+    переименованием, поэтому старое видео остаётся целым без копирования.
+    """
+
+    def __init__(self, job: Job, index: int) -> None:
+        from reelsclipper.stages.metadata import meta_path
+        from reelsclipper.stages.prepare import captions_path
+        from reelsclipper.stages.render import render_paths
+
+        self.texts: dict[Path, bytes | None] = {}
+        for p in (edit_path(job, index), captions_path(job), meta_path(job, index)):
+            self.texts[p] = p.read_bytes() if p.exists() else None
+        self.links: list[tuple[Path, Path]] = []
+        for p in render_paths(job, index):
+            if not p.exists():
+                continue
+            bak = p.with_name(p.name + ".bak")
+            bak.unlink(missing_ok=True)
+            try:
+                os.link(p, bak)
+            except OSError:
+                shutil.copy2(p, bak)
+            self.links.append((p, bak))
+
+    def restore(self) -> None:
+        for p, raw in self.texts.items():
+            if raw is None:
+                p.unlink(missing_ok=True)
+            else:
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_bytes(raw)
+        for p, bak in self.links:
+            os.replace(bak, p)
+        self.links = []
+
+    def drop(self) -> None:
+        for _p, bak in self.links:
+            bak.unlink(missing_ok=True)
+        self.links = []
+
+
 def apply(
     store: Store,
     settings: Settings,
@@ -302,13 +348,15 @@ def apply(
     emit = progress or (lambda _line: None)
     ensure_ready(store, job)
     ensure_unlocked(store, job, index)
-    old_seg = current_segment(job, settings, index)
     with job_lock(job.job_dir) as got:
         if not got:
             raise EditError("Задача сейчас занята, подожди", EXIT_BUSY, 409)
+        # Публикатор мог взять Reel между проверкой и замком: проверяем ещё раз.
+        ensure_unlocked(store, job, index)
+        old_seg = current_segment(job, settings, index)
         path = edit_path(job, index)
-        old_raw = path.read_bytes() if path.exists() else None
         old_edit = load_edit(job, index)
+        backup = _Backup(job, index)
         if bounds is None:
             path.unlink(missing_ok=True)
         else:
@@ -336,15 +384,13 @@ def apply(
                 _rebuild(store, settings, adapters, job, index, log, emit, replaced)
             except BaseException:
                 if not replaced[0]:
-                    # Клип не поменялся: правка и момент обложки возвращаются как были.
-                    if old_raw is None:
-                        path.unlink(missing_ok=True)
-                    else:
-                        path.parent.mkdir(parents=True, exist_ok=True)
-                        path.write_bytes(old_raw)
-                    _shift_cover(job, index, new_seg, old_seg)
+                    # Клип не поменялся: правка, обложка, запись клипа и нарезка как были.
+                    backup.restore()
+                else:
+                    backup.drop()
                 log.error("edit.trim.failed", index=index, exc_info=True)
                 raise
+            backup.drop()
     return new_seg
 
 
