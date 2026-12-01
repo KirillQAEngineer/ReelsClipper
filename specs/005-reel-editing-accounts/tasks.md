@@ -107,15 +107,15 @@ US1 → US4 → US3 → поправка конституции → US2 → US6 
 
 **Independent Test**: quickstart.md › 2.
 
-- [ ] T034 [P] [US2] Unit-тесты в `tests/unit/test_trim.py`: `snap_to_phrase` к ближайшей паузе ≥ 0,25 с, упор в начало и конец исходника, длина вне 3 с – 15 мин → ошибка, вне 30–60 с → предупреждение, сдвиг момента обложки
-- [ ] T035 [P] [US2] Интеграционные тесты в `tests/integration/test_trim_rebuild.py` на синтетическом видео: +5 с в конце и +3 с в начале дают длину ~44 с, субтитры по словам нового отрезка, другие Reels не перекодированы (mtime), описание и «Публиковать» сохранились, метаданные новые, `--reset` возвращает отрезок системы, опубликованный Reel не обрезается
-- [ ] T036 [P] [US2] Контрактные тесты `trim` в `tests/contract/test_cli_trim.py` и `GET .../edit`, `POST .../trim/preview`, `PUT/DELETE .../edit` в `tests/contract/test_gui_api.py`
-- [ ] T037 [US2] `src/reelsclipper/core/trim.py`: `snap_to_phrase(words, t)`, `check_bounds(start, end, source_s)` по data-model.md › ClipEdit.start_s, ClipEdit.end_s, ClipEdit.snap
-- [ ] T038 [US2] Пересборка одного клипа: `render_one(job, index)` с отрезком из `ClipEdit` в `src/reelsclipper/stages/render.py`, `metadata` одного клипа в `src/reelsclipper/stages/metadata.py`, `prepare` одного клипа в `src/reelsclipper/stages/prepare.py`; `Clip.edited` (data-model.md › Clip.edited) включает проверку длины по лимитам Reels (research.md R2, R3)
-- [ ] T039 [US2] `src/reelsclipper/edits.py`: `load_edit`, `retrim(job, index, start, end, snap)`, `reset`, блокировка опубликованных и публикуемых (`EditLocked`), запуск в воркере, событие `edit.trim`
-- [ ] T040 [US2] CLI `trim` в `src/reelsclipper/cli.py` (contracts/cli.md › Обрезка)
-- [ ] T041 [US2] API правки и предпросмотра границ (кадры на границах одним ffmpeg-кадром) в `src/reelsclipper/gui/server.py`
-- [ ] T042 [US2] Окно: вкладка «Длина» в редакторе Reel: шкала исходника с ручками и засечками фраз, поля, ±1 с, «Прилипать к фразам», кадры на границах, длина и предупреждения, «Вернуть как было» в `src/reelsclipper/gui/static/app.js` и `app.css`
+- [x] T034 [P] [US2] Unit-тесты в `tests/unit/test_trim.py`: `snap_to_phrase` к ближайшей паузе ≥ 0,25 с, упор в начало и конец исходника, длина вне 3 с – 15 мин → ошибка, вне 30–60 с → предупреждение, сдвиг момента обложки
+- [x] T035 [P] [US2] Интеграционные тесты в `tests/integration/test_trim_rebuild.py` на синтетическом видео: +5 с в конце и +3 с в начале дают длину ~44 с, субтитры по словам нового отрезка, другие Reels не перекодированы (mtime), описание и «Публиковать» сохранились, метаданные новые, `--reset` возвращает отрезок системы, опубликованный Reel не обрезается
+- [x] T036 [P] [US2] Контрактные тесты `trim` в `tests/contract/test_cli_trim.py` и `GET .../edit`, `POST .../trim/preview`, `PUT/DELETE .../edit` в `tests/contract/test_gui_api.py`
+- [x] T037 [US2] `src/reelsclipper/core/trim.py`: `snap_to_phrase(words, t)`, `check_bounds(start, end, source_s)` по data-model.md › ClipEdit.start_s, ClipEdit.end_s, ClipEdit.snap
+- [x] T038 [US2] Пересборка одного клипа: `render_one(job, index)` с отрезком из `ClipEdit` в `src/reelsclipper/stages/render.py`, `metadata` одного клипа в `src/reelsclipper/stages/metadata.py`, `prepare` одного клипа в `src/reelsclipper/stages/prepare.py`; `Clip.edited` (data-model.md › Clip.edited) включает проверку длины по лимитам Reels (research.md R2, R3)
+- [x] T039 [US2] `src/reelsclipper/edits.py`: `load_edit`, `retrim(job, index, start, end, snap)`, `reset`, блокировка опубликованных и публикуемых (`EditLocked`), запуск в воркере, событие `edit.trim`
+- [x] T040 [US2] CLI `trim` в `src/reelsclipper/cli.py` (contracts/cli.md › Обрезка)
+- [x] T041 [US2] API правки и предпросмотра границ (кадры на границах одним ffmpeg-кадром) в `src/reelsclipper/gui/server.py`
+- [x] T042 [US2] Окно: вкладка «Длина» в редакторе Reel: шкала исходника с ручками и засечками фраз, поля, ±1 с, «Прилипать к фразам», кадры на границах, длина и предупреждения, «Вернуть как было» в `src/reelsclipper/gui/static/app.js` и `app.css`
 
 ---
 

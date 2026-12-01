@@ -97,6 +97,10 @@ src/reelsclipper/
   services.py     [003] общая логика CLI и окна: задачи, Instagram, очередь, описания,
                       планировщик, doctor; возвращает данные, ServiceError(message, code, field)
   exports.py      [005] скачивание готового Reel и сырого клипа в «Загрузки» без перезаписи
+  edits.py        [005] обрезка одного Reel: правка publish/edits/clip_NN.json, границы с
+                      прилипанием только у сдвинутых краёв, замок опубликованных (EditLocked,
+                      коды 4/5), пересборка одного номера (render_one -> metadata_one ->
+                      prepare only={N} -> отчёт), откат правки, если клип не заменился
   films.py        [004] фильм задачи: запрос из названия ролика, поиск и подтверждение в TMDB
                       или вручную, постеры без надписей и свой файл (publish/posters/), выбор
   templates.py    [004] шаблоны публикаций для CLI и окна: список по аккаунтам, сохранить,
@@ -157,6 +161,9 @@ src/reelsclipper/
                       (REELSCLIPPER_SCHEDULE, JSON), разбор «пн,ср 18:00», «1,15 12:00»
     publish_state.py  [002] переходы статуса публикации, решение после сбоя, классы ошибок
     reels_limits.py   [002] требования Instagram к файлу и описанию до загрузки
+    trim.py           [005] границы фраз (пауза ≥ 0,25 с), snap_to_phrase, упор в начало и
+                      конец исходника, лимиты Reels 3 с – 15 мин, предупреждение вне 30–60 с,
+                      сдвиг момента обложки на тот же кадр исходника
     count.py          N = clamp(ceil(D/6 мин), 5, 10), K = ceil(1,5·N)
     windows.py        окна 30–60 с по границам слов; без речи по паузам, сценам и сетке
     scoring.py        эвристика 0–100 с причинами, короткий список для LLM, 0,6·llm + 0,4·эвр.
@@ -178,6 +185,9 @@ src/reelsclipper/
                       prepare [004] собирает описание, заголовок и обложку по снимку шаблона,
                       подбирает варианты обложки (publish/covers/), кадр позже заголовка
                       ставит стоп-кадром 0,5 с в начало Reel (тот же проход кодека)
+                      [005] отрезок клипа берётся из правки владельца (selected_in_time_order),
+                      номера клипов не меняются; render_one, metadata_one и prepare(only=)
+                      пересобирают один Reel
 tests/
   conftest.py     [+] синтетические ролики ffmpeg (testsrc2 + sine, теги, главы, обложка)
   fakes.py        [+] FakeDownloader, FakeTranscriber, FakeLLM
@@ -240,7 +250,9 @@ scripts/
 Колонка `jobs.content_type` (`other` или `film`). У фильма `publish/film.json` (название,
 год, жанры, выбранный постер) и `publish/posters/` (скачанные и свои постеры, `index.json`,
 готовые обложки `cover_<k>_*.jpg`). Варианты обложки Reels: `publish/covers/index.json` и
-превью `clip_NN_k.jpg`. Ключ TMDB только в Keychain (`reelsclipper`/`tmdb`) или
+превью `clip_NN_k.jpg`. Обрезка владельцем (фича 005, US2): `publish/edits/clip_NN.json`
+(`start_s`, `end_s`, `snap`, позже баннеры); нет файла = отрезок системы; перевыбор моментов
+(`pick`) стирает правки. Ключ TMDB только в Keychain (`reelsclipper`/`tmdb`) или
 `REELSCLIPPER_TMDB_TOKEN`.
 Модель: [`data-model.md`](../specs/004-publication-templates/data-model.md).
 
@@ -307,6 +319,7 @@ add --account` его перекрывает. Ёмкость слота: оди�
 | `reelsclipper delete <задача> [--yes]` | удалить задачу: остановить её работу, снять Reels с плана, стереть папку |
 | `reelsclipper metadata <задача> <№> [--json]` | что изменилось в метаданных клипа по сравнению с исходником |
 | `reelsclipper export <задача> <№> [--raw] [--to DIR]` | скачать готовый Reel или сырой клип в «Загрузки» (фича 005) |
+| `reelsclipper trim <задача> <№> [--start S] [--end S] [--shift-start ±S] [--shift-end ±S] [--exact] [--reset]` | подрезать или удлинить один Reel и пересобрать только его; `--exact` без прилипания к фразе, `--reset` вернуть отрезок системы; код 4 длина вне 3 с – 15 мин или Reel выложен, 5 публикуется (фича 005) |
 | `reelsclipper schedule show [--days 14] [--json]` / `schedule set "пн,ср 18:00" "1,15 12:00"` | слоты расписания, пояс ПК и ближайшие даты; замена слотов с перестройкой плана (фича 005) |
 | `reelsclipper queue at <№> "ДД.ММ.ГГГГ ЧЧ:ММ"` / `queue at <№> --slot` | точное время публикации (не сдвигается вместе со слотами, «точно» в плане) / вернуть в слоты |
 | `reelsclipper gui [--browser] [--demo] [--port N]` | открыть окно; `--browser` в браузере, `--demo` на демо-данных |

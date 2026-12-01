@@ -398,6 +398,74 @@ def export_cmd(
     typer.echo(f"Сохранено: {done.path} ({done.size_bytes / 1_048_576:.1f} МБ)")
 
 
+def _clock(seconds: float) -> str:
+    m, s = divmod(max(0.0, seconds), 60)
+    return f"{int(m)}:{s:05.2f}"
+
+
+@app.command(name="trim")
+def trim_cmd(
+    job_ref: str = typer.Argument(..., metavar="JOB", help="id задачи, путь к папке или last."),
+    clip: int = typer.Argument(..., metavar="N", help="Номер Reel."),
+    start: float | None = typer.Option(None, "--start", help="Начало, секунды исходника."),
+    end: float | None = typer.Option(None, "--end", help="Конец, секунды исходника."),
+    shift_start: float | None = typer.Option(None, "--shift-start", help="Сдвиг начала, ±секунды."),
+    shift_end: float | None = typer.Option(None, "--shift-end", help="Сдвиг конца, ±секунды."),
+    exact: bool = typer.Option(False, "--exact", help="Не прилипать к границе фразы."),
+    reset: bool = typer.Option(False, "--reset", help="Вернуть отрезок, выбранный системой."),
+) -> None:
+    """Подрезать или удлинить один Reel и пересобрать только его."""
+    from reelsclipper import edits
+
+    if start is not None and shift_start is not None:
+        _fail("Укажи либо --start, либо --shift-start", EXIT_ARGS)
+    if end is not None and shift_end is not None:
+        _fail("Укажи либо --end, либо --shift-end", EXIT_ARGS)
+    moves = [start, end, shift_start, shift_end]
+    if reset and any(v is not None for v in moves):
+        _fail("--reset нельзя совмещать с новыми границами", EXIT_ARGS)
+    if not reset and all(v is None for v in moves):
+        _fail("Укажи новые границы (--start/--end, --shift-start/--shift-end) или --reset", 2)
+    settings = _settings()
+    console = Console(highlight=False, soft_wrap=True)
+    with Store(settings.db_path) as store:
+        job = resolve_job(store, job_ref)
+        try:
+            edits.ensure_ready(store, job)
+            edits.ensure_unlocked(store, job, clip)
+            bounds = None
+            if not reset:
+                cur = edits.current_segment(job, settings, clip)
+                new_start = start if start is not None else cur.start_s + (shift_start or 0.0)
+                new_end = end if end is not None else cur.end_s + (shift_end or 0.0)
+                bounds = edits.plan(job, settings, clip, new_start, new_end, snap=not exact)
+                console.print(
+                    f"Reel {clip}: {_clock(bounds.start_s)}–{_clock(bounds.end_s)}, "
+                    f"длина {bounds.duration_s:.1f} с"
+                )
+                for w in bounds.warnings:
+                    console.print(f"Внимание: {w}")
+            seg = edits.apply(
+                store,
+                settings,
+                make_adapters(settings),
+                job,
+                clip,
+                bounds,
+                snap=not exact,
+                progress=console.print,
+            )
+        except edits.EditError as exc:
+            _fail(exc.message, exc.code)
+        except Exception as exc:
+            first = str(exc).strip().splitlines()[0] if str(exc).strip() else type(exc).__name__
+            _fail(f"Пересборка Reel {clip} не удалась: {first}", EXIT_STAGE)
+    label = "Отрезок системы возвращён" if reset else "Готово"
+    console.print(
+        f"{label}: Reel {clip} {_clock(seg.start_s)}–{_clock(seg.end_s)}, {seg.duration_s:.1f} с"
+    )
+
+
 @app.command(name="pick")
 def pick_cmd(
     job_ref: str = typer.Argument(..., metavar="JOB", help="id задачи, путь к папке или last."),

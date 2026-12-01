@@ -26,7 +26,9 @@ from reelsclipper.locks import wait_lock
 from reelsclipper.models import UtcDatetime, utcnow
 from reelsclipper.secrets import mask
 
-Op = Literal["run", "resume", "stage", "pick", "prepare", "caption", "publish_now", "template"]
+Op = Literal[
+    "run", "resume", "stage", "pick", "prepare", "caption", "publish_now", "template", "trim"
+]
 Status = Literal["waiting", "running", "done", "failed", "interrupted"]
 ACTIVE: tuple[Status, ...] = ("waiting", "running")
 LIGHT_OPS: tuple[str, ...] = ("publish_now",)
@@ -42,6 +44,7 @@ LABELS = {
     "prepare": "Подготовка к публикации",
     "caption": "Пересборка клипа",
     "publish_now": "Публикация",
+    "trim": "Обрезка Reel",
 }
 
 
@@ -203,6 +206,14 @@ def cli_args(op: str, args: dict[str, Any], job_id: str | None) -> list[str]:
         return out
     if op == "publish_now":
         return ["queue", "now", str(int(args["pub"]))]
+    if op == "trim":
+        out = ["trim", job_id, str(int(args["clip"]))]
+        if args.get("reset"):
+            return [*out, "--reset"]
+        out += ["--start", f"{float(args['start_s']):.3f}", "--end", f"{float(args['end_s']):.3f}"]
+        if args.get("snap") is False:
+            out.append("--exact")
+        return out
     raise ValueError(f"неизвестная операция: {op}")
 
 

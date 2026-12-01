@@ -297,6 +297,17 @@ hr.sep { border: none; border-top: 1px solid var(--line); margin: 16px 0; }
 .re-main .pub-pick { margin-bottom: 10px; }
 .re-caption { margin: 4px 0 6px; }
 .re-covers { grid-template-columns: repeat(4, minmax(0, 96px)); }
+.re-tabs { display: flex; gap: 4px; margin-bottom: 12px; border-bottom: 1px solid var(--line); }
+.re-tabs button { background: none; border: 0; border-bottom: 2px solid transparent; padding: 6px 10px; color: var(--muted); cursor: pointer; font: inherit; }
+.re-tabs button.on { color: var(--text); border-bottom-color: var(--accent); }
+.trim-bar { position: relative; height: 34px; margin: 12px 0 4px; border-radius: 6px; background: var(--chip); border: 1px solid var(--line); overflow: hidden; }
+.trim-ticks i { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--line); }
+.trim-auto { position: absolute; top: 4px; bottom: 4px; border: 1px dashed var(--muted); border-radius: 4px; }
+.trim-sel { position: absolute; top: 0; bottom: 0; background: color-mix(in srgb, var(--accent) 30%, transparent); border-left: 3px solid var(--accent); border-right: 3px solid var(--accent); }
+.trim-edges { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin: 10px 0; }
+.trim-edge input[type="range"] { width: 100%; }
+.trim-frame { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: contain; background: #000; border-radius: 6px; margin-top: 6px; }
+.edited-mark { color: var(--accent); }
 @media (max-width: 760px) { .reel-editor { grid-template-columns: 1fr; } .re-side { position: static; } .re-phone { width: 180px; } }
 
 /* Фича 005, US1: меню «Скачать» у Reel и плашка с «Показать в Finder». */

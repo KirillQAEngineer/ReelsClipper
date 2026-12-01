@@ -10,7 +10,15 @@ import cv2
 import numpy as np
 
 from reelsclipper.core.reframe import Face, Observation, Trajectory, build_trajectory
-from reelsclipper.models import CLIP_HEIGHT, CLIP_WIDTH, Job, MomentCandidate, Reframe, Stage
+from reelsclipper.models import (
+    CLIP_HEIGHT,
+    CLIP_WIDTH,
+    ClipEdit,
+    Job,
+    MomentCandidate,
+    Reframe,
+    Stage,
+)
 from reelsclipper.stages import (
     StageContext,
     StageFailed,
@@ -32,8 +40,33 @@ def output_fps(src_fps: float) -> float:
     return round(src_fps, 3) if 24 <= src_fps <= 60 else 30.0
 
 
-def selected_in_time_order(job: Job, ctx: StageContext) -> list[MomentCandidate]:
+def auto_in_time_order(job: Job, ctx: StageContext) -> list[MomentCandidate]:
+    """Выбранные моменты как их нарезала система; номер клипа = место по времени."""
     return sorted(load_candidates(job, ctx).selected, key=lambda c: c.start_s)
+
+
+def edit_path(job: Job, index: int) -> Path:
+    return job.job_dir / "publish" / "edits" / f"clip_{index:02d}.json"
+
+
+def load_edit(job: Job, index: int) -> ClipEdit | None:
+    """Правка владельца (фича 005, data-model.md › ClipEdit); нет файла = как выбрала система."""
+    path = edit_path(job, index)
+    if not path.exists():
+        return None
+    return ClipEdit.model_validate_json(path.read_text(encoding="utf-8"))
+
+
+def selected_in_time_order(job: Job, ctx: StageContext) -> list[MomentCandidate]:
+    """Отрезки клипов с учётом обрезки владельцем (US2): номера клипов не меняются."""
+    out: list[MomentCandidate] = []
+    for index, cand in enumerate(auto_in_time_order(job, ctx), start=1):
+        edit = load_edit(job, index)
+        if edit is not None:
+            # Без валидации: у правки свои лимиты (3 с – 15 мин), а не 30–60 с кандидата.
+            cand = cand.model_copy(update={"start_s": edit.start_s, "end_s": edit.end_s})
+        out.append(cand)
+    return out
 
 
 def render_paths(job: Job, index: int) -> tuple[Path, Path]:
@@ -256,22 +289,38 @@ def run(job: Job, ctx: StageContext) -> list[Path]:
     outputs: list[Path] = []
     for index, cand in enumerate(selected, start=1):
         ctx.log.info("render.progress", STAGE, done=index - 1, total=len(selected))
-        speech = [
-            (w.start - cand.start_s, w.end - cand.start_s)
-            for w in words
-            if w.end > cand.start_s and w.start < cand.end_s
-        ]
-        mp4, meta = render_paths(job, index)
-        if _already_rendered(mp4, meta, cand):
-            ctx.log.info("render.clip.skip", STAGE, index=index, candidate=cand.id)
-            outputs += [mp4, meta]
-            continue
-        ctx.log.info("render.clip.start", STAGE, index=index, candidate=cand.id)
-        mp4, meta = render_clip(job, ctx, cand, index, speech)
-        reframe = json.loads(meta.read_text(encoding="utf-8"))["reframe"]
-        ctx.log.info("render.clip.done", STAGE, index=index, reframe=reframe)
-        outputs += [mp4, meta]
+        outputs += _render_index(job, ctx, cand, index, words)
     return outputs
+
+
+def _render_index(
+    job: Job, ctx: StageContext, cand: MomentCandidate, index: int, words: list[Any]
+) -> list[Path]:
+    speech = [
+        (w.start - cand.start_s, w.end - cand.start_s)
+        for w in words
+        if w.end > cand.start_s and w.start < cand.end_s
+    ]
+    mp4, meta = render_paths(job, index)
+    if _already_rendered(mp4, meta, cand):
+        ctx.log.info("render.clip.skip", STAGE, index=index, candidate=cand.id)
+        return [mp4, meta]
+    ctx.log.info("render.clip.start", STAGE, index=index, candidate=cand.id)
+    mp4, meta = render_clip(job, ctx, cand, index, speech)
+    reframe = json.loads(meta.read_text(encoding="utf-8"))["reframe"]
+    ctx.log.info("render.clip.done", STAGE, index=index, reframe=reframe)
+    return [mp4, meta]
+
+
+def render_one(job: Job, ctx: StageContext, index: int) -> list[Path]:
+    """Перекодирует один клип по текущему отрезку (обрезка, US2, R2 шаг 2)."""
+    selected = selected_in_time_order(job, ctx)
+    if not 1 <= index <= len(selected):
+        raise StageFailed(f"Клипа {index} в задаче нет")
+    transcript = load_transcript(job)
+    words = [w for s in transcript.segments for w in s.words]
+    (job.job_dir / "work" / "render").mkdir(parents=True, exist_ok=True)
+    return _render_index(job, ctx, selected[index - 1], index, words)
 
 
 def load_render_meta(job: Job, index: int) -> dict[str, Any]:
@@ -279,4 +328,4 @@ def load_render_meta(job: Job, index: int) -> dict[str, Any]:
     return data
 
 
-__all__ = ["load_render_meta", "run"]
+__all__ = ["load_edit", "load_render_meta", "render_one", "run"]

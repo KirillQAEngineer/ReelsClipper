@@ -417,7 +417,7 @@ function publishBlock(job, running) {
           <div class="hook">${r.hook ? h(r.hook) : `<span class="muted">без заголовка</span>`}</div>
           <div class="small clamp">${h(r.text)}</div>
           <div class="tags">${(r.final_hashtags || r.hashtags).map((t) => "#" + h(t)).join(" ")}</div>
-          <div class="row small muted"><span>${h(src)}${r.has_subtitles ? " · субтитры" : ""}</span><span class="spacer"></span>
+          <div class="row small muted"><span>${h(src)}${r.has_subtitles ? " · субтитры" : ""}${r.edited ? ` · <span class="edited-mark" title="Длину Reel меняли вручную">изменено</span>` : ""}</span><span class="spacer"></span>
             ${pub ? badge(pub.status, pub.status_label) : ""}
             <details class="dl"><summary class="btn small">Скачать</summary><div class="menu">
               <button class="btn small link" data-dl="reel" data-index="${h(r.index)}">Готовый Reel</button>
@@ -612,7 +612,9 @@ async function editReel(job, index) {
         <button class="btn small" type="button" data-act="play" style="margin-top:8px;width:100%">Смотреть Reel</button>
         ${film ? `<div class="muted small" style="margin-top:8px">Обложка из постера фильма. Сменить постер можно кнопкой «Постер» над списком.</div>` : ""}
       </div>
-      <form id="re-form" autocomplete="off" class="re-main">
+      <div class="re-main">
+      <div class="re-tabs" role="tablist"><button type="button" class="on" data-tab="text">Текст и обложка</button><button type="button" data-tab="len">Длина</button></div>
+      <form id="re-form" autocomplete="off">
         <label class="pub-pick"><input type="checkbox" name="publish" ${r.publish ? "checked" : ""}><span>Публиковать (в очередь попадут только отмеченные)</span></label>
         <label class="field"><span>Заголовок на обложке (необязательно, до 6 слов)</span><input type="text" name="hook" value="${h(r.hook)}"><div class="field-error" data-for="hook"></div></label>
         <label class="field"><span>Текст клипа (подставляется в {text})</span><textarea name="text" rows="4">${h(r.text)}</textarea><div class="field-error" data-for="text"></div></label>
@@ -631,7 +633,19 @@ async function editReel(job, index) {
         <div class="row" style="margin-top:14px"><span class="muted small">Пересоберётся только этот Reel.</span><span class="spacer"></span>
           <button class="btn" type="button" data-act="cancel">Отмена</button><button class="btn primary" type="submit">Сохранить</button></div>
       </form>
+      <div id="re-len" hidden></div>
+      </div>
     </div>`, "wide re-box");
+  let lenReady = false;
+  modal.querySelectorAll(".re-tabs [data-tab]").forEach((b) => {
+    b.onclick = () => {
+      modal.querySelectorAll(".re-tabs [data-tab]").forEach((x) => x.classList.toggle("on", x === b));
+      const len = b.dataset.tab === "len";
+      modal.querySelector("#re-form").hidden = len;
+      modal.querySelector("#re-len").hidden = !len;
+      if (len && !lenReady) { lenReady = true; trimPanel(job, index, modal.querySelector("#re-len")); }
+    };
+  });
   const form = modal.querySelector("#re-form");
   const img = modal.querySelector("#re-cover");
   let cover = null; // {cover_option} или {cover_at_s}, если обложку меняли
@@ -713,6 +727,133 @@ async function editReel(job, index) {
     } catch (e) {
       if (e.field) setErr(e.field === "hashtags" ? "tags" : e.field, e.message); else fail(e);
     }
+  };
+}
+
+// --- Длина Reel: обрезка с начала и конца (фича 005, US2) -----------------------------
+
+function fmtClock(t) {
+  const m = Math.floor(t / 60);
+  const s = t - m * 60;
+  return `${m}:${s.toFixed(1).padStart(4, "0")}`;
+}
+
+async function trimPanel(job, index, box) {
+  box.innerHTML = `<div class="muted">Загружаю отрезок…</div>`;
+  let e;
+  try { e = await api(`/api/jobs/${job.id}/clips/${index}/edit`); } catch (err) { box.innerHTML = `<div class="alert bad"><span class="msg">${h(err.message)}</span></div>`; return; }
+  if (e.locked) {
+    box.innerHTML = `<div class="alert warn"><span class="msg">${h(e.locked_reason || "Длину этого Reel менять нельзя")}</span></div>
+      <div class="muted small">Сейчас: ${fmtClock(e.start_s)}–${fmtClock(e.end_s)}, ${e.duration_s.toFixed(1)} с.</div>`;
+    return;
+  }
+  const lo = Math.max(0, Math.min(e.start_s, e.auto.start_s) - 30);
+  const hi = Math.min(e.source_s, Math.max(e.end_s, e.auto.end_s) + 30);
+  const pct = (t) => (((t - lo) / (hi - lo)) * 100).toFixed(2);
+  const ticks = [...e.phrases.starts, ...e.phrases.ends].filter((t) => t >= lo && t <= hi)
+    .map((t) => `<i style="left:${pct(t)}%"></i>`).join("");
+  let cur = { start_s: e.start_s, end_s: e.end_s };
+  box.innerHTML = `
+    <div class="muted small">Ролик ${fmtClock(0)}–${fmtClock(e.source_s)}. Сдвигай начало и конец в любую сторону: укоротить или захватить соседние секунды.</div>
+    <div class="trim-bar" title="Серые засечки: границы фраз">
+      <div class="trim-ticks">${ticks}</div>
+      <div class="trim-auto" style="left:${pct(e.auto.start_s)}%;width:${(pct(e.auto.end_s) - pct(e.auto.start_s)).toFixed(2)}%"></div>
+      <div class="trim-sel" id="tr-sel"></div>
+    </div>
+    <div class="row small muted" style="justify-content:space-between"><span>${fmtClock(lo)}</span><span>отрезок системы пунктиром</span><span>${fmtClock(hi)}</span></div>
+    <div class="trim-edges">
+      ${["start", "end"].map((k) => `
+      <div class="trim-edge">
+        <div class="small"><b>${k === "start" ? "Начало" : "Конец"}</b> <span id="tr-${k}-val"></span></div>
+        <input type="range" id="tr-${k}" min="${lo.toFixed(2)}" max="${hi.toFixed(2)}" step="0.1">
+        <div class="row" style="gap:6px">
+          <button type="button" class="btn small" data-nudge="${k}" data-d="-1">−1 с</button>
+          <input type="number" id="tr-${k}-num" step="0.1" min="0" max="${e.source_s.toFixed(1)}" style="width:90px">
+          <button type="button" class="btn small" data-nudge="${k}" data-d="1">+1 с</button>
+        </div>
+        <img class="trim-frame" id="tr-${k}-img" alt="">
+      </div>`).join("")}
+    </div>
+    <label class="pub-pick"><input type="checkbox" id="tr-snap" ${e.snap ? "checked" : ""}><span>Прилипать к фразам (граница не режет слово)</span></label>
+    <div class="row small" style="margin-top:6px"><span>Длина: <b id="tr-len"></b></span></div>
+    <div id="tr-warn"></div>
+    <div class="row" style="margin-top:14px">
+      <span class="muted small">Пересоберётся только этот Reel. Описание и «Публиковать» сохранятся.</span><span class="spacer"></span>
+      ${e.edited ? `<button class="btn" type="button" data-act="tr-reset">Вернуть как было</button>` : ""}
+      <button class="btn primary" type="button" data-act="tr-save">Сохранить длину</button></div>`;
+  const q = (sel) => box.querySelector(sel);
+  const show = (res) => {
+    for (const k of ["start", "end"]) {
+      q(`#tr-${k}`).value = res[`${k}_s`];
+      q(`#tr-${k}-num`).value = res[`${k}_s`].toFixed(1);
+      q(`#tr-${k}-val`).textContent = fmtClock(res[`${k}_s`]);
+      if (res.frames) q(`#tr-${k}-img`).src = res.frames[k];
+    }
+    const sel = q("#tr-sel");
+    sel.style.left = `${pct(res.start_s)}%`;
+    sel.style.width = `${Math.max(0.5, pct(res.end_s) - pct(res.start_s))}%`;
+    q("#tr-len").textContent = `${(res.end_s - res.start_s).toFixed(1)} с`;
+    q("#tr-warn").innerHTML = (res.warnings || []).map((w) => `<div class="field-error">${h(w)}</div>`).join("");
+  };
+  show({ ...cur, warnings: e.warnings });
+  let timer = null;
+  let seq = 0;
+  let valid = true;
+  const ask = (want) => {
+    clearTimeout(timer);
+    timer = setTimeout(async () => {
+      const my = ++seq;
+      try {
+        const res = await api(`/api/jobs/${job.id}/clips/${index}/trim/preview`, { method: "POST", body: { ...want, snap: q("#tr-snap").checked } });
+        if (my !== seq) return;
+        cur = { start_s: res.start_s, end_s: res.end_s };
+        valid = true;
+        show(res);
+      } catch (err) {
+        if (my !== seq) return;
+        valid = false;
+        q("#tr-warn").innerHTML = `<div class="field-error">${h(err.message)}</div>`;
+      }
+    }, 250);
+  };
+  // Сдвигается только тронутый край: другой берётся из cur, а не со слайдера (сетка 0,1 с).
+  for (const k of ["start", "end"]) {
+    q(`#tr-${k}`).oninput = () => {
+      q(`#tr-${k}-val`).textContent = fmtClock(Number(q(`#tr-${k}`).value));
+      q(`#tr-${k}-num`).value = Number(q(`#tr-${k}`).value).toFixed(1);
+    };
+    q(`#tr-${k}`).onchange = () => ask({ ...cur, [`${k}_s`]: Number(q(`#tr-${k}`).value) });
+    q(`#tr-${k}-num`).onchange = () => ask({ ...cur, [`${k}_s`]: Number(q(`#tr-${k}-num`).value) });
+  }
+  box.querySelectorAll("[data-nudge]").forEach((b) => {
+    b.onclick = () => {
+      const k = b.dataset.nudge;
+      ask({ ...cur, [`${k}_s`]: cur[`${k}_s`] + Number(b.dataset.d) });
+    };
+  });
+  q("#tr-snap").onchange = () => ask(cur);
+  ask(cur); // кадры на границах
+  q('[data-act="tr-save"]').onclick = async () => {
+    if (!valid) return;
+    try {
+      await api(`/api/jobs/${job.id}/clips/${index}/edit`, { method: "PUT", body: { ...cur, snap: q("#tr-snap").checked } });
+      editing = false;
+      closeModal();
+      toast("Длина сохранена, Reel пересобирается");
+      await poll();
+      refreshJob(job.id, true);
+    } catch (err) { q("#tr-warn").innerHTML = `<div class="field-error">${h(err.message)}</div>`; }
+  };
+  const reset = q('[data-act="tr-reset"]');
+  if (reset) reset.onclick = async () => {
+    try {
+      await api(`/api/jobs/${job.id}/clips/${index}/edit`, { method: "DELETE" });
+      editing = false;
+      closeModal();
+      toast("Возвращаю отрезок системы, Reel пересобирается");
+      await poll();
+      refreshJob(job.id, true);
+    } catch (err) { q("#tr-warn").innerHTML = `<div class="field-error">${h(err.message)}</div>`; }
   };
 }
 
