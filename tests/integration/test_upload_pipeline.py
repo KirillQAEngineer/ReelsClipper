@@ -157,6 +157,39 @@ def test_caption_by_account_template(
         assert opts["account_id"] == acc.id
 
 
+def test_account_removed_during_processing(
+    settings: Settings, video_factory: Callable[..., SyntheticVideo]
+) -> None:
+    """Аккаунт удалили до подготовки: Reel и описание основного, не удалённого (Polish 005)."""
+    video = video_factory(width=180, height=320, duration_s=5.0)
+    with harness(settings, make_adapters(video)) as h:
+        acc = h.store.upsert_account(
+            IgAccount(
+                ig_user_id="222",
+                username="second",
+                account_type=IgAccountType.BUSINESS,
+                token_issued_at=NOW - timedelta(hours=1),
+                token_expires_at=NOW + timedelta(days=60),
+            )
+        )
+        h.store.save_template(
+            PublicationTemplate(
+                name="Второй", account_key=acc.account_key, is_default=True, hashtags=["второй"]
+            )
+        )
+        up = uploads.receive_file(h.settings, h.adapters.ffmpeg, video.path)
+        job = uploads.create_job(h.store, h.settings, up.upload_id, account_id=acc.id)
+        h.store.delete_account(acc.id)
+        job = h.pipeline().run(job)
+        assert job.status == JobStatus.DONE
+        assert job.account_key == h.store.current_account_key()
+        assert job.template_id is None
+        (asset,) = load_assets(job)
+        assert "#второй" not in asset.caption
+        assert load_captions(job).clips[0].account_id is None
+        assert read_json(job.job_dir / uploads.OPTIONS_FILE)["account_id"] is None
+
+
 def test_link_limits_untouched(settings: Settings) -> None:
     """Лимиты нарезки по ссылке не ослаблены: job_settings меняет только свой ролик."""
     with harness(settings, make_adapters(_dummy())) as h:

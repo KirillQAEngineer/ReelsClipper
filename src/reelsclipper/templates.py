@@ -253,6 +253,33 @@ def make_snapshot(tpl: PublicationTemplate) -> TemplateSnapshot:
     )
 
 
+def rebind_orphan(store: Store, job: Job) -> Job:
+    """Аккаунт задачи удалили, пока она обрабатывалась: задача переходит к основному.
+
+    До снимка шаблона: ключ аккаунта задачи становится ключом основного, выбранный шаблон
+    сбрасывается (возьмётся основной шаблон основного аккаунта), у своего ролика из
+    ``upload.json`` убирается удалённый аккаунт. Иначе Reel ушёл бы в основной аккаунт,
+    а описание собралось бы по шаблону удалённого. После снимка задача не трогается:
+    её Reels уже в плане или ждут решения владельца (``accounts.remove``).
+    """
+    from reelsclipper import uploads
+
+    if snapshot_path(job).exists():
+        return job
+    options = uploads.load_options(job)
+    if (
+        options is not None
+        and options.account_id is not None
+        and store.get_account(options.account_id) is None
+    ):
+        options = options.model_copy(update={"account_id": None})
+        atomic_write_json(job.job_dir / uploads.OPTIONS_FILE, options)
+    live = {a.account_key for a in store.list_accounts()}
+    if job.account_key.startswith("ig:") and job.account_key not in live:
+        job = store.update_job(job.id, account_key=store.current_account_key(), template_id=None)
+    return job
+
+
 def ensure_snapshot(store: Store, settings: Settings, job: Job) -> TemplateSnapshot:
     """Снимок перед подготовкой: есть → он; задача до фичи 004 → «Стандартный» (R4, FR-021)."""
     path = snapshot_path(job)
