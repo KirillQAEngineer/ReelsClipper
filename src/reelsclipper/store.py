@@ -19,6 +19,7 @@ from typing import Any
 from reelsclipper.models import (
     DEFAULT_ACCOUNT,
     STAGES,
+    Banner,
     IgAccount,
     IgAccountStatus,
     Job,
@@ -189,6 +190,14 @@ class TemplateConflict(StoreError):
 
 
 class BrokenTemplate(StoreError):
+    pass
+
+
+class BannerNotFound(StoreError):
+    pass
+
+
+class BannerConflict(StoreError):
     pass
 
 
@@ -740,6 +749,74 @@ class Store:
             ).rowcount
             c.execute("UPDATE jobs SET account_key = ? WHERE account_key = ?", (dst, src))
         return moved
+
+    # --- библиотека баннеров (фича 005, US6, R6) ----------------------------------------
+
+    @staticmethod
+    def _banner(row: sqlite3.Row) -> Banner:
+        return Banner.model_validate(
+            {
+                "id": row["id"],
+                "name": row["name"],
+                "kind": row["kind"],
+                "image": row["image"],
+                "text": row["text"],
+                "style": json.loads(row["style"]),
+                "created_at": row["created_at"],
+            }
+        )
+
+    def add_banner(self, banner: Banner) -> Banner:
+        banner = Banner.model_validate(banner.model_dump())
+        if any(b.name.casefold() == banner.name.casefold() for b in self.list_banners()):
+            raise BannerConflict(f"Баннер «{banner.name}» уже есть")
+        try:
+            with self._tx() as c:
+                cur = c.execute(
+                    "INSERT INTO banners (name, kind, image, text, style, created_at)"
+                    " VALUES (?, ?, ?, ?, ?, ?)",
+                    (
+                        banner.name,
+                        banner.kind.value,
+                        banner.image,
+                        banner.text,
+                        banner.style.model_dump_json(),
+                        _dt(banner.created_at),
+                    ),
+                )
+        except sqlite3.IntegrityError:
+            raise BannerConflict(f"Баннер «{banner.name}» уже есть") from None
+        return self.get_banner(int(cur.lastrowid or 0))
+
+    def list_banners(self) -> list[Banner]:
+        rows = self._conn.execute("SELECT * FROM banners ORDER BY name, id")
+        return [self._banner(r) for r in rows]
+
+    def get_banner(self, banner_id: int) -> Banner:
+        row = self._row("SELECT * FROM banners WHERE id = ?", banner_id)
+        if row is None:
+            raise BannerNotFound(f"Баннер не найден: {banner_id}")
+        return self._banner(row)
+
+    def find_banner(self, ref: str) -> Banner:
+        """По id или имени (без учёта регистра)."""
+        if ref.isdigit():
+            return self.get_banner(int(ref))
+        name = " ".join(ref.split()).casefold()
+        # COLLATE NOCASE в SQLite не знает кириллицу: сравниваем в Python.
+        for banner in self.list_banners():
+            if banner.name.casefold() == name:
+                return banner
+        raise BannerNotFound(f"Баннер не найден: {ref}")
+
+    def delete_banner(self, banner_id: int) -> Banner:
+        banner = self.get_banner(banner_id)
+        with self._tx() as c:
+            c.execute("DELETE FROM banners WHERE id = ?", (banner_id,))
+        return banner
+
+    def banner_image_used(self, image: str) -> bool:
+        return self._row("SELECT 1 FROM banners WHERE image = ?", image) is not None
 
     # --- публикации -------------------------------------------------------------------
 

@@ -581,6 +581,7 @@ class PublishAsset(_Model):
     metadata_check: MetadataCheck
     template_version: int | None = None
     has_still: bool = False  # стоп-кадр обложки в начале (фича 004, R11)
+    banners: int = Field(default=0, ge=0)  # сколько баннеров прожжено (фича 005, US6)
 
     @field_validator("clip_file")
     @classmethod

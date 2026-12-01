@@ -16,11 +16,11 @@
 
 | Метод и путь | Тело | Ответ |
 |---|---|---|
-| `GET /api/jobs/<id>/clips/<n>/edit` | | `{"start_s", "end_s", "auto": {"start_s", "end_s"}, "source_s", "snap", "words": [{"s","e"}], "banners": [Placement], "locked": bool, "warnings": [..]}` |
+| `GET /api/jobs/<id>/clips/<n>/edit` | | `{"start_s", "end_s", "auto": {"start_s", "end_s"}, "source_s", "snap", "words": [{"s","e"}], "banners": [Placement], "banner_warnings": [..], "locked": bool, "warnings": [..]}` |
 | `POST /api/jobs/<id>/clips/<n>/trim/preview` | `{"start_s", "end_s", "snap"}` | `{"start_s", "end_s", "duration_s", "warnings", "frames": {"start": url, "end": url}}`: границы после прилипания, без сохранения |
-| `PUT /api/jobs/<id>/clips/<n>/edit` | `{"start_s"?, "end_s"?, "snap"?, "banners"?: [Placement]}` | `202 {"worker"}`; `422` (длина, отрезок баннера); `409` (опубликован, публикуется, задача идёт) |
-| `DELETE /api/jobs/<id>/clips/<n>/edit` | | `202 {"worker"}`: вернуть отрезок системы и убрать баннеры |
-| `POST /api/jobs/<id>/clips/<n>/banners/preview` | `{"at_s", "banners": [Placement]}` | `{"frame": url, "warnings"}`: кадр с баннерами и заголовком |
+| `PUT /api/jobs/<id>/clips/<n>/edit` | `{"start_s"?, "end_s"?, "snap"?, "banners"?: [Placement]}` | `202 {"worker", "warnings"}`; длина и баннеры сохраняются по отдельности (вместе `422`); `422` (длина, отрезок баннера, больше 5); `409` (опубликован, публикуется, задача идёт) |
+| `DELETE /api/jobs/<id>/clips/<n>/edit` | | `202 {"worker"}`: вернуть отрезок системы; баннеры остаются (убираются через `PUT` с `"banners": []`) |
+| `POST /api/jobs/<id>/clips/<n>/banners/preview` | `{"at_s", "banners": [Placement]}` | `{"frame": url, "warnings"}`: кадр клипа в момент `at_s` с баннерами, субтитрами и заголовком (время баннера от начала клипа) |
 
 `Placement`: `{"banner_id"?, "kind", "image"?, "text"?, "style", "x", "y", "width", "start_s"?, "end_s"?}`.
 
@@ -31,6 +31,8 @@
 | `GET /api/banners` | | `[BannerView]` (`id, name, kind, text, style, image_url`) |
 | `POST /api/banners` | `{"name", "kind": "text", "text", "style"}` или `{"name", "kind": "image", "file": {"name", "data": base64}}` | `201 BannerView`; `422` (не PNG, > 5 МБ, имя занято) |
 | `DELETE /api/banners/<id>` | | `204`; собранные Reels не меняются |
+| `GET /banner-image/<id>?t=` | | PNG из библиотеки (токен сессии в запросе) |
+| `GET /banner-placed/<job>/<n>/<k>?t=` | | PNG баннера `k`, уже стоящего на Reel (даже удалённого из библиотеки) |
 
 ## Аккаунты (US3)
 

@@ -1801,3 +1801,242 @@ def film_poster(
         except PipelineError as exc:
             _fail(str(exc), exc.exit_code)
     typer.echo("Постер выбран, Reels пересобраны.")
+
+
+# --- баннеры (фича 005, US6) ---------------------------------------------------------
+
+banners_app = typer.Typer(help="Библиотека баннеров: картинки PNG и текстовые плашки.")
+banner_app = typer.Typer(help="Баннеры на одном Reel.", no_args_is_help=True)
+app.add_typer(banners_app, name="banners")
+app.add_typer(banner_app, name="banner")
+
+
+def _lib_fail(exc: Any) -> NoReturn:
+    _fail(exc.message, exc.code)
+
+
+def _banner_label(b: Any) -> str:
+    if b.kind.value == "image":
+        return "картинка"
+    return f"текст «{b.text}»"
+
+
+def _span(p: Any) -> str:
+    if p.start_s is None:
+        return "весь ролик"
+    return f"с {p.start_s:g} по {p.end_s:g} с"
+
+
+@banners_app.callback(invoke_without_command=True)
+def banners_main(ctx: typer.Context) -> None:
+    """Без подкоманды: список библиотеки."""
+    if ctx.invoked_subcommand is None:
+        banners_list(as_json=False)
+
+
+@banners_app.command("list")
+def banners_list(as_json: bool = typer.Option(False, "--json", help="Вывод в JSON.")) -> None:
+    """Баннеры в библиотеке."""
+    from reelsclipper import banners as lib
+
+    settings = _settings()
+    with Store(settings.db_path) as store:
+        items = store.list_banners()
+    if as_json:
+        typer.echo(json.dumps([lib.view(b) for b in items], ensure_ascii=False, indent=2))
+        return
+    if not items:
+        typer.echo("Библиотека пуста. Добавь: banners add-image или banners add-text")
+        return
+    for b in items:
+        typer.echo(f"{b.id:>3}  {b.name}  ({_banner_label(b)})")
+
+
+@banners_app.command("add-image")
+def banners_add_image(
+    name: str = typer.Argument(..., help="Имя баннера в библиотеке."),
+    file: Path = typer.Argument(..., help="Картинка PNG (прозрачность сохраняется)."),
+) -> None:
+    """Добавить картинку PNG (до 5 МБ, сторона до 4096 px)."""
+    from reelsclipper import banners as lib
+
+    settings = _settings()
+    try:
+        data = file.read_bytes()
+    except OSError as exc:
+        _fail(f"Не читается файл {file}: {exc}", EXIT_ARGS)
+    with Store(settings.db_path) as store:
+        try:
+            b = lib.add_image(store, settings, name, data)
+        except lib.LibraryError as exc:
+            _lib_fail(exc)
+    typer.echo(f"Добавлен баннер {b.id}: {b.name}")
+
+
+@banners_app.command("add-text")
+def banners_add_text(
+    name: str = typer.Argument(..., help="Имя баннера в библиотеке."),
+    text: str = typer.Argument(..., help="Текст плашки, до 80 символов."),
+    color: str = typer.Option("#FFFFFF", "--color", help="Цвет текста #RRGGBB."),
+    bg: str = typer.Option("#000000", "--bg", help="Цвет фона #RRGGBB."),
+    bg_opacity: int = typer.Option(60, "--bg-opacity", help="Непрозрачность фона 0–100."),
+    size: str = typer.Option("M", "--size", help="Размер текста S, M или L."),
+) -> None:
+    """Добавить текстовую плашку."""
+    from reelsclipper import banners as lib
+
+    settings = _settings()
+    style = {
+        "text_color": color.upper(),
+        "backdrop_color": bg.upper(),
+        "backdrop_opacity": bg_opacity,
+        "size": size.upper(),
+    }
+    with Store(settings.db_path) as store:
+        try:
+            b = lib.add_text(store, name, text, style)
+        except lib.LibraryError as exc:
+            _lib_fail(exc)
+    typer.echo(f"Добавлен баннер {b.id}: {b.name}")
+
+
+@banners_app.command("delete")
+def banners_delete(ref: str = typer.Argument(..., metavar="ID|ИМЯ")) -> None:
+    """Удалить баннер из библиотеки; собранные Reels не меняются."""
+    from reelsclipper import banners as lib
+
+    settings = _settings()
+    with Store(settings.db_path) as store:
+        try:
+            b = lib.delete(store, settings, ref)
+        except lib.LibraryError as exc:
+            _lib_fail(exc)
+    typer.echo(f"Удалён баннер {b.name}. Reels, где он стоит, не меняются.")
+
+
+def _apply_banners(job_ref: str, clip: int, change: Callable[[list[Any]], list[Any]]) -> None:
+    from reelsclipper import edits
+    from reelsclipper.stages.render import load_edit
+
+    settings = _settings()
+    console = Console(highlight=False, soft_wrap=True)
+    with Store(settings.db_path) as store:
+        job = resolve_job(store, job_ref)
+        try:
+            edits.ensure_ready(store, job)
+            edits.auto_segment(job, settings, clip)
+            edits.ensure_unlocked(store, job, clip)
+            edit = load_edit(job, clip)
+            placements = change(list(edit.banners) if edit is not None else [])
+            warnings = edits.set_banners(
+                store,
+                settings,
+                make_adapters(settings),
+                job,
+                clip,
+                placements,
+                progress=console.print,
+            )
+        except edits.EditError as exc:
+            _fail(exc.message, exc.code)
+        except typer.Exit:
+            raise
+        except Exception as exc:
+            first = str(exc).strip().splitlines()[0] if str(exc).strip() else type(exc).__name__
+            _fail(f"Пересборка Reel {clip} не удалась: {first}", EXIT_STAGE)
+    for w in warnings:
+        console.print(f"Внимание: {w}")
+    console.print(f"Готово: на Reel {clip} баннеров {len(placements)}")
+
+
+@banner_app.command("put")
+def banner_put(
+    job_ref: str = typer.Argument(..., metavar="JOB", help="id задачи, путь к папке или last."),
+    clip: int = typer.Argument(..., metavar="N", help="Номер Reel."),
+    ref: str = typer.Argument(..., metavar="ID|ИМЯ", help="Баннер из библиотеки."),
+    x: float | None = typer.Option(None, "--x", help="Центр по горизонтали, 0–1."),
+    y: float | None = typer.Option(None, "--y", help="Центр по вертикали, 0–1."),
+    width: float | None = typer.Option(None, "--width", help="Ширина, доля кадра 0.05–1."),
+    start: float | None = typer.Option(None, "--from", help="Показ с секунды Reel."),
+    end: float | None = typer.Option(None, "--to", help="Показ по секунду Reel."),
+) -> None:
+    """Поставить баннер из библиотеки на Reel и пересобрать его."""
+    from reelsclipper import banners as lib
+
+    if (start is None) != (end is None):
+        _fail("Отрезок задаётся вместе: --from и --to", EXIT_ARGS)
+    settings = _settings()
+    with Store(settings.db_path) as store:
+        try:
+            p = lib.placement(lib.find(store, ref), x=x, y=y, width=width, start_s=start, end_s=end)
+        except lib.LibraryError as exc:
+            _lib_fail(exc)
+    _apply_banners(job_ref, clip, lambda cur: [*cur, p])
+
+
+@banner_app.command("remove")
+def banner_remove(
+    job_ref: str = typer.Argument(..., metavar="JOB", help="id задачи, путь к папке или last."),
+    clip: int = typer.Argument(..., metavar="N", help="Номер Reel."),
+    number: int = typer.Argument(..., metavar="НОМЕР", help="Номер баннера на Reel (banner list)."),
+) -> None:
+    """Убрать баннер с Reel и пересобрать его."""
+
+    def drop(cur: list[Any]) -> list[Any]:
+        if not 1 <= number <= len(cur):
+            _fail(f"На Reel {clip} нет баннера {number}", EXIT_ARGS)
+        return [p for i, p in enumerate(cur, start=1) if i != number]
+
+    _apply_banners(job_ref, clip, drop)
+
+
+@banner_app.command("set", hidden=True)
+def banner_set(
+    job_ref: str = typer.Argument(..., metavar="JOB"),
+    clip: int = typer.Argument(..., metavar="N"),
+    data: str = typer.Option(..., "--data", help="Список баннеров Reel в JSON (для окна)."),
+) -> None:
+    """Заменить все баннеры Reel списком из окна и пересобрать его."""
+    from pydantic import TypeAdapter, ValidationError
+
+    from reelsclipper.models import BannerPlacement
+
+    try:
+        items = TypeAdapter(list[BannerPlacement]).validate_json(data)
+    except ValidationError as exc:
+        _fail(f"Неверный список баннеров: {exc.errors()[0].get('msg')}", EXIT_ARGS)
+    _apply_banners(job_ref, clip, lambda _cur: list(items))
+
+
+@banner_app.command("list")
+def banner_list(
+    job_ref: str = typer.Argument(..., metavar="JOB", help="id задачи, путь к папке или last."),
+    clip: int = typer.Argument(..., metavar="N", help="Номер Reel."),
+    as_json: bool = typer.Option(False, "--json", help="Вывод в JSON."),
+) -> None:
+    """Баннеры на Reel и предупреждения о перекрытии."""
+    from reelsclipper import edits
+    from reelsclipper.stages.render import load_edit
+
+    settings = _settings()
+    with Store(settings.db_path) as store:
+        job = resolve_job(store, job_ref)
+        names = {b.id: b.name for b in store.list_banners()}
+    edit = load_edit(job, clip)
+    items = list(edit.banners) if edit is not None else []
+    warnings = edits.banner_warnings(job, settings, clip, items)
+    if as_json:
+        payload = {
+            "banners": [p.model_dump(mode="json") for p in items],
+            "warnings": warnings,
+        }
+        typer.echo(json.dumps(payload, ensure_ascii=False, indent=2))
+        return
+    if not items:
+        typer.echo(f"На Reel {clip} баннеров нет")
+        return
+    for i, p in enumerate(items, start=1):
+        name = names.get(p.banner_id) or ("картинка" if p.image else f"«{p.text}»")
+        typer.echo(f"{i}. {name}: x {p.x:g}, y {p.y:g}, ширина {p.width:g}, {_span(p)}")
+    for w in warnings:
+        typer.echo(f"Внимание: {w}")

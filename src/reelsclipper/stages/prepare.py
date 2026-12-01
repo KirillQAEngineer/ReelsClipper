@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from reelsclipper.assets import FONT_FAMILY, FONT_FILE, FONT_SHA256
+from reelsclipper.core import banners as banner_core
 from reelsclipper.core.caption import (
     CaptionDraft,
     template_caption,
@@ -51,7 +52,7 @@ from reelsclipper.stages import (
     tmp_target,
 )
 from reelsclipper.stages.metadata import clean_and_check, load_meta, source_facts
-from reelsclipper.stages.render import selected_in_time_order
+from reelsclipper.stages.render import load_edit, selected_in_time_order
 
 STAGE = Stage.PREPARE
 STILL_S = 0.5  # стоп-кадр обложки (фича 004, R11, решение владельца)
@@ -326,9 +327,15 @@ def run(job: Job, ctx: StageContext, only: frozenset[int] | None = None) -> list
         info = ff.stream_info(clip_file)
         chunks = chunk_words(clip_words(words, cand.start_s, cand.end_s), clip_len=info.duration_s)
         hook = render_hook(snap, entry.hook)
-        ass = build_ass(chunks, hook, FONT_FAMILY, snap.cover)
+        ass_plain = build_ass(chunks, hook, FONT_FAMILY, snap.cover)
         hook_ass = build_ass([], hook, FONT_FAMILY, snap.cover)
-        base_fp = fingerprint(clip_file, ass)
+        base_fp = fingerprint(clip_file, ass_plain)
+        # Баннеры владельца (фича 005, US6): текстовые плашки в ASS, картинки оверлеем.
+        edit = load_edit(job, index)
+        placements = list(edit.banners) if edit is not None else []
+        ass = banner_core.add_to_ass(ass_plain, placements, FONT_FAMILY, info.duration_s)
+        bpart = banner_core.fingerprint_part(placements)
+        video_ass = f"{ass}\n{bpart}" if bpart else ass
         ensure_cover_options(
             job,
             ctx,
@@ -342,11 +349,13 @@ def run(job: Job, ctx: StageContext, only: frozenset[int] | None = None) -> list
         thumb_ms, still_at = cover_plan(
             entry.cover_at_s, snap.cover.duration_s, snap.cover.thumb_offset_ms, info.duration_s
         )
-        fp = base_fp if still_at is None else fingerprint(clip_file, f"{ass}\nstill:{still_at}")
+        fp = fingerprint(
+            clip_file, video_ass if still_at is None else f"{video_ass}\nstill:{still_at}"
+        )
         if film_cover is not None:
             # Фильм с выбранным постером (US8): обложка это постер с названием стоп-кадром.
             thumb_ms, still_at = STILL_THUMB_MS, None
-            fp = fingerprint(clip_file, f"{ass}\nposter:{film_cover[2]}")
+            fp = fingerprint(clip_file, f"{video_ass}\nposter:{film_cover[2]}")
         own = list(entry.hashtags) if entry.own_tags else []
         caption, tags = render_caption(snap, entry.text, hook, clip_tags(job, own), film_vals)
         old = load_asset(job, index)
@@ -389,6 +398,12 @@ def run(job: Job, ctx: StageContext, only: frozenset[int] | None = None) -> list
             still = ff.render_cover(
                 clip_file, still_at, still_ass, work, work / f"still_{index:02d}.jpg"
             )
+        try:
+            overlays = banner_core.overlays(
+                placements, ctx.settings.data_dir, (info.width, info.height), info.duration_s
+            )
+        except (OSError, banner_core.BannerError) as exc:
+            raise StageFailed(f"Reel {index}: картинка баннера недоступна ({exc})") from None
         ff.burn_ass(
             clip_file,
             ass_name,
@@ -400,6 +415,7 @@ def run(job: Job, ctx: StageContext, only: frozenset[int] | None = None) -> list
             still_s=STILL_S,
             size=(info.width, info.height),
             has_audio=info.has_audio,
+            overlays=overlays,
         )
         if still is not None:
             still.unlink(missing_ok=True)
@@ -433,6 +449,7 @@ def run(job: Job, ctx: StageContext, only: frozenset[int] | None = None) -> list
                 "has_still": still is not None,
                 "cover_preview": f"publish/{cover.name}",
                 "fingerprint": fp,
+                "banners": len(placements),
                 "duration_s": reel_info.duration_s,
                 "size_bytes": reel.stat().st_size,
                 "metadata_check": check,

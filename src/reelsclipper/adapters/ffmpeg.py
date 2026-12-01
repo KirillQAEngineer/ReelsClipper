@@ -8,9 +8,12 @@ import re
 import shutil
 import subprocess
 import sys
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import IO, Any
+
+from reelsclipper.core.banners import Overlay, overlay_graph
 
 SCDET_THRESHOLD = 10
 ANALYSIS_WIDTH = 320
@@ -286,6 +289,7 @@ class FFmpeg:
         still_s: float = 0.5,
         size: tuple[int, int] = (1080, 1920),
         has_audio: bool = True,
+        overlays: Sequence[Overlay] = (),
     ) -> Path:
         """Вшивает субтитры и хук из ASS-файла (research.md R4 фичи 002).
 
@@ -299,14 +303,25 @@ class FFmpeg:
         """
         gop = max(1, round(fps * 2)) if fps > 0 else 60
         rate = f"{fps:.3f}" if fps > 0 else "30"
-        if still is None:
+        first_banner = 1 if still is None else 2
+        banner_graph, banner_out = overlay_graph(first_banner, overlays)
+        banner_inputs = [a for o in overlays for a in ("-i", str(o.path.resolve()))]
+        head = f"{banner_graph};" if banner_graph else ""
+        if still is None and not overlays:
             video_args = ["-vf", f"ass=filename={ass_name}:fontsdir=fonts", "-map", "0:v:0"]
             audio_args = ["-map", "0:a:0?", "-c:a", "copy"]
             inputs = ["-i", str(src.resolve())]
+        elif still is None:
+            # Баннеры (фича 005, US6): картинки под субтитрами и заголовком.
+            graph = f"{head}[{banner_out}]ass=filename={ass_name}:fontsdir=fonts,format=yuv420p[v]"
+            video_args = ["-filter_complex", graph, "-map", "[v]"]
+            audio_args = ["-map", "0:a:0?", "-c:a", "copy"]
+            inputs = ["-i", str(src.resolve()), *banner_inputs]
         else:
             w, h = size
             graph = (
-                f"[0:v]ass=filename={ass_name}:fontsdir=fonts,setsar=1,format=yuv420p[main];"
+                f"{head}[{banner_out}]ass=filename={ass_name}:fontsdir=fonts,setsar=1,"
+                "format=yuv420p[main];"
                 f"[1:v]scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},"
                 f"setsar=1,fps={rate},format=yuv420p,trim=duration={still_s},"
                 "setpts=PTS-STARTPTS[st];[st][main]concat=n=2:v=1:a=0[v]"
@@ -327,6 +342,7 @@ class FFmpeg:
                 f"{still_s + 0.2:.3f}",
                 "-i",
                 str(still.resolve()),
+                *banner_inputs,
             ]
         _run(
             [
@@ -386,6 +402,50 @@ class FFmpeg:
                 "-vf",
                 "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,"
                 f"ass=filename={ass_name}:fontsdir=fonts",
+                "-q:v",
+                "3",
+                "-map_metadata",
+                "-1",
+                str(dest.resolve()),
+            ],
+            cwd=workdir,
+        )
+        return dest
+
+    def render_banner_frame(
+        self,
+        src: Path,
+        at_s: float,
+        ass_name: str,
+        workdir: Path,
+        dest: Path,
+        overlays: Sequence[Overlay] = (),
+    ) -> Path:
+        """Кадр Reel в момент ``at_s`` с баннерами, субтитрами и заголовком (US6, FR-053).
+
+        ``-copyts`` сохраняет время клипа после перехода, поэтому ``enable`` у картинок и
+        события ASS срабатывают как в готовом Reel, а кодек не трогает весь ролик.
+        """
+        graph, out = overlay_graph(1, overlays)
+        head = f"{graph};" if graph else ""
+        _run(
+            [
+                self.ffmpeg,
+                "-hide_banner",
+                "-nostdin",
+                "-y",
+                "-ss",
+                f"{max(at_s, 0.0):.3f}",
+                "-copyts",
+                "-i",
+                str(src.resolve()),
+                *[a for o in overlays for a in ("-i", str(o.path.resolve()))],
+                "-filter_complex",
+                f"{head}[{out}]ass=filename={ass_name}:fontsdir=fonts[v]",
+                "-map",
+                "[v]",
+                "-frames:v",
+                "1",
                 "-q:v",
                 "3",
                 "-map_metadata",
