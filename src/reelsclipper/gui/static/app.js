@@ -184,7 +184,9 @@ function viewJobs() {
   render(`<h1>Задачи</h1>
     <form class="card new-job" id="new-job" autocomplete="off">
       <input type="url" id="url" placeholder="Ссылка на ролик (YouTube и др.)" required>
-      <button class="btn primary" type="submit">Нарезать</button>
+      <div class="row" style="gap:8px"><button class="btn primary" type="submit">Нарезать</button>
+        <button class="btn" type="button" id="upload-btn" title="Готовый ролик с этого Mac: один Reel 9:16">Загрузить свой ролик</button></div>
+      <input type="file" id="upload-file" accept="video/*,.mp4,.mov,.m4v,.mkv,.webm" hidden>
       <div class="opts row">
         <label class="switch"><input type="checkbox" id="pick"><span>Выбрать моменты вручную</span></label>
         <span class="small muted" style="display:flex;align-items:center;gap:6px">Контент <span class="seg" id="content"><button type="button" class="on" data-v="other">Другое</button><button type="button" data-v="film">Фильм</button></span></span>
@@ -209,7 +211,7 @@ function viewJobs() {
   form.onsubmit = async (ev) => {
     ev.preventDefault();
     const input = document.getElementById("url");
-    const btn = form.querySelector("button");
+    const btn = form.querySelector('button[type="submit"]');
     input.classList.remove("invalid");
     document.getElementById("url-error").textContent = "";
     btn.disabled = true;
@@ -226,13 +228,148 @@ function viewJobs() {
       } else fail(e);
     } finally { btn.disabled = false; }
   };
+  const fileInput = document.getElementById("upload-file");
+  document.getElementById("upload-btn").onclick = () => fileInput.click();
+  fileInput.onchange = () => {
+    const file = fileInput.files && fileInput.files[0];
+    fileInput.value = "";
+    if (file) uploadOwnVideo(file);
+  };
   current.onState = renderJobList;
   if (STATE) renderJobList();
 }
 
+// --- Свой ролик (фича 005, US5, contracts/screens.md › «Загрузить свой ролик») ---------
+
+const UPLOAD_MAX = 4 * 1024 ** 3;
+
+function fmtBytes(n) {
+  return n >= 1024 ** 3 ? `${(n / 1024 ** 3).toFixed(1)} ГБ` : `${Math.max(1, Math.round(n / 1024 ** 2))} МБ`;
+}
+
+function fmtClock(s) {
+  const t = Math.round(s);
+  return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, "0")}`;
+}
+
+function uploadOwnVideo(file) {
+  if (file.size > UPLOAD_MAX) { toast("Файл больше 4 ГБ: сожми ролик или обрежь его", true); return; }
+  openModal(`<h2 style="margin-top:0">Свой ролик</h2>
+    <div class="small muted clamp">${h(file.name)} · ${h(fmtBytes(file.size))}</div>
+    <div class="bar" style="margin:12px 0 6px"><i id="up-bar" style="width:0%"></i></div>
+    <div class="row small muted"><span id="up-text">Загрузка…</span><span class="spacer"></span>
+      <button class="btn small" id="up-cancel">Отмена</button></div>`);
+  // fetch не показывает ход отправки: для полосы загрузки нужен XMLHttpRequest.
+  const xhr = new XMLHttpRequest();
+  xhr.open("POST", "/api/uploads");
+  xhr.setRequestHeader("X-RC-Token", TOKEN);
+  xhr.setRequestHeader("Content-Type", "application/octet-stream");
+  xhr.setRequestHeader("X-Filename", encodeURIComponent(file.name));
+  xhr.upload.onprogress = (ev) => {
+    if (!ev.lengthComputable) return;
+    const pct = Math.round((ev.loaded / ev.total) * 100);
+    const bar = document.getElementById("up-bar");
+    if (bar) bar.style.width = `${pct}%`;
+    const text = document.getElementById("up-text");
+    if (text) text.textContent = pct < 100 ? `Загрузка ${pct}%` : "Проверяю файл…";
+  };
+  xhr.onload = () => {
+    let data = {};
+    try { data = JSON.parse(xhr.responseText); } catch (e) { data = {}; }
+    if (xhr.status !== 201) { closeModal(); toast(data.error || `Ошибка ${xhr.status}`, true); return; }
+    uploadOptions(data);
+  };
+  xhr.onerror = () => { closeModal(); toast("Приложение не отвечает", true); };
+  xhr.onabort = () => { closeModal(); toast("Загрузка отменена"); };
+  document.getElementById("up-cancel").onclick = () => xhr.abort();
+  xhr.send(file);
+}
+
+async function uploadOptions(up) {
+  const accounts = (STATE && STATE.accounts) || [];
+  let tplList = { accounts: [] };
+  try { tplList = await api("/api/templates"); } catch (e) { /* без шаблонов: основной аккаунта */ }
+  const accOpts = accounts.map((a) => `<option value="${a.id}" ${a.is_default ? "selected" : ""}>@${h(a.username)}${a.is_default ? " (основной)" : ""}</option>`).join("");
+  const facts = [fmtClock(up.duration_s), `${up.width}×${up.height}`, up.has_audio ? "" : "без звука"].filter(Boolean).join(" · ");
+  const warn = (up.warnings || []).map((w) => `<div class="small warn">${h(w)}</div>`).join("");
+  openModal(`<h2 style="margin-top:0">Свой ролик</h2>
+    <div class="small muted clamp">${h(up.name)} · ${h(facts)}</div>${warn}
+    <form id="up-form" class="stack" style="margin-top:12px">
+      <div class="row" style="gap:16px;flex-wrap:wrap">
+        <label class="switch"><input type="checkbox" name="subtitles"><span>Субтитры</span></label>
+        <label class="switch"><input type="checkbox" name="hook"><span>Заголовок</span></label>
+        <span class="small muted" style="display:flex;align-items:center;gap:6px">Контент <span class="seg" id="up-content"><button type="button" class="on" data-v="other">Другое</button><button type="button" data-v="film">Фильм</button></span></span>
+      </div>
+      ${accounts.length ? `<label>Аккаунт <select name="account">${accOpts}</select></label>` : ""}
+      <label>Шаблон <select name="template"></select></label>
+      <fieldset class="stack small" style="border:0;padding:0;margin:0">
+        <label class="radio"><input type="radio" name="publish" value="none" checked> Не публиковать</label>
+        <label class="radio"><input type="radio" name="publish" value="now"> Опубликовать сразу после обработки</label>
+        <label class="radio"><input type="radio" name="publish" value="queue"> В очередь по расписанию</label>
+        <label class="radio"><input type="radio" name="publish" value="at"> В точное время
+          <input type="datetime-local" name="when" disabled></label>
+        <div class="field-error" id="up-error"></div>
+      </fieldset>
+      <div class="row"><span class="spacer"></span><button type="button" class="btn" id="up-drop">Отмена</button>
+        <button type="submit" class="btn primary">Создать задачу</button></div>
+    </form>`);
+  const form = document.getElementById("up-form");
+  let content = "other";
+  form.querySelectorAll("#up-content button").forEach((b) => {
+    b.onclick = () => {
+      content = b.dataset.v;
+      form.querySelectorAll("#up-content button").forEach((x) => x.classList.toggle("on", x === b));
+    };
+  });
+  const fillTemplates = () => {
+    const accId = form.elements.account ? Number(form.elements.account.value) : null;
+    const acc = accounts.find((a) => a.id === accId);
+    const key = acc && acc.account_key ? acc.account_key : tplList.account_key;
+    const group = (tplList.accounts || []).find((g) => g.key === key);
+    const items = group ? group.templates.filter((t) => !t.broken) : [];
+    form.elements.template.innerHTML = `<option value="">Основной шаблон аккаунта</option>` +
+      items.map((t) => `<option value="${t.id}">${h(t.name)}${t.is_default ? " (основной)" : ""}</option>`).join("");
+  };
+  fillTemplates();
+  if (form.elements.account) form.elements.account.onchange = fillTemplates;
+  form.querySelectorAll('input[name="publish"]').forEach((r) => {
+    r.onchange = () => { form.elements.when.disabled = form.elements.publish.value !== "at"; };
+  });
+  const drop = () => { api(`/api/uploads/${up.upload_id}`, { method: "DELETE" }).catch(() => {}); closeModal(); };
+  document.getElementById("up-drop").onclick = drop;
+  modal.onclick = (ev) => { if (ev.target === modal) drop(); };
+  form.onsubmit = async (ev) => {
+    ev.preventDefault();
+    const mode = form.elements.publish.value;
+    const err = document.getElementById("up-error");
+    err.textContent = "";
+    if (mode === "at" && !form.elements.when.value) { err.textContent = "Укажи дату и время"; return; }
+    const body = {
+      upload_id: up.upload_id,
+      subtitles: form.elements.subtitles.checked,
+      hook: form.elements.hook.checked,
+      content_type: content,
+      account_id: form.elements.account ? Number(form.elements.account.value) : null,
+      template_id: form.elements.template.value ? Number(form.elements.template.value) : null,
+      publish: mode === "at" ? { at: form.elements.when.value } : mode,
+    };
+    const btn = form.querySelector('button[type="submit"]');
+    btn.disabled = true;
+    try {
+      const res = await api("/api/jobs/upload", { method: "POST", body });
+      closeModal();
+      toast("Свой ролик: задача запущена");
+      await poll();
+      location.hash = `#/jobs/${res.job_id}`;
+    } catch (e) {
+      if (e.field === "at") err.textContent = e.message; else fail(e);
+    } finally { btn.disabled = false; }
+  };
+}
+
 function jobLine(j) {
-  const parts = [j.created_local];
-  if (j.clips) parts.push(`${j.clips} клипов`);
+  const parts = [j.kind_label, j.created_local];
+  if (j.clips && j.kind !== "upload") parts.push(`${j.clips} клипов`);
   if (j.published) parts.push(`опубликовано ${j.published}`);
   else if (j.queued) parts.push(`в очереди ${j.queued}`);
   if (j.status === "running" && j.current_label) parts.push(j.current_label.toLowerCase());

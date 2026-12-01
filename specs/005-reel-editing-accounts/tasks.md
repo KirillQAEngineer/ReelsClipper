@@ -143,15 +143,15 @@ US1 → US4 → US3 → поправка конституции → US2 → US6 
 
 **Independent Test**: quickstart.md › 5.
 
-- [ ] T052 [P] [US5] Интеграционные тесты в `tests/integration/test_upload_pipeline.py`: 16:9 → 1080×1920 с объектом в кадре, 9:16 масштабируется, галочка «Субтитры» даёт субтитры, без галочек нет субтитров и заголовка, ролик без звука с «Субтитрами» собирается с пояснением, метаданных исходного файла нет, описание по шаблону аккаунта
-- [ ] T053 [P] [US5] Тесты отказа до обработки в `tests/unit/test_uploads.py`: не видео, повреждён, короче 3 с, длиннее 15 мин, больше 4 ГБ
-- [ ] T054 [P] [US5] Контрактные тесты `upload` в `tests/contract/test_cli_upload.py` и потоковой `POST /api/uploads`, `POST /api/jobs/upload`, `DELETE /api/uploads/<id>` в `tests/contract/test_gui_api.py`
-- [ ] T055 [US5] `src/reelsclipper/uploads.py`: приём потоком в `data_dir/uploads/`, проверка ffprobe, создание задачи `kind=upload` (data-model.md › Job.kind) с `source/upload.json`, очистка загрузок старше суток (research.md R10)
-- [ ] T056 [US5] Ветки этапов по `job.kind`: копия файла в `src/reelsclipper/stages/download.py`, распознавание по галочке в `src/reelsclipper/stages/analyze.py`, один кандидат на весь ролик в `src/reelsclipper/stages/select.py`, лимиты числа и длины клипов не применяются в `src/reelsclipper/models.py`, пустой хук без галочки в `src/reelsclipper/stages/prepare.py`
-- [ ] T057 [US5] Публикация сразу, в очередь или в точное время после обработки в `src/reelsclipper/services.py` (переиспользует US3, US4)
-- [ ] T058 [US5] CLI `upload` в `src/reelsclipper/cli.py` (contracts/cli.md › Свой ролик)
-- [ ] T059 [US5] API загрузки и создания задачи в `src/reelsclipper/gui/server.py`
-- [ ] T060 [US5] Окно: «Загрузить свой ролик» в форме новой задачи, полоса загрузки, галочки, аккаунт, шаблон, способ публикации; метка «Свой ролик» в списке задач в `src/reelsclipper/gui/static/app.js`
+- [x] T052 [P] [US5] Интеграционные тесты в `tests/integration/test_upload_pipeline.py`: 16:9 → 1080×1920 с объектом в кадре, 9:16 масштабируется, галочка «Субтитры» даёт субтитры, без галочек нет субтитров и заголовка, ролик без звука с «Субтитрами» собирается с пояснением, метаданных исходного файла нет, описание по шаблону аккаунта
+- [x] T053 [P] [US5] Тесты отказа до обработки в `tests/unit/test_uploads.py`: не видео, повреждён, короче 3 с, длиннее 15 мин, больше 4 ГБ
+- [x] T054 [P] [US5] Контрактные тесты `upload` в `tests/contract/test_cli_upload.py` и потоковой `POST /api/uploads`, `POST /api/jobs/upload`, `DELETE /api/uploads/<id>` в `tests/contract/test_gui_api.py`
+- [x] T055 [US5] `src/reelsclipper/uploads.py`: приём потоком в `data_dir/uploads/`, проверка ffprobe, создание задачи `kind=upload` (data-model.md › Job.kind) с `source/upload.json`, очистка загрузок старше суток (research.md R10)
+- [x] T056 [US5] Ветки этапов по `job.kind`: копия файла в `src/reelsclipper/stages/download.py`, распознавание по галочке в `src/reelsclipper/stages/analyze.py`, один кандидат на весь ролик в `src/reelsclipper/stages/select.py`, лимиты числа и длины клипов не применяются в `src/reelsclipper/models.py`, пустой хук без галочки в `src/reelsclipper/stages/prepare.py`
+- [x] T057 [US5] Публикация сразу, в очередь или в точное время после обработки в `src/reelsclipper/services.py` (переиспользует US3, US4)
+- [x] T058 [US5] CLI `upload` в `src/reelsclipper/cli.py` (contracts/cli.md › Свой ролик)
+- [x] T059 [US5] API загрузки и создания задачи в `src/reelsclipper/gui/server.py`
+- [x] T060 [US5] Окно: «Загрузить свой ролик» в форме новой задачи, полоса загрузки, галочки, аккаунт, шаблон, способ публикации; метка «Свой ролик» в списке задач в `src/reelsclipper/gui/static/app.js`
 
 ---
 

@@ -33,6 +33,7 @@ from reelsclipper.models import (
     Stage,
     TemplateSnapshot,
     Word,
+    job_settings,
 )
 from reelsclipper.stages import (
     Adapters,
@@ -81,6 +82,7 @@ class Segment:
 
 
 def _auto(job: Job, settings: Settings) -> list[MomentCandidate]:
+    settings = job_settings(settings, job)
     path = job.job_dir / "candidates.json"
     if not path.exists():
         raise EditError("Клипов ещё нет: дождись нарезки", status=409)
@@ -149,6 +151,7 @@ def plan(
     snap: bool = True,
 ) -> trim.Bounds:
     """Итоговые границы без сохранения: прилипают только сдвинутые края (FR-011)."""
+    settings = job_settings(settings, job)
     cur = current_segment(job, settings, index)
     start = cur.start_s if start_s is None else float(start_s)
     end = cur.end_s if end_s is None else float(end_s)
@@ -171,6 +174,7 @@ def plan(
 
 def view(store: Store, settings: Settings, job: Job, index: int) -> dict[str, Any]:
     """Данные для вкладки «Длина» (contracts/gui-api.md › GET .../edit)."""
+    settings = job_settings(settings, job)
     auto = auto_segment(job, settings, index)
     edit = load_edit(job, index)
     cur = Segment(edit.start_s, edit.end_s) if edit is not None else auto
@@ -272,7 +276,7 @@ def _rebuild(
     from reelsclipper.stages.metadata import metadata_one
     from reelsclipper.stages.render import render_one
 
-    ctx = StageContext(settings=settings, log=log, adapters=adapters)
+    ctx = StageContext(settings=job_settings(settings, job), log=log, adapters=adapters)
     progress(f"Клип {index}: нарезка и 9:16")
     render_one(job, ctx, index)
     progress(f"Клип {index}: новые метаданные")
@@ -566,7 +570,7 @@ def _rebuild_banners(
 
     if not store.stage_is_done(job, Stage.PREPARE):
         return  # Reels ещё не собраны: баннеры возьмёт обычный этап prepare
-    ctx = StageContext(settings=settings, log=log, adapters=adapters)
+    ctx = StageContext(settings=job_settings(settings, job), log=log, adapters=adapters)
     progress(f"Клип {index}: баннеры, субтитры и заголовок")
     templates.ensure_snapshot(store, settings, job)
     ctx.locked_clips = templates.locked_clips(store, job)

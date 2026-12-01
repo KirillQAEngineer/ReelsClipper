@@ -18,6 +18,7 @@ from reelsclipper.core.windows import Window, build_windows
 from reelsclipper.models import (
     CandidateList,
     Job,
+    JobKind,
     JobMode,
     LLMVerdict,
     Signals,
@@ -91,7 +92,46 @@ def _to_scored(w: Window, res: HeuristicResult, verdict: LLMVerdict | None) -> S
     )
 
 
+UPLOAD_REASON = "Свой ролик"
+UPLOAD_TEXT_MAX = 2000
+
+
+def run_upload(job: Job, ctx: StageContext) -> list[Path]:
+    """Свой ролик (US5, R10): один кандидат на весь ролик, без оценки."""
+    source = load_source(job, ctx.settings)
+    transcript = load_transcript(job)
+    text = " ".join(" ".join(s.text for s in transcript.segments).split())[:UPLOAD_TEXT_MAX]
+    result = CandidateList.model_validate(
+        {
+            "job_id": job.id,
+            "n_clips": 1,
+            "mode": job.mode,
+            "llm_model": None,
+            "candidates": [
+                {
+                    "rank": 1,
+                    "id": "c1",
+                    "start_s": 0.0,
+                    "end_s": source.duration_s,
+                    "score": 100,
+                    "heuristic_score": 100,
+                    "reason": UPLOAD_REASON,
+                    "text": text,
+                    "confidence": "high",
+                    "selected": True,
+                }
+            ],
+        },
+        context={"settings": ctx.settings},
+    )
+    path = atomic_write_json(job.job_dir / "candidates.json", result)
+    ctx.log.info("select.upload", STAGE, duration_s=source.duration_s)
+    return [path]
+
+
 def run(job: Job, ctx: StageContext) -> list[Path]:
+    if job.kind == JobKind.UPLOAD:
+        return run_upload(job, ctx)
     source = load_source(job, ctx.settings)
     transcript = load_transcript(job)
     signals = load_signals(job)

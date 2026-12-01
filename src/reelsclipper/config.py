@@ -14,7 +14,7 @@ from urllib.parse import urlparse
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from platformdirs import user_data_dir, user_videos_dir
-from pydantic import Field, SecretStr, field_validator, model_validator
+from pydantic import Field, PrivateAttr, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 APP_NAME = "ReelsClipper"
@@ -194,6 +194,14 @@ class Settings(BaseSettings):
         if not 0 < self.clip_min_s <= self.clip_max_s:
             raise ValueError("Нужно 0 < clip_min_s ≤ clip_max_s")
         return self
+
+    # Фича 005 (R10): настройки задачи «свой ролик» (models.job_settings), не из окружения.
+    _single_clip: bool = PrivateAttr(default=False)
+
+    @property
+    def single_clip(self) -> bool:
+        """Задача даёт один Reel: лимит 5–10 клипов не действует (конституция III)."""
+        return self._single_clip
 
     @property
     def db_path(self) -> Path:

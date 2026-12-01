@@ -8,7 +8,7 @@ from pathlib import Path
 
 import numpy as np
 
-from reelsclipper.models import Job, Signals, Stage, Transcript
+from reelsclipper.models import Job, JobKind, Signals, Stage, Transcript
 from reelsclipper.stages import StageContext, atomic_write_json, tmp_target
 from reelsclipper.stages.download import load_source
 
@@ -58,10 +58,31 @@ def speech_ratio(transcript: Transcript, duration_s: float) -> float:
     return round(min(1.0, total / duration_s), 4) if duration_s > 0 else 0.0
 
 
+def needs_speech(job: Job, ctx: StageContext, video: Path) -> bool:
+    """Свой ролик распознаётся только с галочкой «Субтитры» или «Заголовок» (US5, R10)."""
+    from reelsclipper import uploads
+
+    options = uploads.load_options(job)
+    if options is None:
+        return True
+    if not (options.subtitles or options.hook):
+        return False
+    if not ctx.adapters.ffmpeg.stream_info(video).has_audio:
+        ctx.log.warning("analyze.no_audio", STAGE, message=uploads.WARN_NO_AUDIO)
+        return False
+    return True
+
+
 def run(job: Job, ctx: StageContext) -> list[Path]:
     source = load_source(job, ctx.settings)
     video = job.job_dir / source.path
     out = job.job_dir / "analysis"
+    if not needs_speech(job, ctx, video):
+        ctx.log.info("analyze.skip", STAGE, reason="Свой ролик без субтитров и заголовка")
+        return [
+            atomic_write_json(out / "transcript.json", Transcript()),
+            atomic_write_json(out / "signals.json", Signals(window_s=WINDOW_S, speech_ratio=0.0)),
+        ]
     wav = out / "audio.wav"
     if not wav.exists():
         tmp = tmp_target(wav)
@@ -86,7 +107,11 @@ def run(job: Job, ctx: StageContext) -> list[Path]:
         language=transcript.language,
         segments=len(transcript.segments),
     )
-    cuts, motion = ctx.adapters.ffmpeg.scenes_and_motion(video, WINDOW_S)
+    if job.kind == JobKind.UPLOAD:
+        # Свой ролик не выбирает моменты: смены сцен и движение не нужны.
+        cuts, motion = [], []
+    else:
+        cuts, motion = ctx.adapters.ffmpeg.scenes_and_motion(video, WINDOW_S)
     signals = Signals(
         window_s=WINDOW_S,
         loudness=loudness_z(wav),

@@ -17,10 +17,12 @@ from reelsclipper.models import (
     STAGES,
     CandidateList,
     Job,
+    JobKind,
     JobStatus,
     Stage,
     StageStatus,
     TextSource,
+    job_settings,
     utcnow,
 )
 from reelsclipper.notify import notify
@@ -155,7 +157,10 @@ class Pipeline:
         if job.status == JobStatus.WAITING_SELECTION and only is None:
             raise AwaitingSelection(str(job.job_dir / "candidates.json"))
         log = JobLog(job.job_dir)
-        ctx = StageContext(settings=self.settings, log=log, adapters=self.adapters)
+        # Свой ролик (US5): лимиты Reels и один клип вместо 5–10 нарезок по 30–60 с.
+        ctx = StageContext(
+            settings=job_settings(self.settings, job), log=log, adapters=self.adapters
+        )
         started = time.monotonic()
         # Пока задача идёт, её блокировку держит этот процесс: окно и другие команды
         # видят, что задача жива, и не считают её прерванной (фича 003, R3).
@@ -181,8 +186,12 @@ class Pipeline:
                 )
                 n = len(list((job.job_dir / "clips").glob("clip_*.mp4")))
                 log.info("job.done", clips=n, elapsed_s=round(time.monotonic() - started, 1))
-                self._notify(f"Готово: {n} клипов. Папка: {job.job_dir / 'clips'}", log)
-                if self.settings.auto_queue:
+                if job.kind == JobKind.UPLOAD:
+                    self._notify(f"Готово: свой ролик. Папка: {job.job_dir / 'clips'}", log)
+                else:
+                    self._notify(f"Готово: {n} клипов. Папка: {job.job_dir / 'clips'}", log)
+                # Свой ролик ставится в план по выбору при загрузке (services.publish_upload).
+                if self.settings.auto_queue and job.kind != JobKind.UPLOAD:
                     self._auto_queue(job, log)
             elif only is not None:
                 done = self.store.first_unfinished_stage(job) is None
@@ -302,6 +311,8 @@ def accept_selection(
     path = job.job_dir / "candidates.json"
     if not path.exists():
         raise PipelineError("Кандидатов ещё нет: дождись этапа выбора моментов", exit_code=2)
+    if job.kind == JobKind.UPLOAD:
+        raise PipelineError("У своего ролика один Reel: выбирать моменты не нужно", exit_code=2)
     current = CandidateList.model_validate(read_json(path), context={"settings": settings})
     if from_file:
         ranks = [c.rank for c in current.candidates if c.selected]

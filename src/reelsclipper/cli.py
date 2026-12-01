@@ -15,7 +15,7 @@ from pydantic import ValidationError
 from rich.console import Console
 from rich.table import Table
 
-from reelsclipper import __version__, accounts, osscheduler, services, templates
+from reelsclipper import __version__, accounts, osscheduler, services, templates, uploads
 from reelsclipper.adapters.downloader import source_key
 from reelsclipper.config import Settings, load_settings
 from reelsclipper.core.selection import SelectionError, parse_selection
@@ -28,6 +28,7 @@ from reelsclipper.models import (
     ContentType,
     IgAccount,
     Job,
+    JobKind,
     JobMode,
     JobStatus,
     Publication,
@@ -36,6 +37,7 @@ from reelsclipper.models import (
     Stage,
     StageStatus,
     TextSource,
+    job_settings,
     utcnow,
 )
 from reelsclipper.pipeline import (
@@ -151,7 +153,8 @@ def resolve_job(store: Store, ref: str) -> Job:
 
 def _load_candidates(job: Job, settings: Settings) -> CandidateList:
     return CandidateList.model_validate(
-        read_json(job.job_dir / "candidates.json"), context={"settings": settings}
+        read_json(job.job_dir / "candidates.json"),
+        context={"settings": job_settings(settings, job)},
     )
 
 
@@ -318,10 +321,129 @@ def resume(
         stage = store.first_unfinished_stage(job)
         if stage is None:
             console.print(f"Задача уже готова: {job.job_dir / 'clips'}")
+            if job.kind == JobKind.UPLOAD:
+                _after_upload(store, settings, job)  # публикация могла не успеть
             return
         console.print(f"Продолжаю задачу {job.id} с этапа «{LABELS[stage].lower()}»")
         job = _drive(store, settings, adapters, job, console, interactive=False)
-    _finish(console, job, started)
+        _finish(console, job, started)
+        if job.kind == JobKind.UPLOAD:
+            _after_upload(store, settings, job)
+
+
+@app.command(name="upload")
+def upload_cmd(
+    file: Path | None = typer.Argument(None, metavar="ФАЙЛ", help="Готовый ролик с этого ПК."),
+    subtitles: bool = typer.Option(False, "--subtitles", help="Крупные субтитры (речь локально)."),
+    hook: bool = typer.Option(False, "--hook", help="Заголовок по формуле шаблона."),
+    film: bool = typer.Option(False, "--film", help="Контент «Фильм»: обложка из постера."),
+    account_ref: str | None = typer.Option(
+        None, "--account", help="@имя или номер аккаунта; описание по его основному шаблону."
+    ),
+    template: str | None = typer.Option(None, "--template", help="Шаблон (id или имя)."),
+    publish_now: bool = typer.Option(False, "--publish-now", help="Опубликовать сразу."),
+    at: str | None = typer.Option(None, "--at", help="Точное время: «02.12.2026 19:00»."),
+    queue: bool = typer.Option(False, "--queue", help="Поставить в план по слотам."),
+    job_ref: str | None = typer.Option(None, "--job", hidden=True, help="Продолжить задачу."),
+) -> None:
+    """Свой готовый ролик: задача с одним Reel 9:16 и публикация по выбору."""
+    if sum((publish_now, at is not None, queue)) > 1:
+        _fail("Выбери одно: --publish-now, --at или --queue", EXIT_ARGS)
+    if (file is None) == (job_ref is None):
+        _fail("Укажи файл ролика", EXIT_ARGS)
+    settings = _settings()
+    adapters = make_adapters(settings)
+    if adapters.ffmpeg is not None and not adapters.ffmpeg.available():
+        _fail("Не найден ffmpeg. Установи его и проверь окружение: reelsclipper doctor", 1)
+    console = Console(highlight=False, soft_wrap=True)
+    started = time.monotonic()
+    with Store(settings.db_path) as store:
+        store.fail_stale_running(INTERRUPTED)
+        if job_ref is not None:
+            job = resolve_job(store, job_ref)
+            if job.kind != JobKind.UPLOAD:
+                _fail(f"Задача {job.id} не свой ролик", EXIT_ARGS)
+        else:
+            assert file is not None
+            job = _new_upload(
+                store,
+                settings,
+                adapters,
+                file,
+                subtitles=subtitles,
+                hook=hook,
+                film=film,
+                account_ref=account_ref,
+                template=template,
+                publish="now" if publish_now else "at" if at else "queue" if queue else "none",
+                at=at,
+            )
+            for line in uploads.load_options(job).warnings:  # type: ignore[union-attr]
+                console.print(f"Внимание: {line}")
+        job = _drive(store, settings, adapters, job, console, interactive=False)
+        _finish(console, job, started)
+        _after_upload(store, settings, job)
+
+
+def _after_upload(store: Store, settings: Settings, job: Job) -> None:
+    """Свой ролик готов: в план, в точное время или сразу в Instagram (FR-045)."""
+    try:
+        pubs, now = services.publish_upload(store, settings, job, _now())
+    except ServiceError as exc:
+        _fail(exc.message, exc.code)
+    if now and pubs:
+        _publish_now(store, settings, pubs[0].id)
+    elif pubs:
+        _print_plan(settings, store, pubs)
+        _scheduler_hint(settings)
+
+
+def _new_upload(
+    store: Store,
+    settings: Settings,
+    adapters: Adapters,
+    file: Path,
+    *,
+    subtitles: bool,
+    hook: bool,
+    film: bool,
+    account_ref: str | None,
+    template: str | None,
+    publish: uploads.Publish,
+    at: str | None,
+) -> Job:
+    """Проверка файла до обработки (FR-041), затем задача ``kind=upload``."""
+    account = _account_ref(settings, account_ref) if account_ref else None
+    when = None
+    if at is not None:
+        try:
+            when = services.check_upload_time(settings, at, _now())
+        except ServiceError as exc:
+            _fail(exc.message, exc.code)
+    template_id = None
+    if template is not None:
+        try:
+            templates.ensure_templates(store, settings)
+            template_id = templates.get(store, template).id
+        except templates.TemplatesError as exc:
+            _fail(exc.message, EXIT_ARGS)
+    uploads.cleanup(settings)
+    try:
+        up = uploads.receive_file(settings, adapters.ffmpeg, file.expanduser())
+        return uploads.create_job(
+            store,
+            settings,
+            up.upload_id,
+            subtitles=subtitles,
+            hook=hook,
+            content_type=ContentType.FILM if film else ContentType.OTHER,
+            account_id=account.id if account else None,
+            template_id=template_id,
+            publish=publish,
+            at=when,
+        )
+    except uploads.UploadError as exc:
+        _fail(exc.message, exc.code)
 
 
 @app.command(name="delete")
@@ -1081,38 +1203,41 @@ def queue_now(pub_id: int = typer.Argument(..., metavar="PUB")) -> None:
     """Опубликовать сразу, не дожидаясь слота; остальной план не сдвигается."""
     settings = _settings()
     with Store(settings.db_path) as store:
-        now = _now()
-        try:
-            pub = services.prepare_publish_now(store, pub_id, now)
-        except ServiceError as exc:
-            _fail(exc.message, exc.code)
-        log = JobLog(settings.data_dir, name=PUBLISH_LOG)
-        try:
-            with publish_lock(settings.publish_lock) as locked:
-                if not locked:
-                    _fail("Идёт другой проход публикации, повтори через минуту.", EXIT_STAGE)
-                result = _publisher(store, settings, log).run(now, only=pub.id)
-                # Временный сбой (например, 503 при загрузке): повторяем здесь же, не
-                # дожидаясь автопубликации, которая может быть выключена.
-                for _ in range(NOW_RETRIES):
-                    pub = store.get_publication(pub.id)
-                    retry_at = pub.next_attempt_at
-                    if pub.status not in INFLIGHT_NOW or retry_at is None:
-                        break
-                    wait = (retry_at - _now()).total_seconds()
-                    if wait > NOW_MAX_WAIT_S:
-                        break
-                    typer.echo(
-                        f"Instagram временно недоступен ({pub.error}), "
-                        f"повтор в {retry_at.astimezone(settings.tz):%H:%M}"
-                    )
-                    _sleep(max(0.0, wait))
-                    result = _publisher(store, settings, log).run(
-                        max(_now(), retry_at), only=pub.id
-                    )
-        finally:
-            log.close()
-        pub = store.get_publication(pub.id)
+        _publish_now(store, settings, pub_id)
+
+
+def _publish_now(store: Store, settings: Settings, pub_id: int) -> None:
+    """Публикация одной строки плана сейчас (``queue now``, ``upload --publish-now``)."""
+    now = _now()
+    try:
+        pub = services.prepare_publish_now(store, pub_id, now)
+    except ServiceError as exc:
+        _fail(exc.message, exc.code)
+    log = JobLog(settings.data_dir, name=PUBLISH_LOG)
+    try:
+        with publish_lock(settings.publish_lock) as locked:
+            if not locked:
+                _fail("Идёт другой проход публикации, повтори через минуту.", EXIT_STAGE)
+            result = _publisher(store, settings, log).run(now, only=pub.id)
+            # Временный сбой (например, 503 при загрузке): повторяем здесь же, не
+            # дожидаясь автопубликации, которая может быть выключена.
+            for _ in range(NOW_RETRIES):
+                pub = store.get_publication(pub.id)
+                retry_at = pub.next_attempt_at
+                if pub.status not in INFLIGHT_NOW or retry_at is None:
+                    break
+                wait = (retry_at - _now()).total_seconds()
+                if wait > NOW_MAX_WAIT_S:
+                    break
+                typer.echo(
+                    f"Instagram временно недоступен ({pub.error}), "
+                    f"повтор в {retry_at.astimezone(settings.tz):%H:%M}"
+                )
+                _sleep(max(0.0, wait))
+                result = _publisher(store, settings, log).run(max(_now(), retry_at), only=pub.id)
+    finally:
+        log.close()
+    pub = store.get_publication(pub.id)
     if pub.status == PublicationStatus.PUBLISHED:
         typer.echo(f"Опубликовано: {pub.permalink or pub.media_id}")
         return

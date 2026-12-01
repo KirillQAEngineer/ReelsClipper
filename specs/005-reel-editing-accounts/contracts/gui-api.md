@@ -64,8 +64,8 @@
 
 | Метод и путь | Тело | Ответ |
 |---|---|---|
-| `POST /api/uploads` | сырое тело файла (`application/octet-stream`), заголовок `X-Filename` | `201 {"upload_id", "name", "duration_s", "width", "height", "warnings"}`; `422` (не видео, длина вне 3 с – 15 мин, > 4 ГБ). Тело читается потоком в `data_dir/uploads/` |
-| `POST /api/jobs/upload` | `{"upload_id", "subtitles", "hook", "content_type", "account_id"?, "publish": "none" \| "now" \| "queue" \| {"at"}}` | `202 {"job_id", "worker"}` |
+| `POST /api/uploads` | сырое тело файла (`application/octet-stream`), заголовок `X-Filename` (имя файла через `encodeURIComponent`) | `201 {"upload_id", "name", "duration_s", "width", "height", "has_audio", "reframe", "warnings"}`; `422` (не видео, длина вне 3 с – 15 мин, > 4 ГБ). Тело читается потоком в `data_dir/uploads/` |
+| `POST /api/jobs/upload` | `{"upload_id", "subtitles", "hook", "content_type", "account_id"?, "template_id"?, "publish": "none" \| "now" \| "queue" \| {"at"}}` | `202 {"job_id", "worker"}`; `404` загрузка не найдена или уже использована, `422` с `field: "at"` время не разобрано или в прошлом. Воркер `upload --job <id>` обрабатывает и публикует по выбору |
 | `DELETE /api/uploads/<upload_id>` | | `204` |
 
 Загрузки старше суток без задачи удаляются при старте окна.

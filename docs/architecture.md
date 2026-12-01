@@ -103,6 +103,10 @@ src/reelsclipper/
                       prepare only={N} -> отчёт), откат правки, если клип не заменился;
                       [US6] баннеры Reel (set_banners: только prepare этого номера,
                       check_banners, banner_warnings, banner_frame для предпросмотра)
+  uploads.py      [005] свой ролик (US5): приём файла потоком в data_dir/uploads/<id>.video,
+                      проверка ffprobe до обработки (видео, 3 с – 15 мин, ≤ 4 ГБ), задача
+                      kind=upload (файл -> source/upload.video, галочки и способ публикации в
+                      source/upload.json), очистка загрузок старше суток
   banners.py      [005] библиотека баннеров: PNG в data_dir/banners/<sha256>.png, текстовые
                       плашки, удаление файла только без ссылок из библиотеки и правок задач
   films.py        [004] фильм задачи: запрос из названия ролика, поиск и подтверждение в TMDB
@@ -277,6 +281,16 @@ scripts/
 `instagram:<ig_user_id>`; общий ключ `instagram` фичи 002 при первом обращении
 переносится основному аккаунту и удаляется.
 
+Свой ролик (фича 005, US5, R10): задача `jobs.kind = upload`, `url = file://<имя файла>`
+(без пути на ПК). Этапы те же, ветки по виду задачи: `download` переносит
+`source/upload.video` в `source/video.mp4` и проверяет его; `analyze` распознаёт речь только
+с галочкой «Субтитры» или «Заголовок» и при наличии звука; `select` пишет один кандидат на
+весь ролик («Свой ролик»); `prepare` вшивает субтитры только с галочкой и ставит пустой
+заголовок без неё. Лимиты 5–10 клипов и 30–60 с к такой задаче не применяются:
+`models.job_settings()` даёт пороги Reels (3 с – 15 мин) и `Settings.single_clip`, их берут
+конвейер, обрезка и отчёт. Публикация после обработки (`services.publish_upload`): в план,
+в точное время (`fixed`) или сразу (`queue now`); повтор не дублирует строку.
+
 Расписание (фича 005, US4): слоты лежат в `REELSCLIPPER_SCHEDULE` (JSON-список
 `ScheduleSlot`), без него действуют ежедневные слоты из `REELSCLIPPER_PUBLISH_TIMES`. В
 местный день выходит не больше публикаций, чем слотов в этот день. Часовой пояс берётся
@@ -333,6 +347,7 @@ add --account` его перекрывает. Ёмкость слота: оди�
 | `reelsclipper metadata <задача> <№> [--json]` | что изменилось в метаданных клипа по сравнению с исходником |
 | `reelsclipper export <задача> <№> [--raw] [--to DIR]` | скачать готовый Reel или сырой клип в «Загрузки» (фича 005) |
 | `reelsclipper trim <задача> <№> [--start S] [--end S] [--shift-start ±S] [--shift-end ±S] [--exact] [--reset]` | подрезать или удлинить один Reel и пересобрать только его; `--exact` без прилипания к фразе, `--reset` вернуть отрезок системы; код 4 длина вне 3 с – 15 мин или Reel выложен, 5 публикуется (фича 005) |
+| `reelsclipper upload <файл> [--subtitles] [--hook] [--film] [--account @имя\|id] [--template] [--publish-now \| --at "ДД.ММ.ГГГГ ЧЧ:ММ" \| --queue]` | свой готовый ролик: задача с одним Reel 9:16, публикация по выбору; код 4 файл не подошёл (не видео, повреждён, вне 3 с – 15 мин, больше 4 ГБ) (фича 005) |
 | `reelsclipper banners [list] [--json]` / `banners add-image <имя> <файл.png>` / `banners add-text <имя> <текст> [--color] [--bg] [--bg-opacity] [--size S\|M\|L]` / `banners delete <id\|имя>` | библиотека баннеров; удаление не меняет собранные Reels (фича 005) |
 | `reelsclipper banner put <задача> <№> <id\|имя> [--x] [--y] [--width] [--from S --to S]` / `banner remove <задача> <№> <номер>` / `banner list <задача> <№>` | баннеры на одном Reel с пересборкой только его; перекрытие заголовка или субтитров печатается предупреждением; код 4 Reel выложен, 5 публикуется (фича 005) |
 | `reelsclipper schedule show [--days 14] [--json]` / `schedule set "пн,ср 18:00" "1,15 12:00"` | слоты расписания, пояс ПК и ближайшие даты; замена слотов с перестройкой плана (фича 005) |
@@ -378,6 +393,8 @@ ReelsClipper.app (~/Applications, скрипт запускает .venv прое
        /media/* -> клипы и превью из папки задачи (Range для перемотки)
        /api/banners, /banner-image/<id> -> библиотека баннеров (005); PUT .../clips/<n>/edit
                   с banners и POST .../banners/preview (кадр с баннерами до сохранения)
+       POST /api/uploads (сырое тело, X-Filename), POST /api/jobs/upload, DELETE
+                  /api/uploads/<id> -> свой ролик (005, US5), воркер upload --job
        тяжёлые операции -> python -m reelsclipper.worker <op> (nice 10, heavy.lock,
                            data_dir/workers/<id>.json), живут после закрытия окна
   интерфейс опрашивает /api/state: 1 с при работе, 15 с в простое, не опрашивает свернутым

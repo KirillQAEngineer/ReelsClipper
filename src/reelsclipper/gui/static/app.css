@@ -357,3 +357,8 @@ details.dl .menu { position: absolute; right: 0; top: calc(100% + 4px); z-index:
 .ban-row.on { border-color: var(--accent); }
 .ban-row input[type="number"] { width: 70px; }
 .ban-warn { color: var(--warn, #b7791f); font-size: 13px; margin-top: 4px; }
+
+/* Фича 005, US5: свой ролик */
+.stack { display: flex; flex-direction: column; gap: 10px; }
+.radio { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; cursor: pointer; }
+.radio input[type="datetime-local"] { margin-left: 4px; }

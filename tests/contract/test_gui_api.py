@@ -1187,3 +1187,79 @@ def test_banners_library_preview_and_save(gui: dict[str, Any]) -> None:
 
     assert call(app, "DELETE", f"/api/banners/{t.json['id']}").status == 204
     assert call(app, "DELETE", f"/api/banners/{t.json['id']}").status == 404
+
+
+# --- свой ролик (фича 005, US5, T054) ----------------------------------------------------
+
+
+def _upload(gui: dict[str, Any], data: bytes, name: str = "Мой ролик.mp4") -> Any:
+    from urllib.parse import quote
+
+    return call(
+        gui["app"],
+        "POST",
+        "/api/uploads",
+        data,
+        content_type="application/octet-stream",
+        headers={"X-Filename": quote(name)},  # окно шлёт encodeURIComponent(имя)
+    )
+
+
+def test_upload_stream_job_and_delete(
+    gui: dict[str, Any], video_factory: Any, tmp_path: Path
+) -> None:
+    from reelsclipper import uploads
+
+    video = video_factory(width=180, height=320, duration_s=4.0)
+    assert call(gui["app"], "POST", "/api/uploads", {"x": 1}).status == 400  # JSON вместо файла
+    bad = _upload(gui, b"not a video" * 50)
+    assert bad.status == 422 and "не видео" in bad.json["error"]
+    r = _upload(gui, video.path.read_bytes())
+    assert r.status == 201, r.json
+    up = r.json
+    assert up["name"] == "Мой ролик.mp4"
+    assert (up["width"], up["height"]) == (180, 320) and not up["reframe"]
+    assert any("1080" in w for w in up["warnings"])
+    # Удаление загрузки, из которой не стали делать задачу.
+    gone = _upload(gui, video.path.read_bytes()).json["upload_id"]
+    assert call(gui["app"], "DELETE", f"/api/uploads/{gone}").status == 204
+    assert not list(uploads.uploads_dir(gui["settings"]).glob(f"{gone}.*"))
+    # Задача: проверки тела, затем воркер «upload --job».
+    r = call(gui["app"], "POST", "/api/jobs/upload", {"upload_id": up["upload_id"], "publish": "x"})
+    assert r.status == 400 and r.json["field"] == "publish"
+    r = call(
+        gui["app"],
+        "POST",
+        "/api/jobs/upload",
+        {"upload_id": up["upload_id"], "publish": {"at": "вчера"}},
+    )
+    assert r.status == 422 and r.json["field"] == "at"
+    r = call(
+        gui["app"],
+        "POST",
+        "/api/jobs/upload",
+        {
+            "upload_id": up["upload_id"],
+            "subtitles": True,
+            "publish": {"at": "02.12.2026 19:00"},
+        },
+    )
+    assert r.status == 202, r.json
+    job_id = r.json["job_id"]
+    assert r.json["worker"]["op"] == "upload" and r.json["worker"]["job_id"] == job_id
+    from reelsclipper import worker
+
+    assert worker.cli_args("upload", {}, job_id) == ["upload", "--job", job_id]
+    with _store(gui) as s:
+        job = s.get_job(job_id)
+    opts = uploads.load_options(job)
+    assert opts is not None and opts.subtitles and opts.publish == "at"
+    assert opts.at is not None and opts.at.isoformat() == "2026-12-02T16:00:00+00:00"
+    assert (job.job_dir / uploads.RAW_FILE).exists()
+    # Загрузка ушла в задачу: второй раз её не взять.
+    again = call(gui["app"], "POST", "/api/jobs/upload", {"upload_id": up["upload_id"]})
+    assert again.status == 404
+    listed = call(gui["app"], "GET", "/api/jobs").json
+    row = next(j for j in listed if j["id"] == job_id)
+    assert row["kind"] == "upload" and row["kind_label"] == "Свой ролик"
+    assert row["title"] == "file://Мой ролик.mp4"  # название из файла после этапа загрузки
