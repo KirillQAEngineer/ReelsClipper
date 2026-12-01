@@ -17,13 +17,31 @@ const { chromium } = require("playwright");
     await p.waitForSelector(".item[data-id]");
     await shot(p, `${scheme}-jobs`);
     if (scheme === "light") {
-      for (const [n, name] of [[2, "job-ready"], [1, "job-pick"], [0, "job-failed"]]) {
+      for (const [n, name] of [[3, "job-ready"], [2, "job-upload"], [1, "job-pick"], [0, "job-failed"]]) {
         await p.goto(`${base}#/jobs`);
         await p.waitForSelector(".item[data-id]");
         await p.click(`.item[data-id] >> nth=${n}`);
         await p.waitForTimeout(1200);
         await shot(p, name);
       }
+      // Фича 005 (T062): вкладки «Длина» и «Баннеры» у Reel 4 и окно «Загрузить свой ролик».
+      await p.goto(`${base}#/jobs`);
+      await p.waitForSelector(".item[data-id]");
+      await p.click(".item[data-id] >> nth=3");
+      await p.waitForSelector('[data-act="edit"][data-index="4"]');
+      await p.click('[data-act="edit"][data-index="4"]');
+      for (const [tab, name] of [["len", "reel-length"], ["ban", "reel-banners"]]) {
+        await p.click(`.re-tabs [data-tab="${tab}"]`);
+        await p.waitForTimeout(1500);
+        await shot(p, name);
+      }
+      await p.keyboard.press("Escape");
+      await p.goto(`${base}#/jobs`);
+      await p.waitForSelector("#upload-btn");
+      await p.click("#upload-btn");
+      await p.waitForTimeout(800);
+      await shot(p, "upload");
+      await p.keyboard.press("Escape");
       await p.goto(`${base}#/jobs`);
       await p.waitForSelector(".item[data-id]");
       await p.click(".item[data-id] >> nth=1");
