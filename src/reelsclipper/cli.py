@@ -15,7 +15,7 @@ from pydantic import ValidationError
 from rich.console import Console
 from rich.table import Table
 
-from reelsclipper import __version__, osscheduler, services, templates
+from reelsclipper import __version__, accounts, osscheduler, services, templates
 from reelsclipper.adapters.downloader import source_key
 from reelsclipper.config import Settings, load_settings
 from reelsclipper.core.selection import SelectionError, parse_selection
@@ -26,6 +26,7 @@ from reelsclipper.models import (
     CandidateList,
     CaptionEntry,
     ContentType,
+    IgAccount,
     Job,
     JobMode,
     JobStatus,
@@ -657,8 +658,8 @@ def _notifier(settings: Settings, log: JobLog | None = None) -> Callable[[str], 
 
 
 def _publisher(store: Store, settings: Settings, log: JobLog) -> Publisher:
-    def factory() -> Any:
-        account = store.get_account()
+    def factory(account: IgAccount | None) -> Any:
+        account = account or store.get_account()
         token = services.account_token(settings, account)
         if not token:
             raise IgAuthError("токен Instagram не найден", 190)
@@ -707,27 +708,120 @@ def ig_login(
     _scheduler_hint(settings)
 
 
+def _account_ref(settings: Settings, ref: str | None) -> IgAccount | None:
+    """Аккаунт по ``@имя`` или номеру; без ``ref`` основной. Нет такого: код 2."""
+    if ref is None:
+        return services.get_account(settings)
+    if not settings.db_path.exists():
+        _fail(f"Нет аккаунта {ref}: reelsclipper ig accounts", EXIT_ARGS)
+    with Store(settings.db_path) as store:
+        try:
+            return accounts.resolve(store, ref)
+        except ServiceError as exc:
+            _fail(exc.message, exc.code)
+    return None
+
+
 @ig_app.command("status")
-def ig_status() -> None:
+def ig_status(
+    ref: str | None = typer.Argument(None, metavar="[@имя|id]", help="Без него основной."),
+) -> None:
     """Аккаунт, срок доступа и суточная квота. Код 5, если публиковать нельзя."""
     settings = _settings()
-    account = services.get_account(settings)
+    account = _account_ref(settings, ref)
     if account is not None:
         typer.echo(f"Аккаунт: @{account.username} ({TYPE_LABELS[account.account_type.value]})")
         typer.echo(f"Доступ: {_access_until(account, settings)}")
     try:
-        _, used, total = services.ig_check(settings, make_instagram, _now())
+        _, used, total = services.ig_check(
+            settings, make_instagram, _now(), account.id if account else None
+        )
     except ServiceError as exc:
         _fail(exc.message, exc.code)
     typer.echo("Публикация: разрешена")
     typer.echo(f"Квота за сутки: {used} из {total}")
 
 
+@ig_app.command("accounts")
+def ig_accounts(as_json: bool = typer.Option(False, "--json", help="Машинный вывод.")) -> None:
+    """Подключённые аккаунты: номер, @имя, статус, доступ до, основной, Reels в плане."""
+    settings = _settings()
+    if not settings.db_path.exists():
+        data: dict[str, Any] = {"accounts": [], "default_id": None}
+    else:
+        with Store(settings.db_path) as store:
+            data = accounts.list_view(store, settings, _now())
+    if as_json:
+        typer.echo(json.dumps(data, ensure_ascii=False, indent=2, default=str))
+        return
+    if not data["accounts"]:
+        typer.echo("Аккаунтов нет: reelsclipper ig login")
+        return
+    typer.echo(f"{'№':<4}{'Аккаунт':<24}{'Статус':<14}{'Доступ до':<13}{'В плане':<9}")
+    for a in data["accounts"]:
+        status = {"active": "активен", "expired": "истёк", "revoked": "отозван"}[a["status"]]
+        typer.echo(
+            f"{a['id']:<4}{'@' + a['username']:<24}{status:<14}{a['access_until']:<13}"
+            f"{a['queued']:<9}{'основной' if a['is_default'] else ''}".rstrip()
+        )
+
+
+@ig_app.command("default")
+def ig_default(ref: str = typer.Argument(..., metavar="@имя|id")) -> None:
+    """Сделать аккаунт основным: в него идут новые Reels без выбранного аккаунта."""
+    settings = _settings()
+    account = _account_ref(settings, ref)
+    assert account is not None and account.id is not None
+    with Store(settings.db_path) as store:
+        account = accounts.set_default(store, account.id)
+    typer.echo(f"Основной аккаунт: @{account.username}")
+
+
 @ig_app.command("logout")
-def ig_logout() -> None:
-    """Удалить токен и поставить очередь на паузу."""
-    paused = services.ig_logout(_settings())
-    typer.echo("Токен удалён." + (f" Очередь на паузе: {paused} публикаций." if paused else ""))
+def ig_logout(
+    ref: str | None = typer.Argument(
+        None, metavar="[@имя|id]", help="Удалить этот аккаунт. Без него выход из основного."
+    ),
+    move_to: str | None = typer.Option(
+        None, "--move-to", help="Перевести его Reels из плана на этот аккаунт."
+    ),
+    unqueue: bool = typer.Option(False, "--unqueue", help="Снять его Reels с плана."),
+) -> None:
+    """Без аргумента: удалить токен основного аккаунта, его Reels на паузу (как в 002).
+
+    С аккаунтом: удалить его из приложения. Если у него Reels в плане, нужен --move-to или
+    --unqueue, иначе код 4.
+    """
+    settings = _settings()
+    if ref is None:
+        if move_to or unqueue:
+            _fail("--move-to и --unqueue только вместе с аккаунтом", EXIT_ARGS)
+        paused = services.ig_logout(settings)
+        typer.echo("Токен удалён." + (f" Очередь на паузе: {paused} публикаций." if paused else ""))
+        return
+    account = _account_ref(settings, ref)
+    target = _account_ref(settings, move_to) if move_to else None
+    assert account is not None and account.id is not None
+    with Store(settings.db_path) as store:
+        try:
+            done = accounts.remove(
+                settings,
+                store,
+                account.id,
+                _now(),
+                move_to=target.id if target else None,
+                unqueue=unqueue,
+            )
+        except ServiceError as exc:
+            _fail(exc.message, exc.code)
+    parts = [f"Аккаунт @{account.username} удалён."]
+    if done["moved"] and target is not None:
+        parts.append(f"Переведено на @{target.username}: {done['moved']}.")
+    if done["unqueued"]:
+        parts.append(f"Снято с плана: {done['unqueued']}.")
+    if done["paused"]:
+        parts.append(f"На паузе до нового входа: {done['paused']}.")
+    typer.echo(" ".join(parts))
 
 
 def _short(text: str, limit: int = 32) -> str:
@@ -736,12 +830,17 @@ def _short(text: str, limit: int = 32) -> str:
 
 
 def _print_plan(settings: Settings, store: Store, pubs: list[Publication]) -> None:
-    typer.echo(f"{'№':<4}{'Когда (местное)':<20}{'Задача':<23}{'Клип':<6}{'Статус':<12}Описание")
+    typer.echo(
+        f"{'№':<4}{'Когда (местное)':<20}{'Задача':<23}{'Клип':<6}{'Аккаунт':<18}"
+        f"{'Статус':<12}Описание"
+    )
     for row in services.plan_rows(store, pubs):
         p = row["pub"]
         when = p.published_at if p.status == PublicationStatus.PUBLISHED else p.slot_at
+        acc = row["account"]
+        name = _short("@" + acc.username, 17) if acc else "—"
         typer.echo(
-            f"{p.id:<4}{_local(settings, when):<20}{p.job_id:<23}{p.clip_index:<6}"
+            f"{p.id:<4}{_local(settings, when):<20}{p.job_id:<23}{p.clip_index:<6}{name:<18}"
             f"{QUEUE_LABELS[p.status.value]:<12}{'точно ' if p.fixed else ''}"
             f"{_short(row['hook'])}"
         )
@@ -765,7 +864,13 @@ def queue_list(
         pubs = services.list_plan(store, show_all)
         if as_json:
             payload = [
-                r["pub"].model_dump(mode="json") | {"hook": r["hook"]}
+                r["pub"].model_dump(mode="json")
+                | {
+                    "hook": r["hook"],
+                    "account": {"id": r["account"].id, "username": r["account"].username}
+                    if r["account"]
+                    else None,
+                }
                 for r in services.plan_rows(store, pubs)
             ]
             typer.echo(json.dumps(payload, ensure_ascii=False, indent=2))
@@ -782,9 +887,13 @@ def queue_add(
     clips: str | None = typer.Option(
         None, "--clips", help="Только эти Reels: 1,3,5-6. Без флага отмеченные «Публиковать»."
     ),
+    account_ref: str | None = typer.Option(
+        None, "--account", help="@имя или номер аккаунта; без флага выбор из карточки Reel."
+    ),
 ) -> None:
     """Поставить подготовленную задачу в очередь: клипы по убыванию оценки."""
     settings = _settings()
+    account = _account_ref(settings, account_ref) if account_ref else None
     chosen: list[int] | None = None
     if clips is not None:
         try:
@@ -794,7 +903,9 @@ def queue_add(
     with Store(settings.db_path) as store:
         job = resolve_job(store, job_ref)
         try:
-            added = services.queue_add(store, settings, job, _now(), chosen)
+            added = services.queue_add(
+                store, settings, job, _now(), chosen, account.id if account else None
+            )
         except ServiceError as exc:
             _fail(exc.message, exc.code)
         if not added:
@@ -802,6 +913,23 @@ def queue_add(
             return
         _print_plan(settings, store, added)
     _scheduler_hint(settings)
+
+
+@queue_app.command("account")
+def queue_account(
+    pub_id: int = typer.Argument(..., metavar="PUB", help="Номер из queue list."),
+    ref: str = typer.Argument(..., metavar="@имя|id"),
+) -> None:
+    """Сменить аккаунт строки плана до начала публикации."""
+    settings = _settings()
+    account = _account_ref(settings, ref)
+    assert account is not None and account.id is not None
+    with Store(settings.db_path) as store:
+        try:
+            pub = services.queue_account(store, settings, pub_id, account.id, _now())
+        except ServiceError as exc:
+            _fail(exc.message, exc.code)
+        _print_plan(settings, store, [pub])
 
 
 @queue_app.command("move")

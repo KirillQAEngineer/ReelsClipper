@@ -934,3 +934,72 @@ def test_export_and_reveal(gui: dict[str, Any], tmp_path: Path) -> None:
     outside = tmp_path / "secret.txt"
     outside.write_text("x")
     assert call(app, "POST", "/api/reveal", {"path": str(outside)}).status == 422
+
+
+# --- аккаунты (фича 005, US3) ------------------------------------------------------------
+
+
+def test_accounts_api(gui: dict[str, Any], memory_keyring: MemoryKeyring) -> None:
+    app, settings = gui["app"], gui["settings"]
+    second = FakeInstagram(user_id="222", username="second")
+    other_token = "IGAAsecondAccountToken123456789"
+    gui["ctx"].client_factory = lambda settings, token, user_id=None: (
+        second if token == other_token else gui["ig"]
+    )
+    assert call(app, "POST", "/api/ig/login", {"token": SECRET_TOKEN}).status == 200
+    assert call(app, "POST", "/api/ig/login", {"token": other_token}).status == 200
+    info = call(app, "GET", "/api/ig")
+    assert [a["username"] for a in info.json["accounts"]] == ["kirill_reels", "second"]
+    first_id, second_id = (a["id"] for a in info.json["accounts"])
+    assert info.json["default_id"] == first_id
+    state = call(app, "GET", "/api/state")
+    assert [a["username"] for a in state.json["accounts"]] == ["kirill_reels", "second"]
+    for body in (info.body, state.body):
+        assert SECRET_TOKEN.encode() not in body and other_token.encode() not in body
+
+    with _store(gui) as s:
+        job = prepared_job(s, settings, (50, 90))
+    atomic_write_json(
+        job.job_dir / "publish" / "captions.json",
+        Captions(clips=[CaptionEntry(index=i, hook="Хук", text="Текст") for i in (1, 2)]),
+    )
+    pick = call(app, "PUT", f"/api/jobs/{job.id}/clips/2/account", {"account_id": second_id})
+    assert pick.status == 200 and pick.json["account_id"] == second_id
+    assert pick.json["template_hint"]["username"] == "second"
+    reels = call(app, "GET", f"/api/jobs/{job.id}").json["reels"]
+    assert {r["index"]: r["account_id"] for r in reels} == {1: None, 2: second_id}
+
+    added = call(app, "POST", f"/api/jobs/{job.id}/queue", {}).json["added"]
+    assert {r["clip"]: r["account"]["username"] for r in added} == {
+        1: "kirill_reels",
+        2: "second",
+    }
+    plan = call(app, "GET", "/api/queue").json
+    assert all(r["account"] for r in plan)
+    pub = next(r for r in plan if r["clip"] == 1)
+    moved = call(app, "POST", f"/api/queue/{pub['id']}/account", {"account_id": second_id})
+    assert moved.status == 200 and moved.json["account"]["username"] == "second"
+
+    in_use = call(app, "DELETE", f"/api/ig/{second_id}", {})
+    assert in_use.status == 409 and in_use.json["queued"] == 2
+    made = call(app, "POST", f"/api/ig/{second_id}/default")
+    assert made.status == 200 and made.json["is_default"]
+    gone = call(app, "DELETE", f"/api/ig/{first_id}", {})
+    assert gone.status == 204
+    done = call(app, "DELETE", f"/api/ig/{second_id}", {"unqueue": True})
+    assert done.status == 204
+    assert call(app, "GET", "/api/ig").json["accounts"] == []
+
+
+def test_queue_account_conflict_after_publish_started(
+    gui: dict[str, Any], memory_keyring: MemoryKeyring
+) -> None:
+    app, settings = gui["app"], gui["settings"]
+    with _store(gui) as s:
+        acc = connect(s)
+        job = prepared_job(s, settings, (50,))
+        services.queue_add(s, settings, job, NOW)
+        pub = s.list_publications()[0]
+        s.update_publication(pub.id, status=PublicationStatus.UPLOADING)
+    r = call(app, "POST", f"/api/queue/{pub.id}/account", {"account_id": acc.id})
+    assert r.status == 409

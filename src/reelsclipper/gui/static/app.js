@@ -386,6 +386,17 @@ function renderJob(job) {
   bindJob(job);
 }
 
+// --- аккаунты (фича 005, US3) ----------------------------------------------------------
+
+function accList() { return STATE?.accounts || []; }
+function defaultAcc() { return accList().find((a) => a.is_default) || accList()[0]; }
+function accSelect(attr, value, disabled) {
+  const def = defaultAcc();
+  const cur = value || def?.id;
+  return `<select class="acc-select" ${attr} ${disabled ? "disabled" : ""} title="Аккаунт Instagram">
+    ${accList().map((a) => `<option value="${a.id}" ${a.id === cur ? "selected" : ""}>@${h(a.username)}${a.is_default ? " (основной)" : ""}</option>`).join("")}</select>`;
+}
+
 function publishBlock(job, running) {
   if (!job.clips.length) return "";
   let body;
@@ -401,6 +412,8 @@ function publishBlock(job, running) {
         <div class="thumb reel-cover" style="background-image:url('${h(r.cover)}')" data-play="${h(r.url)}" title="Обложка Reel, нажми чтобы посмотреть"><span class="num">${h(r.index)}</span><span class="play"></span></div>
         <div style="min-width:0;display:flex;flex-direction:column;gap:4px">
           ${pick}
+          ${!pub && accList().length > 1 ? `<label class="small muted acc-pick">Аккаунт ${accSelect(`data-acc="${h(r.index)}"`, r.account_id, running)}</label>` : ""}
+          ${pub && pub.account && accList().length > 1 ? `<div class="small muted">в @${h(pub.account.username)}</div>` : ""}
           <div class="hook">${r.hook ? h(r.hook) : `<span class="muted">без заголовка</span>`}</div>
           <div class="small clamp">${h(r.text)}</div>
           <div class="tags">${(r.final_hashtags || r.hashtags).map((t) => "#" + h(t)).join(" ")}</div>
@@ -470,6 +483,31 @@ function bindJob(job) {
   main.querySelectorAll("[data-pub]").forEach((el) => {
     el.onchange = async () => {
       try { await setPublish(Number(el.dataset.pub), el.checked); } catch (e) { el.checked = !el.checked; fail(e); }
+      refreshJob(job.id, true);
+    };
+  });
+  main.querySelectorAll("[data-acc]").forEach((el) => {
+    el.onchange = async () => {
+      const index = Number(el.dataset.acc);
+      let res;
+      try {
+        res = await api(`/api/jobs/${job.id}/clips/${index}/account`, { method: "PUT", body: { account_id: Number(el.value) } });
+      } catch (e) { fail(e); return refreshJob(job.id, true); }
+      const hint = res.template_hint;
+      if (hint && hint.template_id) {
+        // Шаблон задачи от другого аккаунта: предлагаем, но не пересобираем молча.
+        confirmBox(`Собрать описание по шаблону @${hint.username} («${hint.template}»)? Это поменяет шаблон всей задачи.`, "Собрать", async () => {
+          try {
+            await api(`/api/jobs/${job.id}/template`, { method: "POST", body: { template_id: hint.template_id, apply: Boolean(job.prepared), switch_account: true } });
+            toast(job.prepared ? "Пересобираю описания по шаблону" : "Шаблон выбран");
+            if (job.prepared) await poll(); else refreshJob(job.id, true);
+          } catch (e) { fail(e); }
+        }, false);
+        const cancel = modal.querySelector('[data-act="cancel"]');
+        if (cancel) cancel.textContent = "Оставить";
+      } else {
+        toast("Аккаунт выбран");
+      }
       refreshJob(job.id, true);
     };
   });
@@ -937,18 +975,28 @@ async function loadPlan() {
   }
   planInflight = rows.some((r) => ["uploading", "processing", "publishing"].includes(r.status));
   const busyPubs = new Set((STATE?.workers || []).filter((w) => w.op === "publish_now" && (w.status === "running" || w.status === "waiting")).map((w) => w.job_id + ""));
-  box.innerHTML = `<table class="plan"><thead><tr><th></th><th>Когда</th><th>Reel</th><th>Статус</th><th></th></tr></thead><tbody>
+  box.innerHTML = `<table class="plan"><thead><tr><th></th><th>Когда</th><th>Reel</th><th>Аккаунт</th><th>Статус</th><th></th></tr></thead><tbody>
     ${rows.map((r) => `<tr data-id="${r.id}">
       <td><div class="cover" style="background-image:url('${h(r.cover || "")}')"></div></td>
       <td style="white-space:nowrap">${h(r.when_local || "—")}${r.fixed ? `<div class="small"><span class="tag-fixed" title="Не сдвигается вместе со слотами">точно</span></div>` : ""}</td>
       <td class="what"><div><b>${h(r.hook || "Клип " + r.clip)}</b></div><div class="small muted clamp">${h(r.caption_start)}</div>
         <div class="small muted">${h(r.job_title)} · клип ${h(r.clip)}</div>
         ${pubProgress(r)}${pubError(r)}</td>
+      <td class="small">${["queued", "paused", "failed"].includes(r.status) && accList().length > 1 ? accSelect(`data-pacc="${r.id}"`, r.account?.id, busyPubs.has(r.job_id)) : r.account ? "@" + h(r.account.username) : "—"}</td>
       <td>${badge(r.status, r.status_label)}${r.permalink ? `<div class="small"><a href="${h(r.permalink)}" target="_blank" rel="noreferrer">Открыть Reel</a></div>` : ""}</td>
       <td class="actions">${planActions(r, busyPubs.has(r.job_id))}</td></tr>`).join("")}
     </tbody></table>`;
   box.querySelectorAll("[data-pact]").forEach((el) => {
     el.onclick = () => pubAction(Number(el.closest("tr").dataset.id), el.dataset.pact, rows);
+  });
+  box.querySelectorAll("[data-pacc]").forEach((el) => {
+    el.onchange = async () => {
+      try {
+        const r = await api(`/api/queue/${el.dataset.pacc}/account`, { method: "POST", body: { account_id: Number(el.value) } });
+        toast(`Уйдёт в @${r.account?.username || ""}, ${r.when_local}`);
+      } catch (e) { fail(e); }
+      loadPlan();
+    };
   });
 }
 
@@ -1025,44 +1073,102 @@ function pubAction(id, act, rows) {
 // --- Instagram (US2) -----------------------------------------------------------------
 
 async function viewIg() {
-  render(`<h1>Instagram</h1><div id="ig" class="card muted">Проверяю аккаунт…</div>`);
+  render(`<h1>Instagram</h1><div id="ig" class="card muted">Проверяю аккаунты…</div>`);
   let data;
   try { data = await api("/api/ig"); } catch (e) { return fail(e); }
   const box = document.getElementById("ig");
   box.classList.remove("muted");
-  if (data.account && data.account.status === "active" && !data.account.expired) {
-    const q = data.quota;
-    // Сеть недоступна: ключ менять незачем. Иначе (нет ключа, нет прав) предлагаем новый.
-    const relogin = !q && data.problem && !data.problem.startsWith("Instagram не ответил");
-    box.innerHTML = `<dl class="kv">
-      <dt>Аккаунт</dt><dd><b>@${h(data.account.username)}</b> (${h(data.account.type)})</dd>
-      <dt>Доступ до</dt><dd>${h(data.account.expires_local)}</dd>
-      <dt>Публикации</dt><dd>${q ? `разрешены, сегодня ${q.used} из ${q.total}` : `<span style="color:var(--warn)">${h(data.problem || "не проверить")}</span>`}</dd></dl>
-      <div class="row" style="margin-top:14px"><span class="spacer"></span><button class="btn danger" id="logout">Отключить</button></div>
-      ${relogin ? `<hr class="sep">${loginForm(data)}` : ""}`;
-    document.getElementById("logout").onclick = () => confirmBox("Отключить аккаунт? Ключ удалится из Keychain, очередь встанет на паузу.", "Отключить", async () => {
-      try { const r = await api("/api/ig/logout", { method: "POST" }); toast(`Отключено. На паузе: ${r.paused}`); poll(); viewIg(); } catch (e) { fail(e); }
-    });
-    if (relogin) bindLogin();
+  const list = data.accounts || [];
+  if (!list.length) {
+    box.innerHTML = `${guide()}${loginForm(data, "Подключить")}`;
+    bindLogin();
     return;
   }
-  const lost = data.account ? `<div class="alert warn"><span class="msg">Доступ к @${h(data.account.username)} истёк или отключён. Вставь новый ключ, очередь продолжится.</span></div>` : "";
-  box.innerHTML = `${lost}<ol class="steps-guide">
+  const q = data.quota;
+  const soon = (a) => a.status === "active" && !a.expired && a.expires_at && (new Date(a.expires_at) - Date.now()) < 7 * 86400e3;
+  const dot = (a) => a.status !== "active" || a.expired
+    ? `<span class="acc-dot bad"></span>войдите заново`
+    : soon(a) ? `<span class="acc-dot warn"></span>скоро истечёт` : `<span class="acc-dot ok"></span>активен`;
+  box.innerHTML = `<table class="plan accounts"><thead><tr><th>Аккаунт</th><th>Статус</th><th>Доступ до</th><th>В плане</th><th></th></tr></thead><tbody>
+    ${list.map((a) => `<tr data-aid="${a.id}">
+      <td><b>@${h(a.username)}</b> <span class="small muted">${h(a.type)}</span>${a.is_default ? ` <span class="tag-fixed">основной</span>` : ""}</td>
+      <td class="small" style="white-space:nowrap">${dot(a)}</td>
+      <td class="small">${h(a.access_until)}</td>
+      <td class="small">${a.queued}</td>
+      <td class="actions">
+        ${a.is_default ? "" : `<button class="btn small" data-iact="default">Сделать основным</button>`}
+        <button class="btn small" data-iact="relogin">Войти заново</button>
+        <button class="btn small link danger" data-iact="delete">Удалить</button></td></tr>`).join("")}
+    </tbody></table>
+    <div class="small muted" style="margin-top:8px">Основной: ${q ? `публикации разрешены, сегодня ${q.used} из ${q.total}` : h(data.problem || "не проверить")}. Новые Reels идут в основной, если в карточке не выбран другой.</div>
+    <div class="row" style="margin-top:14px"><span class="spacer"></span><button class="btn primary" id="add-acc">Добавить аккаунт</button></div>
+    <div id="acc-login"></div>`;
+  const showLogin = (title) => {
+    const slot = document.getElementById("acc-login");
+    slot.innerHTML = `<hr class="sep"><h2>${h(title)}</h2>${guide()}${loginForm(data, "Войти")}`;
+    bindLogin();
+    slot.querySelector("input[name=token]").focus();
+  };
+  document.getElementById("add-acc").onclick = () => showLogin("Добавить аккаунт");
+  box.querySelectorAll("[data-iact]").forEach((el) => {
+    const a = list.find((x) => x.id === Number(el.closest("tr").dataset.aid));
+    el.onclick = () => {
+      if (el.dataset.iact === "relogin") return showLogin(`Войти заново: @${a.username}`);
+      if (el.dataset.iact === "default") {
+        return api(`/api/ig/${a.id}/default`, { method: "POST" })
+          .then(() => { toast(`Основной: @${a.username}`); poll(); viewIg(); }).catch(fail);
+      }
+      return deleteAccount(a, list);
+    };
+  });
+}
+
+function guide() {
+  return `<ol class="steps-guide">
       <li>Аккаунт Instagram профессиональный: Business или Creator.</li>
       <li>В <a href="https://developers.facebook.com/apps" target="_blank" rel="noreferrer">панели Meta</a> приложение типа Business с продуктом Instagram API.</li>
       <li>Ключ через «Instagram login» (начинается с IGAA) живёт 60 дней и продлевается сам. Ключ через «Facebook Login for Business» (EAA…, например системного пользователя бизнес-портфеля) нужен с правами instagram_basic и instagram_content_publish.</li>
-      <li>Скопируй ключ. Для ключа EAA… укажи ещё ID аккаунта Instagram, если окно попросит.</li>
-    </ol>${loginForm(data)}`;
-  bindLogin();
+      <li>Скопируй ключ. Для ключа EAA… укажи ещё ID аккаунта Instagram, если окно попросит. Вход тем же аккаунтом обновит ключ, а другим добавит аккаунт.</li>
+    </ol>`;
 }
 
-function loginForm(data) {
+function deleteAccount(a, list) {
+  const others = list.filter((x) => x.id !== a.id);
+  const del = async (body) => {
+    try {
+      await api(`/api/ig/${a.id}`, { method: "DELETE", body });
+      closeModal();
+      toast(`@${a.username} удалён`);
+      poll();
+      viewIg();
+    } catch (e) { fail(e); }
+  };
+  if (!a.queued || !others.length) {
+    const tail = a.queued ? ` Его Reels (${a.queued}) встанут на паузу до нового входа.` : "";
+    return confirmBox(`Удалить @${a.username} из приложения? Ключ удалится из Keychain.${tail}`, "Удалить", () => del({}));
+  }
+  openModal(`<h2 style="margin-top:0">Удалить @${h(a.username)}</h2>
+    <p>В плане ${a.queued} Reels этого аккаунта. Что с ними сделать?</p>
+    <form id="acc-del"><label class="field"><span><input type="radio" name="what" value="move" checked> Перевести на</span>
+      <select name="to">${others.map((x) => `<option value="${x.id}">@${h(x.username)}</option>`).join("")}</select></label>
+      <label class="field"><span><input type="radio" name="what" value="unqueue"> Снять с плана</span></label>
+      <div class="row"><span class="spacer"></span><button type="button" class="btn" data-act="cancel">Отмена</button><button class="btn danger">Удалить</button></div></form>`);
+  const form = modal.querySelector("#acc-del");
+  form.querySelector('[data-act="cancel"]').onclick = closeModal;
+  form.onsubmit = (ev) => {
+    ev.preventDefault();
+    const move = form.elements.what.value === "move";
+    del(move ? { move_to: Number(form.elements.to.value) } : { unqueue: true });
+  };
+}
+
+function loginForm(data, label = "Подключить") {
   return `<form id="login" autocomplete="off"><label class="field"><span>Ключ доступа (хранится только в Keychain)</span>
       <input type="password" name="token" placeholder="IGAA… или EAA…" autocomplete="off" spellcheck="false"><div class="field-error"></div></label>
       <label class="field"><span>ID аккаунта Instagram (только для ключа EAA…, можно оставить пустым)</span>
       <input type="text" name="ig_user_id" inputmode="numeric" placeholder="17841…" autocomplete="off" spellcheck="false"><div class="field-error"></div></label>
       <div class="row"><span class="muted small">${data.can_store_secret ? "" : "Системного хранилища секретов нет: ключ нужно положить в .env."}</span><span class="spacer"></span>
-      <button class="btn primary">Подключить</button></div></form>`;
+      <button class="btn primary">${h(label)}</button></div></form>`;
 }
 
 function bindLogin() {

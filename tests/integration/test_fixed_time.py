@@ -111,7 +111,7 @@ def test_catch_up_does_not_shift_fixed(mstore: Store, msettings: Settings) -> No
         pub = Publisher(
             store=mstore,
             settings=msettings,
-            ig_factory=lambda: ig,
+            ig_factory=lambda *_: ig,
             probe=good_probe,
             notify=lambda _t: None,
             log=log,

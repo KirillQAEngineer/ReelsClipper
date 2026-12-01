@@ -26,7 +26,7 @@
 | 002 | Публикация Reels в Instagram по расписанию: вшитые субтитры, обложка с заголовком, описание, очередь и догон пропущенного | готова, принята 01.12.2026 | [`spec.md`](specs/002-instagram-publishing/spec.md), [`plan.md`](specs/002-instagram-publishing/plan.md), [`tasks.md`](specs/002-instagram-publishing/tasks.md), [`quickstart.md`](specs/002-instagram-publishing/quickstart.md) |
 | 003 | Минималистичное приложение для Mac: окно с задачами, клипами, подготовкой, очередью публикаций, входом в Instagram и настройками | готова, принята 01.12.2026 | [`spec.md`](specs/003-desktop-gui/spec.md), [`plan.md`](specs/003-desktop-gui/plan.md), [`tasks.md`](specs/003-desktop-gui/tasks.md), [`quickstart.md`](specs/003-desktop-gui/quickstart.md) |
 | 004 | Шаблоны публикаций по аккаунтам: формула описания и заголовка, стиль обложки, полный предпросмотр, автозаполнение новых нарезок; выбор клипов для очереди, варианты обложки, постеры фильмов | реализовано (US1–US8); приёмка на Mac впереди | [`spec.md`](specs/004-publication-templates/spec.md), [`plan.md`](specs/004-publication-templates/plan.md), [`tasks.md`](specs/004-publication-templates/tasks.md) |
-| 005 | Редактирование Reels (обрезка, баннеры), скачивание, свой ролик, несколько аккаунтов Instagram, расписание по дням недели и числам | задачи (66) | [`spec.md`](specs/005-reel-editing-accounts/spec.md), [`plan.md`](specs/005-reel-editing-accounts/plan.md), [`tasks.md`](specs/005-reel-editing-accounts/tasks.md) |
+| 005 | Редактирование Reels (обрезка, баннеры), скачивание, свой ролик, несколько аккаунтов Instagram, расписание по дням недели и числам | в работе: готовы скачивание, расписание, несколько аккаунтов (US1, US4, US3) | [`spec.md`](specs/005-reel-editing-accounts/spec.md), [`plan.md`](specs/005-reel-editing-accounts/plan.md), [`tasks.md`](specs/005-reel-editing-accounts/tasks.md) |
 
 Архитектура, папка задачи, способы взаимодействия и CI/CD: [`docs/architecture.md`](docs/architecture.md).
 
@@ -118,6 +118,14 @@ Meta вводится скрыто и хранится в Keychain; подход
 три подобранных по резкости и лицам) и ползунок «Свой момент»; кадр позже заголовка
 встаёт стоп-кадром на 0,5 с в начало Reel (`caption <id> 2 --cover-option 3` или
 `--cover-at 12.5`).
+
+Несколько аккаунтов (фича 005, US3): раздел «Instagram» → «Добавить аккаунт» (или ещё раз
+`reelsclipper ig login` другим ключом; вход тем же аккаунтом обновляет ключ). Список:
+`ig accounts`, основной `ig default @имя`. План один на все аккаунты: в карточке Reel и в
+строке плана выбирается аккаунт (по умолчанию основной), в CLI `queue add <id> --account
+@имя` и `queue account <№> @имя`. В один слот уходит по одному Reel на аккаунт, лимиты и
+пауза при истёкшем ключе считаются отдельно для каждого аккаунта. Удалить аккаунт:
+`ig logout @имя --move-to @другой` или `--unqueue`, если у него есть Reels в плане (ждущие или с ошибкой).
 
 «Скачать» у Reel (фича 005) сохраняет в «Загрузки» готовый Reel, ровно тот файл, что уйдёт в
 Instagram, или сырой клип 9:16 без субтитров и надписей (`reelsclipper export <задача> <№>

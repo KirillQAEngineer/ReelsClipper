@@ -34,6 +34,7 @@ from reelsclipper.errors import IgAuthError, IgError, IgTransientError
 from reelsclipper.joblog import JobLog
 from reelsclipper.locks import try_lock
 from reelsclipper.models import (
+    IgAccount,
     IgAccountStatus,
     Job,
     Publication,
@@ -42,7 +43,7 @@ from reelsclipper.models import (
     utcnow,
 )
 from reelsclipper.secrets import can_store, mask, set_token
-from reelsclipper.store import INFLIGHT, JobNotFound, Store
+from reelsclipper.store import INFLIGHT, JobNotFound, Store, StoreError
 
 S = PublicationStatus
 PUBLISH_LOG = "publish.log"
@@ -59,6 +60,16 @@ MEDIA_LOOKBACK = timedelta(days=1)
 CATCH_UP_GRACE = timedelta(minutes=15)
 
 PAUSE_TEXT = "Доступ к Instagram истёк. Очередь на паузе: reelsclipper ig login."
+
+
+def pause_text(account: IgAccount | None, others: bool) -> str:
+    """Уведомление о потере доступа: при нескольких аккаунтах на паузе только его Reels."""
+    if account is None or not others:
+        return PAUSE_TEXT
+    return (
+        f"Доступ к Instagram @{account.username} истёк. Его Reels на паузе, "
+        "остальные аккаунты публикуются: reelsclipper ig login."
+    )
 
 
 class QueueError(ValueError):
@@ -80,8 +91,24 @@ def publish_lock(path: Path) -> AbstractContextManager[bool]:
 # --- очередь ------------------------------------------------------------------------------
 
 
-def taken_slots(store: Store, exclude: int | None = None) -> list[datetime]:
-    return [p.slot_at for p in store.list_publications(ACTIVE) if p.id != exclude]
+def account_of(store: Store) -> Callable[[int | None], int | None]:
+    """Аккаунт строки плана: свой или (``NULL``) основной на этот момент (фича 005, R7)."""
+    default = store.get_account()
+    default_id = default.id if default else None
+    return lambda account_id: account_id or default_id
+
+
+def taken_slots(
+    store: Store, exclude: int | None = None, account_id: int | None = None
+) -> list[datetime]:
+    """Занятые слоты аккаунта: в один слот по одному Reel на аккаунт (фича 005, US3)."""
+    owner = account_of(store)
+    mine = owner(account_id)
+    return [
+        p.slot_at
+        for p in store.list_publications(ACTIVE)
+        if p.id != exclude and owner(p.account_id) == mine
+    ]
 
 
 def _scores(job: Job) -> dict[int, int]:
@@ -107,10 +134,13 @@ def queue_job(
     job: Job,
     now: datetime,
     clips: list[int] | None = None,
+    account_id: int | None = None,
 ) -> list[Publication]:
     """Ставит Reels задачи в свободные слоты. Пустой список: выбранное уже в очереди.
 
     ``clips`` это номера Reels; без него берутся отмеченные «Публиковать» (фича 004, FR-027).
+    ``account_id`` задаёт аккаунт всем Reels; без него у каждого Reel свой выбор из карточки
+    (``CaptionEntry.account_id``, ``None`` = основной). Слоты считаются на аккаунт.
     """
     from reelsclipper.stages.prepare import load_assets, load_captions
 
@@ -123,24 +153,43 @@ def queue_job(
         if unknown:
             raise QueueError(f"Нет таких Reels в задаче {job.id}: {', '.join(map(str, unknown))}")
         chosen = set(clips)
-    else:
-        off = {c.index for c in load_captions(job).clips if not c.publish}
+    captions = load_captions(job)
+    if clips is None:
+        off = {c.index for c in captions.clips if not c.publish}
         chosen = have - off
     if not chosen:
         raise QueueError("Не отмечено ни одного Reel для публикации")
+    if account_id is not None and store.get_account(account_id) is None:
+        raise QueueError(f"Нет аккаунта {account_id}")
+    picked = {c.index: c.account_id for c in captions.clips}
     known = {p.clip_index for p in store.job_publications(job.id)}
     order = [i for i in clip_order(job, assets) if i in chosen and i not in known]
-    if not order:
-        return []
-    slots = assign_slots(
-        order, now=now, times=settings.slot_rules, tz=settings.tz, taken=taken_slots(store)
-    )
-    return store.add_publications(job.id, slots)
+    groups: dict[int | None, list[int]] = {}
+    for index in order:
+        target = account_id if account_id is not None else picked.get(index)
+        if target is not None and store.get_account(target) is None:
+            target = None  # аккаунт из карточки уже удалён: основной
+        groups.setdefault(target, []).append(index)
+    added: list[Publication] = []
+    for target, indexes in groups.items():
+        slots = assign_slots(
+            indexes,
+            now=now,
+            times=settings.slot_rules,
+            tz=settings.tz,
+            taken=taken_slots(store, account_id=target),
+        )
+        added += store.add_publications(job.id, slots, account_id=target)
+    return sorted(added, key=lambda p: (p.slot_at, p.id))
 
 
 def next_free_slot(store: Store, settings: Settings, now: datetime, exclude: int) -> datetime:
-    """Слот в конце плана: после последнего занятого (restore)."""
-    taken = taken_slots(store, exclude=exclude)
+    """Слот в конце плана аккаунта строки ``exclude``: после последнего занятого (restore)."""
+    try:
+        account_id = store.get_publication(exclude).account_id
+    except StoreError:
+        account_id = None
+    taken = taken_slots(store, exclude=exclude, account_id=account_id)
     (slot,) = next_slots(
         1, after=max([now, *taken]), times=settings.slot_rules, tz=settings.tz, taken=taken
     )
@@ -160,16 +209,23 @@ def replan(store: Store, settings: Settings, now: datetime) -> int:
     movable = [p for p in rows if not p.fixed and p.next_attempt_at is None]
     if not movable:
         return 0
-    ids = {p.id for p in movable}
-    taken = [p.slot_at for p in store.list_publications(ACTIVE) if p.id not in ids]
-    slots = next_slots(
-        len(movable), after=now, times=settings.slot_rules, tz=settings.tz, taken=taken
-    )
+    owner = account_of(store)
+    active = store.list_publications(ACTIVE)
+    groups: dict[int | None, list[Publication]] = {}
+    for p in movable:
+        groups.setdefault(owner(p.account_id), []).append(p)
     moved = 0
-    for pub, slot in zip(movable, slots, strict=True):
-        # Строку могли взять в работу после чтения: двигаем только ждущие.
-        if slot != pub.slot_at and store.move_publication(pub.id, slot, (S.QUEUED, S.PAUSED)):
-            moved += 1
+    # Слоты считаются на аккаунт: строки разных аккаунтов могут стоять в одном слоте.
+    for target, pubs in groups.items():
+        ids = {p.id for p in pubs}
+        taken = [p.slot_at for p in active if p.id not in ids and owner(p.account_id) == target]
+        slots = next_slots(
+            len(pubs), after=now, times=settings.slot_rules, tz=settings.tz, taken=taken
+        )
+        for pub, slot in zip(pubs, slots, strict=True):
+            # Строку могли взять в работу после чтения: двигаем только ждущие.
+            if slot != pub.slot_at and store.move_publication(pub.id, slot, (S.QUEUED, S.PAUSED)):
+                moved += 1
     return moved
 
 
@@ -202,16 +258,27 @@ def replan_if_tz_changed(store: Store, settings: Settings, now: datetime) -> int
     return moved
 
 
-def pause_queue(store: Store) -> int:
-    """Все ждущие публикации на паузу; начатые не трогаются, их разберёт восстановление."""
-    queued = store.list_publications((S.QUEUED,))
+def _rows_of(store: Store, statuses: tuple[S, ...], account: IgAccount | None) -> list[Publication]:
+    rows = store.list_publications(statuses)
+    if account is None:
+        return rows
+    owner = account_of(store)
+    return [p for p in rows if owner(p.account_id) == account.id]
+
+
+def pause_queue(store: Store, account: IgAccount | None = None) -> int:
+    """Ждущие публикации на паузу; начатые не трогаются, их разберёт восстановление.
+
+    С ``account`` только строки этого аккаунта (фича 005, FR-023), без него все.
+    """
+    queued = _rows_of(store, (S.QUEUED,), account)
     for p in queued:
         store.update_publication(p.id, status=S.PAUSED)
     return len(queued)
 
 
-def resume_queue(store: Store) -> int:
-    paused = store.list_publications((S.PAUSED,))
+def resume_queue(store: Store, account: IgAccount | None = None) -> int:
+    paused = _rows_of(store, (S.PAUSED,), account)
     for p in paused:
         store.update_publication(p.id, status=S.QUEUED, next_attempt_at=None)
     return len(paused)
@@ -278,26 +345,35 @@ def upload_progress(data_dir: Path, pub_id: int) -> Callable[[int, int], None]:
 
 @dataclass
 class Publisher:
-    """Один проход ``publish --due``. ``ig_factory`` создаёт клиент только при работе."""
+    """Один проход ``publish --due``. ``ig_factory(account)`` создаёт клиент аккаунта только
+    при работе: у каждого аккаунта свой токен (фича 005, R7).
+    """
 
     store: Store
     settings: Settings
-    ig_factory: Callable[[], Any]
+    ig_factory: Callable[[IgAccount | None], Any]
     probe: Callable[[Path], dict[str, Any]]
     notify: Callable[[str], None]
     log: JobLog
     sleep: Callable[[float], None] = time.sleep
     poll_interval_s: float = POLL_INTERVAL_S
     poll_timeout_s: float = POLL_TIMEOUT_S
-    _ig: Any = field(default=None, init=False)
+    _clients: dict[int | None, Any] = field(default_factory=dict, init=False)
+    _account: IgAccount | None = field(default=None, init=False)
     _result: PassResult = field(default_factory=PassResult, init=False)
 
     # --- служебное ----------------------------------------------------------------------
 
     def ig(self) -> Any:
-        if self._ig is None:
-            self._ig = self.ig_factory()
-        return self._ig
+        """Клиент аккаунта, чьи строки сейчас разбираются."""
+        account = self._account
+        key = account.id if account else None
+        if key not in self._clients:
+            self._clients[key] = self.ig_factory(account)
+        return self._clients[key]
+
+    def _mine(self, pub: Publication, owner: Callable[[int | None], int | None]) -> bool:
+        return self._account is not None and owner(pub.account_id) == self._account.id
 
     def _set(self, pub: Publication, **fields: Any) -> Publication:
         status = fields.get("status")
@@ -344,23 +420,42 @@ class Publisher:
         moved = replan_if_tz_changed(self.store, self.settings, now)
         if moved:
             self.log.info("publish.replan_tz", tz=self.settings.timezone, moved=moved)
-        account = self.store.get_account()
-        if account is None or account.status != IgAccountStatus.ACTIVE:
+        accounts = self.store.list_accounts()
+        if not accounts:
             if self.store.due_publications(now):
-                self.log.warning("publish.no_account", status=account and account.status)
+                self.log.warning("publish.no_account", status=None)
             return self._result
-        try:
-            if not self._check_token(now):
+        owner = account_of(self.store)
+        if only is not None:
+            # «Опубликовать сейчас»: трогаем только аккаунт этой строки, без чужих токенов.
+            try:
+                target = owner(self.store.get_publication(only).account_id)
+            except StoreError:
                 return self._result
-            for pub in self._recoverable(now, only):
-                self._recover(pub, now)
-            if only is None:
-                self._catch_up(now)
-            for pub in self.store.due_publications(now):
-                if only is None or pub.id == only:
-                    self._publish(pub, now)
-        except _Stop:
-            self._result.paused = True
+            accounts = [a for a in accounts if a.id == target]
+        # Аккаунты разбираются по очереди: сбой доступа одного не трогает другие (FR-023).
+        for account in accounts:
+            self._account = account
+            if account.status != IgAccountStatus.ACTIVE:
+                if any(self._mine(p, owner) for p in self.store.due_publications(now)):
+                    self.log.warning(
+                        "publish.no_account", account=account.username, status=account.status
+                    )
+                continue
+            try:
+                if not self._check_token(now):
+                    continue
+                for pub in self._recoverable(now, only):
+                    if self._mine(pub, owner):
+                        self._recover(pub, now)
+                if only is None:
+                    self._catch_up(now, owner)
+                for pub in self.store.due_publications(now):
+                    if (only is None or pub.id == only) and self._mine(pub, owner):
+                        self._publish(pub, now)
+            except _Stop:
+                self._result.paused = True
+        self._account = None
         return self._result
 
     def _recoverable(self, now: datetime, only: int | None) -> list[Publication]:
@@ -373,9 +468,12 @@ class Publisher:
 
     # --- догон (US3, FR-023, research.md R7) ---------------------------------------------
 
-    def _catch_up(self, now: datetime) -> None:
-        """ПК был выключен: пропущенные слоты выходят по одному через ``catchup_gap_min``."""
-        queued = self.store.list_publications((S.QUEUED,))
+    def _catch_up(self, now: datetime, owner: Callable[[int | None], int | None]) -> None:
+        """ПК был выключен: пропущенные слоты выходят по одному через ``catchup_gap_min``.
+
+        Догон считается по аккаунту: у каждого свой лимит и свои слоты (фича 005).
+        """
+        queued = [p for p in self.store.list_publications((S.QUEUED,)) if self._mine(p, owner)]
         due = [p for p in queued if p.slot_at <= now and p.next_attempt_at is None]
         missed = [p for p in due if p.slot_at < now - CATCH_UP_GRACE]
         if not missed and len(due) <= 1:
@@ -395,12 +493,18 @@ class Publisher:
             self.store.update_publication(pub_id, slot_at=slot, caught_up=True)
         for pub_id, slot in plan.shifted:
             self.store.update_publication(pub_id, slot_at=slot)
-        self.log.info("publish.catch_up", missed=len(plan.catch_up), shifted=len(plan.shifted))
+        self.log.info(
+            "publish.catch_up",
+            account=self._account and self._account.username,
+            missed=len(plan.catch_up),
+            shifted=len(plan.shifted),
+        )
 
     # --- токен (T038, FR-013) -----------------------------------------------------------
 
     def _check_token(self, now: datetime) -> bool:
-        account = self.store.get_account()
+        assert self._account is not None
+        account = self.store.get_account(self._account.id)
         assert account is not None
         left = account.token_expires_at - now
         if left <= timedelta(0):
@@ -412,6 +516,7 @@ class Publisher:
                 token, expires_in = self.ig().refresh_token()
                 if set_token(token, account.ig_user_id):
                     account = self.store.update_account(
+                        account.id,
                         token_issued_at=now,
                         token_expires_at=now + timedelta(seconds=expires_in or 60 * 86400),
                         last_warned_at=None,
@@ -427,20 +532,28 @@ class Publisher:
             account.last_warned_at is None or now - account.last_warned_at >= WARN_EVERY
         ):
             days = max(1, left.days + (1 if left.seconds else 0))
+            name = f" @{account.username}" if len(self.store.list_accounts()) > 1 else ""
             self.notify(
-                f"Доступ к Instagram истекает через {days} дн. Запусти reelsclipper ig login."
+                f"Доступ к Instagram{name} истекает через {days} дн. Запусти reelsclipper ig login."
             )
-            self.store.update_account(last_warned_at=now)
+            self.store.update_account(account.id, last_warned_at=now)
+        self._account = account
         return True
 
     def _lose_access(self, exc: BaseException) -> None:
         code = getattr(exc, "code", None)
         status = IgAccountStatus.EXPIRED if code in (None, 190) else IgAccountStatus.REVOKED
-        if self.store.get_account() is not None:
-            self.store.set_account_status(status)
-        n = pause_queue(self.store)
-        self.log.error("publish.paused", error=error_phrase(exc), paused=n)
-        self.notify(PAUSE_TEXT)
+        account = self._account
+        if account is not None and self.store.get_account(account.id) is not None:
+            self.store.set_account_status(status, account.id)
+        n = pause_queue(self.store, account)
+        self.log.error(
+            "publish.paused",
+            account=account and account.username,
+            error=error_phrase(exc),
+            paused=n,
+        )
+        self.notify(pause_text(account, len(self.store.list_accounts()) > 1))
         self._result.paused = True
 
     # --- публикация одного клипа --------------------------------------------------------
