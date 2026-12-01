@@ -37,7 +37,8 @@ def test_creates_file_and_quotes_paths_with_spaces(tmp_path: Path) -> None:
         ({"publish_times": ["25:00"]}, "publish_times"),
         ({"publish_times": ["09:00", "12:00", "15:00", "18:00"]}, "publish_times"),
         ({"publish_times": []}, "publish_times"),
-        ({"timezone": "Mars/Olympus"}, "timezone"),
+        ({"timezone": "Europe/Moscow"}, "timezone"),  # окно пояс не пишет (фича 005, R9)
+        ({"schedule": '[{"time": "25:00"}]'}, "schedule"),
         ({"whisper_model": "huge"}, "whisper_model"),
         ({"ig_access_token": "x"}, "ig_access_token"),
     ],
@@ -57,3 +58,12 @@ def test_hashtags_are_normalized_by_settings(tmp_path: Path) -> None:
     env = tmp_path / ".env"
     envfile.write_patch(env, {"hashtags": ["reels", "мотивация"]})
     assert "REELSCLIPPER_HASHTAGS=reels,мотивация" in env.read_text("utf-8")
+
+
+def test_schedule_written_as_json_and_timezone_dropped(tmp_path: Path) -> None:
+    env = tmp_path / ".env"
+    env.write_text("REELSCLIPPER_TIMEZONE=Asia/Bangkok\nOTHER=1\n", encoding="utf-8")
+    raw = '[{"time": "18:00", "kind": "weekdays", "days": [1, 3]}]'
+    envfile.write_patch(env, {"schedule": raw}, drop=(envfile.TIMEZONE_ENV,))
+    lines = env.read_text(encoding="utf-8").splitlines()
+    assert lines == ["OTHER=1", f"REELSCLIPPER_SCHEDULE='{raw}'"]

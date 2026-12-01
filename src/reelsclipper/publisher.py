@@ -133,7 +133,7 @@ def queue_job(
     if not order:
         return []
     slots = assign_slots(
-        order, now=now, times=settings.slot_times, tz=settings.tz, taken=taken_slots(store)
+        order, now=now, times=settings.slot_rules, tz=settings.tz, taken=taken_slots(store)
     )
     return store.add_publications(job.id, slots)
 
@@ -142,9 +142,56 @@ def next_free_slot(store: Store, settings: Settings, now: datetime, exclude: int
     """Слот в конце плана: после последнего занятого (restore)."""
     taken = taken_slots(store, exclude=exclude)
     (slot,) = next_slots(
-        1, after=max([now, *taken]), times=settings.slot_times, tz=settings.tz, taken=taken
+        1, after=max([now, *taken]), times=settings.slot_rules, tz=settings.tz, taken=taken
     )
     return slot
+
+
+def replan(store: Store, settings: Settings, now: datetime) -> int:
+    """Будущие строки по слотам заново раскладываются по текущим слотам и поясу (R9).
+
+    Порядок строк сохраняется; строки с точным временем (``fixed``) не двигаются и
+    занимают своё время. Возвращает число сдвинутых строк.
+    """
+    rows = sorted(
+        (p for p in store.list_publications((S.QUEUED, S.PAUSED)) if p.slot_at > now),
+        key=lambda p: (p.slot_at, p.id),
+    )
+    movable = [p for p in rows if not p.fixed and p.next_attempt_at is None]
+    if not movable:
+        return 0
+    ids = {p.id for p in movable}
+    taken = [p.slot_at for p in store.list_publications(ACTIVE) if p.id not in ids]
+    slots = next_slots(
+        len(movable), after=now, times=settings.slot_rules, tz=settings.tz, taken=taken
+    )
+    moved = 0
+    for pub, slot in zip(movable, slots, strict=True):
+        if slot != pub.slot_at:
+            store.update_publication(pub.id, slot_at=slot)
+            moved += 1
+    return moved
+
+
+def schedule_state_path(settings: Settings) -> Path:
+    return settings.data_dir / "schedule_state.json"
+
+
+def replan_if_tz_changed(store: Store, settings: Settings, now: datetime) -> int | None:
+    """Пояс ПК сменился с прошлого расчёта: перестроить план. ``None``: пояс тот же."""
+    path = schedule_state_path(settings)
+    try:
+        previous = json.loads(path.read_text(encoding="utf-8")).get("tz")
+    except (OSError, ValueError, AttributeError):
+        previous = None
+    current = settings.timezone
+    if previous == current:
+        return None
+    moved = replan(store, settings, now) if previous else 0
+    with contextlib.suppress(OSError):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"tz": current}), encoding="utf-8")
+    return moved
 
 
 def pause_queue(store: Store) -> int:
@@ -286,6 +333,9 @@ class Publisher:
     def run(self, now: datetime | None = None, only: int | None = None) -> PassResult:
         now = now or utcnow()
         self._result = PassResult()
+        moved = replan_if_tz_changed(self.store, self.settings, now)
+        if moved:
+            self.log.info("publish.replan_tz", tz=self.settings.timezone, moved=moved)
         account = self.store.get_account()
         if account is None or account.status != IgAccountStatus.ACTIVE:
             if self.store.due_publications(now):
@@ -322,14 +372,16 @@ class Publisher:
         missed = [p for p in due if p.slot_at < now - CATCH_UP_GRACE]
         if not missed and len(due) <= 1:
             return  # обычный слот, догонять нечего
-        upcoming = [p for p in queued if p.slot_at > now]
+        # Точное время (фича 005, R9) не сдвигается: двигаются только строки по слотам.
+        upcoming = [p for p in queued if p.slot_at > now and not p.fixed]
         plan = plan_catch_up(
             now=now,
             overdue=[(p.id, p.slot_at) for p in due],
             upcoming=[(p.id, p.slot_at) for p in upcoming],
             gap=timedelta(minutes=self.settings.catchup_gap_min),
-            times=self.settings.slot_times,
+            times=self.settings.slot_rules,
             tz=self.settings.tz,
+            taken=[p.slot_at for p in queued if p.slot_at > now and p.fixed],
         )
         for pub_id, slot in plan.catch_up:
             self.store.update_publication(pub_id, slot_at=slot, caught_up=True)

@@ -742,7 +742,8 @@ def _print_plan(settings: Settings, store: Store, pubs: list[Publication]) -> No
         when = p.published_at if p.status == PublicationStatus.PUBLISHED else p.slot_at
         typer.echo(
             f"{p.id:<4}{_local(settings, when):<20}{p.job_id:<23}{p.clip_index:<6}"
-            f"{QUEUE_LABELS[p.status.value]:<12}{_short(row['hook'])}"
+            f"{QUEUE_LABELS[p.status.value]:<12}{'точно ' if p.fixed else ''}"
+            f"{_short(row['hook'])}"
         )
 
 
@@ -816,6 +817,31 @@ def queue_move(
         except ServiceError as exc:
             _fail(exc.message, exc.code)
     typer.echo(f"Публикация {pub.id} перенесена на {_local(settings, pub.slot_at)}")
+
+
+@queue_app.command("at")
+def queue_at(
+    pub_id: int = typer.Argument(..., metavar="PUB", help="Номер из queue list."),
+    when: list[str] | None = typer.Argument(
+        None, metavar="ДАТА ВРЕМЯ", help="Точное время: 01.12.2026 18:00."
+    ),
+    slot: bool = typer.Option(False, "--slot", help="Вернуть в слоты расписания."),
+) -> None:
+    """Точное время публикации: не сдвигается вместе со слотами."""
+    if slot == bool(when):
+        _fail("Укажи время («01.12.2026 18:00») или --slot", EXIT_ARGS)
+    settings = _settings()
+    with Store(settings.db_path) as store:
+        try:
+            pub = services.queue_at(
+                store, settings, pub_id, None if slot else " ".join(when or []), _now()
+            )
+        except ServiceError as exc:
+            _fail(exc.message, exc.code)
+    if pub.fixed:
+        typer.echo(f"Публикация {pub.id} выйдет точно в {_local(settings, pub.slot_at)}")
+    else:
+        typer.echo(f"Публикация {pub.id} вернулась в слоты: {_local(settings, pub.slot_at)}")
 
 
 @queue_app.command("remove")
@@ -937,6 +963,56 @@ def publish_cmd(
 
 
 # --- фоновый планировщик (US3, research.md R8) -----------------------------------------
+
+schedule_app = typer.Typer(help="Слоты расписания публикаций (часовой пояс берётся с ПК).")
+
+
+@schedule_app.command("show")
+def schedule_show(
+    days: int = typer.Option(14, "--days", min=1, max=60, help="Сколько ближайших дат."),
+    as_json: bool = typer.Option(False, "--json", help="Машинный вывод."),
+) -> None:
+    """Слоты, часовой пояс ПК и ближайшие даты публикаций."""
+    settings = _settings()
+    view = services.schedule_view(settings, _now(), days)
+    if as_json:
+        typer.echo(json.dumps(view, ensure_ascii=False, indent=2))
+        return
+    tz = view["tz"]
+    typer.echo(f"Часовой пояс ПК: {tz['name']} ({tz['offset']})")
+    for i, text in enumerate(view["text"], start=1):
+        typer.echo(f"  {i}. {text}")
+    for w in view["warnings"]:
+        typer.echo(f"Внимание: {w}")
+    typer.echo("Ближайшие: " + ", ".join(view["upcoming"]))
+
+
+@schedule_app.command("set")
+def schedule_set(
+    slots: list[str] = typer.Argument(
+        ..., metavar="СЛОТ…", help="«пн,ср 18:00», «1,15 12:00», «каждый день 09:30»."
+    ),
+) -> None:
+    """Заменить все слоты; план по слотам перестраивается, точное время остаётся."""
+    from reelsclipper import envfile
+
+    settings = _settings()
+    try:
+        parsed = services.parse_slots(slots)
+        with Store(settings.db_path) as store:
+            new, moved = services.schedule_set(store, settings, parsed, _now(), envfile.env_path())
+    except ServiceError as exc:
+        _fail(exc.message, exc.code)
+    view = services.schedule_view(new, _now())
+    typer.echo("Слоты: " + "; ".join(view["text"]))
+    for w in view["warnings"]:
+        typer.echo(f"Внимание: {w}")
+    if moved:
+        typer.echo(f"Перестроено публикаций: {moved}")
+
+
+app.add_typer(schedule_app, name="schedule")
+
 
 scheduler_app = typer.Typer(help="Автозапуск публикации каждые 5 минут.", no_args_is_help=True)
 app.add_typer(scheduler_app, name="scheduler")

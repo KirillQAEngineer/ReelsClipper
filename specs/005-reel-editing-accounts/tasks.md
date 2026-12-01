@@ -61,15 +61,15 @@ US1 → US4 → US3 → поправка конституции → US2 → US6 
 
 **Independent Test**: quickstart.md › 4.
 
-- [ ] T015 [P] [US4] Unit-тесты слотов в `tests/unit/test_schedule_slots.py`: каждый день, пн/ср, 1 и 15 числа, 31 число в коротких месяцах пропускается, совпадающие времена сливаются, переход на летнее время, смена пояса меняет расчёт; разбор строк «пн,ср 18:00», «1,15 12:00», «каждый день 09:30» и ошибки
-- [ ] T016 [P] [US4] Тесты точного времени в `tests/integration/test_fixed_time.py`: строка `fixed` не двигается при смене слотов и при перестройке плана, прошлое и занятое тем же аккаунтом время отклоняется, догон после выключения публикует с пометкой
-- [ ] T017 [P] [US4] Контрактные тесты `schedule show/set`, `queue at` в `tests/contract/test_cli_schedule.py` и `GET/PUT /api/schedule`, `POST /api/queue/<pub>/at`, отсутствие `timezone`/`publish_times` в `/api/settings` в `tests/contract/test_gui_api.py`
-- [ ] T018 [US4] `src/reelsclipper/core/schedule.py`: `iter_slots(after, slots, tz)`, `next_slots`/`assign_slots` по `ScheduleSlot` (data-model.md › ScheduleSlot.time, ScheduleSlot.kind, ScheduleSlot.days), `parse_slot`, `format_slot`, предупреждения для 29–31 (research.md R8)
-- [ ] T019 [US4] Настройки в `src/reelsclipper/config.py` и `src/reelsclipper/envfile.py`: `schedule` из `REELSCLIPPER_SCHEDULE` (1–20 слотов), без него слоты `daily` из `REELSCLIPPER_PUBLISH_TIMES` (FR-034); запись слотов в `.env`; окно больше не пишет `REELSCLIPPER_TIMEZONE` и убирает его при сохранении (research.md R9)
-- [ ] T020 [US4] Публикатор в `src/reelsclipper/publisher.py`: слоты по `settings.schedule`, строки `fixed` (data-model.md › Publication.fixed) не двигаются, `set_fixed_time`/`back_to_slots`, пересчёт нефиксированных строк при смене пояса (`data_dir/schedule_state.json`)
-- [ ] T021 [US4] CLI `schedule show/set`, `queue at <pub> "<ДД.ММ.ГГГГ ЧЧ:ММ>" | --slot`, пометка «точно» в `queue list` в `src/reelsclipper/cli.py`
-- [ ] T022 [US4] API `GET/PUT /api/schedule`, `POST /api/queue/<pub>/at`, `tz` в `/api/queue`, убрать `timezone`/`publish_times` из `/api/settings` в `src/reelsclipper/gui/server.py`
-- [ ] T023 [US4] Окно: «Настройки › Расписание» (слоты, пн–вс, сетка 1–31, пояс ПК, ближайшие 14 дат), «Точное время…» и «Вернуть в слоты» в плане, строка часового пояса над планом в `src/reelsclipper/gui/static/app.js` и `app.css`
+- [X] T015 [P] [US4] Unit-тесты слотов в `tests/unit/test_schedule_slots.py`: каждый день, пн/ср, 1 и 15 числа, 31 число в коротких месяцах пропускается, совпадающие времена сливаются, переход на летнее время, смена пояса меняет расчёт; разбор строк «пн,ср 18:00», «1,15 12:00», «каждый день 09:30» и ошибки
+- [X] T016 [P] [US4] Тесты точного времени в `tests/integration/test_fixed_time.py`: строка `fixed` не двигается при смене слотов и при перестройке плана, прошлое и занятое тем же аккаунтом время отклоняется, догон после выключения публикует с пометкой
+- [X] T017 [P] [US4] Контрактные тесты `schedule show/set`, `queue at` в `tests/contract/test_cli_schedule.py` и `GET/PUT /api/schedule`, `POST /api/queue/<pub>/at`, отсутствие `timezone`/`publish_times` в `/api/settings` в `tests/contract/test_gui_api.py`
+- [X] T018 [US4] `src/reelsclipper/core/schedule.py`: `iter_slots(after, slots, tz)`, `next_slots`/`assign_slots` по `ScheduleSlot` (data-model.md › ScheduleSlot.time, ScheduleSlot.kind, ScheduleSlot.days), `parse_slot`, `format_slot`, предупреждения для 29–31 (research.md R8)
+- [X] T019 [US4] Настройки в `src/reelsclipper/config.py` и `src/reelsclipper/envfile.py`: `schedule` из `REELSCLIPPER_SCHEDULE` (1–20 слотов), без него слоты `daily` из `REELSCLIPPER_PUBLISH_TIMES` (FR-034); запись слотов в `.env`; окно больше не пишет `REELSCLIPPER_TIMEZONE` и убирает его при сохранении (research.md R9)
+- [X] T020 [US4] Публикатор в `src/reelsclipper/publisher.py`: слоты по `settings.schedule`, строки `fixed` (data-model.md › Publication.fixed) не двигаются, `set_fixed_time`/`back_to_slots`, пересчёт нефиксированных строк при смене пояса (`data_dir/schedule_state.json`)
+- [X] T021 [US4] CLI `schedule show/set`, `queue at <pub> "<ДД.ММ.ГГГГ ЧЧ:ММ>" | --slot`, пометка «точно» в `queue list` в `src/reelsclipper/cli.py`
+- [X] T022 [US4] API `GET/PUT /api/schedule`, `POST /api/queue/<pub>/at`, `tz` в `/api/queue`, убрать `timezone`/`publish_times` из `/api/settings` в `src/reelsclipper/gui/server.py`
+- [X] T023 [US4] Окно: «Настройки › Расписание» (слоты, пн–вс, сетка 1–31, пояс ПК, ближайшие 14 дат), «Точное время…» и «Вернуть в слоты» в плане, строка часового пояса над планом в `src/reelsclipper/gui/static/app.js` и `app.css`
 
 **Checkpoint**: план по слотам совпадает с календарём (SC-005).
 

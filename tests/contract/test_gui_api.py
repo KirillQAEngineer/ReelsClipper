@@ -242,6 +242,27 @@ def test_queue_flow(gui: dict[str, Any]) -> None:
     assert call(app, "POST", f"/api/queue/{pid}/retry").status == 422  # не падала
 
 
+def test_queue_exact_time(gui: dict[str, Any]) -> None:
+    app = gui["app"]
+    with _store(gui) as s:
+        job = prepared_job(s, gui["settings"])
+        connect(s, NOW)
+    call(app, "POST", f"/api/jobs/{job.id}/queue")
+    plan = call(app, "GET", "/api/queue").json
+    assert plan[0]["fixed"] is False
+    pid, other = plan[0]["id"], plan[1]
+    fixed = call(app, "POST", f"/api/queue/{pid}/at", {"at": "2026-12-05T10:00"})
+    assert fixed.status == 200 and fixed.json["fixed"] and fixed.json["when_local"] == "05.12 10:00"
+    taken = call(app, "POST", f"/api/queue/{pid}/at", {"at": "2026-12-02T18:00"})
+    assert taken.status == 422 and other["when_local"] == "02.12 18:00"
+    past = call(app, "POST", f"/api/queue/{pid}/at", {"at": "2026-11-30T10:00"})
+    assert past.status == 422 and past.json["field"] == "at"
+    assert call(app, "POST", f"/api/queue/{pid}/at", {}).status == 400
+    back = call(app, "POST", f"/api/queue/{pid}/at", {"slot": True})
+    assert back.status == 200 and back.json["fixed"] is False
+    assert call(app, "GET", "/api/state").json["tz"]["name"] == "Europe/Moscow"
+
+
 def test_publish_now_needs_account_and_is_deduplicated(gui: dict[str, Any]) -> None:
     app = gui["app"]
     with _store(gui) as s:
@@ -344,14 +365,38 @@ def test_scheduler_toggle(gui: dict[str, Any], monkeypatch: pytest.MonkeyPatch) 
 
 def test_settings_roundtrip(gui: dict[str, Any], tmp_path: Path) -> None:
     app = gui["app"]
+    (tmp_path / ".env").write_text("REELSCLIPPER_TIMEZONE=Asia/Bangkok\n", encoding="utf-8")
     got = call(app, "GET", "/api/settings").json
-    assert got["values"]["publish_times"] == ["18:00"]
-    bad = call(app, "PUT", "/api/settings", {"publish_times": ["9:99"]})
-    assert bad.status == 422 and bad.json["field"] == "publish_times"
-    assert not (tmp_path / ".env").exists()
-    ok = call(app, "PUT", "/api/settings", {"publish_times": ["09:00", "19:30"]})
-    assert ok.status == 200
-    assert "REELSCLIPPER_PUBLISH_TIMES=09:00,19:30" in (tmp_path / ".env").read_text("utf-8")
+    assert "publish_times" not in got["values"] and "timezone" not in got["values"]
+    assert got["tz"] == {"name": "Europe/Moscow", "offset": "UTC+03:00"}
+    bad = call(app, "PUT", "/api/settings", {"whisper_model": "huge"})
+    assert bad.status == 422 and bad.json["field"] == "whisper_model"
+    ignored = call(app, "PUT", "/api/settings", {"publish_times": ["09:00"], "notify": True})
+    assert ignored.status == 200
+    text = (tmp_path / ".env").read_text("utf-8")
+    assert "REELSCLIPPER_NOTIFY=true" in text
+    assert "PUBLISH_TIMES" not in text and "TIMEZONE" not in text  # пояс только с ПК
+
+
+def test_schedule_api(gui: dict[str, Any], tmp_path: Path) -> None:
+    app = gui["app"]
+    got = call(app, "GET", "/api/schedule").json
+    assert got["slots"] == [{"time": "18:00", "kind": "daily", "days": []}]
+    assert got["tz"]["name"] == "Europe/Moscow" and len(got["upcoming"]) == 14
+    slots = [
+        {"time": "18:00", "kind": "weekdays", "days": [3, 1]},
+        {"time": "12:00", "kind": "monthdays", "days": [31]},
+    ]
+    put = call(app, "PUT", "/api/schedule", {"slots": slots})
+    assert put.status == 200, put.json
+    assert put.json["slots"][0]["days"] == [1, 3]
+    assert put.json["upcoming"][:2] == ["02.12 18:00", "07.12 18:00"]
+    assert any("31" in w for w in put.json["warnings"])
+    assert "REELSCLIPPER_SCHEDULE=" in (tmp_path / ".env").read_text("utf-8")
+    bad = call(app, "PUT", "/api/schedule", {"slots": [slots[0], {"time": "25:00"}]})
+    assert bad.status == 422 and bad.json["field"] == "slots.2"
+    assert call(app, "PUT", "/api/schedule", {"slots": []}).status == 422
+    assert call(app, "PUT", "/api/schedule", {}).status == 400
 
 
 def test_doctor_lists_checks_with_instagram_and_scheduler(

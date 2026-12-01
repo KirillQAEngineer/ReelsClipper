@@ -38,6 +38,8 @@ Python 3.12 + uv, yt-dlp, ffmpeg, faster-whisper (`small`), Ollama с `qwen2.5:3
 
 Spec Kit: `/speckit-specify` → `/speckit-plan` → `/speckit-tasks` → `/speckit-implement`. Любое изменение в `main` только через issue → ветка → PR → review → merge.
 
+Каждый этап заканчивается handoff: тред сохраняет контекст и следующие задачи в `HANDOFF.md` (файлы проекта Claude) и останавливается, следующий этап начинает новый тред с `/handoff`.
+
 ## Инструменты разработки
 
 | Инструмент | Зачем | Где |
@@ -83,7 +85,10 @@ Meta вводится скрыто и хранится в Keychain; подход
 `--ig-user-id`), потом `reelsclipper queue add last`: Reels
 встают в очередь по одному в день в 18:00 (`REELSCLIPPER_PUBLISH_TIMES=12:00,18:00` для
 двух). План: `reelsclipper queue`, перенос `queue move 12 "05.12 19:30"`, сразу
-`queue now 12`. Публикует `reelsclipper publish --due`; чтобы он запускался сам каждые
+`queue now 12`. Расписание гибче (фича 005): `reelsclipper schedule set "пн,ср 18:00"
+"1,15 12:00"` (дни недели, числа месяца или «каждый день»), `schedule show` покажет
+ближайшие даты; точное время одной публикации `queue at 12 "05.12.2026 19:30"`, вернуть в
+слоты `queue at 12 --slot`. Часовой пояс всегда берётся с ПК. Публикует `reelsclipper publish --due`; чтобы он запускался сам каждые
 5 минут, один раз `reelsclipper scheduler install` из папки проекта (там `.env`;
 `--dry-run` покажет конфигурацию, `scheduler status` последний проход и ближайшую
 публикацию). Если ПК был выключен, пропущенное выходит после включения по одному раз в

@@ -35,6 +35,7 @@ from reelsclipper.models import (
     Job,
     Publication,
     PublicationStatus,
+    ScheduleSlot,
 )
 from reelsclipper.publisher import ACTIVE as ACTIVE_STATUSES
 from reelsclipper.publisher import QueueError, next_free_slot, pause_queue, queue_job, resume_queue
@@ -292,6 +293,88 @@ def ig_check(
     return account, int(used), int(total)
 
 
+# --- расписание (фича 005, US4) ---------------------------------------------------------
+
+
+def tz_view(settings: Settings, now: datetime) -> dict[str, str]:
+    """Часовой пояс ПК для показа: имя и смещение («UTC+03:00»)."""
+    off = now.astimezone(settings.tz).strftime("%z")
+    return {"name": settings.timezone, "offset": f"UTC{off[:3]}:{off[3:]}" if off else "UTC"}
+
+
+def schedule_view(settings: Settings, now: datetime, days: int = 14) -> dict[str, Any]:
+    """Слоты, пояс ПК, ближайшие ``days`` дат публикации и предупреждения."""
+    from itertools import islice
+
+    from reelsclipper.core.schedule import check_slots, format_slot, iter_slots
+
+    slots = settings.slot_rules
+    tz = settings.tz
+    return {
+        "slots": [s.model_dump(mode="json") for s in slots],
+        "text": [format_slot(s) for s in slots],
+        "tz": tz_view(settings, now),
+        "upcoming": [
+            f"{t.astimezone(tz):%d.%m %H:%M}" for t in islice(iter_slots(now, slots, tz), days)
+        ],
+        "warnings": check_slots(slots),
+    }
+
+
+def parse_slots(items: list[Any]) -> list[ScheduleSlot]:
+    """Слоты из строк («пн,ср 18:00») или словарей окна; ошибка называет номер слота."""
+    from reelsclipper.core.schedule import check_slots, parse_slot
+
+    out: list[ScheduleSlot] = []
+    for i, item in enumerate(items, start=1):
+        try:
+            out.append(
+                parse_slot(item) if isinstance(item, str) else ScheduleSlot.model_validate(item)
+            )
+        except ScheduleError as exc:
+            raise ServiceError(f"Слот {i}: {exc}", EXIT_ARGS, f"slots.{i}") from None
+        except ValidationError as exc:
+            msg = str(exc.errors()[0].get("msg", exc)).removeprefix("Value error, ")
+            raise ServiceError(f"Слот {i}: {msg}", EXIT_ARGS, f"slots.{i}") from None
+    try:
+        check_slots(out)
+    except ScheduleError as exc:
+        raise ServiceError(str(exc), EXIT_ARGS, "slots") from None
+    return out
+
+
+def schedule_set(
+    store: Store | None,
+    settings: Settings,
+    slots: list[ScheduleSlot],
+    now: datetime,
+    env: Path,
+    drop_timezone: bool = False,
+) -> tuple[Settings, int]:
+    """Записывает слоты в ``.env`` и перестраивает план по слотам (точное время на месте).
+
+    Возвращает новые настройки и число сдвинутых публикаций.
+    """
+    import json
+
+    from reelsclipper import envfile
+    from reelsclipper.publisher import replan
+
+    raw = json.dumps([s.model_dump(mode="json") for s in slots], ensure_ascii=False)
+    try:
+        envfile.write_patch(
+            env,
+            {"schedule": raw},
+            envfile.current(settings),
+            drop=(envfile.TIMEZONE_ENV,) if drop_timezone else (),
+        )
+    except envfile.SettingsError as exc:
+        raise ServiceError(exc.message, EXIT_ARGS, "slots") from None
+    new = settings.model_copy(update={"schedule": raw})
+    moved = replan(store, new, now) if store is not None else 0
+    return new, moved
+
+
 # --- очередь --------------------------------------------------------------------------
 
 
@@ -359,7 +442,47 @@ def queue_move(
         slot = parse_when(when, now, settings.tz)
     except ScheduleError as exc:
         raise ServiceError(str(exc), EXIT_ARGS, "when") from None
-    return store.update_publication(pub.id, slot_at=slot, next_attempt_at=None)
+    return _set_fixed(store, pub, slot)
+
+
+def _same_account(store: Store, a: int | None, b: int | None) -> bool:
+    if a == b:
+        return True
+    default = store.get_account()
+    default_id = default.id if default else None
+    return (a or default_id) == (b or default_id)
+
+
+def _set_fixed(store: Store, pub: Publication, slot: datetime) -> Publication:
+    """Точное время (фича 005, R9): строка больше не двигается вместе со слотами."""
+    for other in store.list_publications(ACTIVE_STATUSES):
+        if (
+            other.id != pub.id
+            and other.slot_at == slot
+            and _same_account(store, other.account_id, pub.account_id)
+        ):
+            raise ServiceError(
+                f"На это время уже стоит публикация {other.id} этого аккаунта", EXIT_ARGS, "at"
+            )
+    return store.update_publication(pub.id, slot_at=slot, fixed=True, next_attempt_at=None)
+
+
+def queue_at(
+    store: Store, settings: Settings, pub_id: int, when: str | None, now: datetime
+) -> Publication:
+    """Точное время публикации или (``when=None``) возврат в слоты в конец плана."""
+    pub = get_pub(store, pub_id)
+    ensure_editable(pub)
+    if when is None:
+        if not pub.fixed:
+            return pub
+        slot = next_free_slot(store, settings, now, exclude=pub.id)
+        return store.update_publication(pub.id, slot_at=slot, fixed=False, next_attempt_at=None)
+    try:
+        slot = parse_when(when.replace("T", " "), now, settings.tz)
+    except ScheduleError as exc:
+        raise ServiceError(str(exc), EXIT_ARGS, "at") from None
+    return _set_fixed(store, pub, slot)
 
 
 def queue_remove(store: Store, pub_id: int) -> Publication:
@@ -376,7 +499,7 @@ def queue_restore(store: Store, settings: Settings, pub_id: int, now: datetime) 
         raise ServiceError(f"Публикация {pub.id} не снята с очереди.")
     slot = next_free_slot(store, settings, now, exclude=pub.id)
     return store.update_publication(
-        pub.id, status=PublicationStatus.QUEUED, slot_at=slot, next_attempt_at=None
+        pub.id, status=PublicationStatus.QUEUED, slot_at=slot, fixed=False, next_attempt_at=None
     )
 
 
@@ -400,6 +523,7 @@ def requeue(store: Store, pub: Publication, slot: datetime) -> Publication:
         pub.id,
         status=PublicationStatus.QUEUED,
         slot_at=slot,
+        fixed=False,
         attempts=0,
         error=None,
         container_id=None,

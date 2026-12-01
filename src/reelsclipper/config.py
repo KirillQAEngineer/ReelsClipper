@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from datetime import time
 from pathlib import Path
-from typing import Annotated, Literal, Self
+from typing import Annotated, Any, Literal, Self
 from urllib.parse import urlparse
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -89,6 +89,10 @@ class Settings(BaseSettings):
 
     # Публикация (фича 002, data-model.md › Schedule).
     publish_times: Annotated[list[str], NoDecode] = Field(default_factory=lambda: ["18:00"])
+    # Фича 005 (R8): слоты «время + каждый день / дни недели / числа месяца», JSON-список.
+    # Пусто = слоты «каждый день» из publish_times. Часовой пояс только с ПК (R9):
+    # timezone остаётся переопределением для тестов и CI, окно его не пишет.
+    schedule: str = ""
     timezone: str = Field(default_factory=_local_timezone_name)
     catchup_gap_min: int = Field(default=60, ge=15)
     auto_queue: bool = False
@@ -131,6 +135,13 @@ class Settings(BaseSettings):
         if len(set(normalized)) != len(normalized):
             raise ValueError("REELSCLIPPER_PUBLISH_TIMES: времена не должны повторяться")
         return sorted(normalized)
+
+    @field_validator("schedule")
+    @classmethod
+    def _valid_schedule(cls, value: str) -> str:
+        if value.strip():
+            _schedule_slots(value)
+        return value.strip()
 
     @field_validator("timezone")
     @classmethod
@@ -201,12 +212,39 @@ class Settings(BaseSettings):
         return [time.fromisoformat(t) for t in self.publish_times]
 
     @property
+    def slot_rules(self) -> list[Any]:
+        """Слоты расписания (``ScheduleSlot``): из ``schedule`` или ежедневные из времён."""
+        if self.schedule:
+            return _schedule_slots(self.schedule)
+        from reelsclipper.models import ScheduleSlot
+
+        return [ScheduleSlot(time=t) for t in self.publish_times]
+
+    @property
     def publish_lock(self) -> Path:
         return self.data_dir / "publish.lock"
 
     @property
     def publish_log(self) -> Path:
         return self.data_dir / "publish.log"
+
+
+def _schedule_slots(raw: str) -> list[Any]:
+    import json
+
+    from reelsclipper.models import MAX_SCHEDULE_SLOTS, ScheduleSlot
+
+    try:
+        data = json.loads(raw)
+        if not isinstance(data, list):
+            raise ValueError("нужен список слотов")
+        slots = [ScheduleSlot.model_validate(item) for item in data]
+    except ValueError as exc:
+        first = str(exc).splitlines()[0]
+        raise ValueError(f"REELSCLIPPER_SCHEDULE: {first}") from None
+    if not 1 <= len(slots) <= MAX_SCHEDULE_SLOTS:
+        raise ValueError(f"REELSCLIPPER_SCHEDULE: нужно от 1 до {MAX_SCHEDULE_SLOTS} слотов")
+    return slots
 
 
 def load_settings(**overrides: object) -> Settings:
