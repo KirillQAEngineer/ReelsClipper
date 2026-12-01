@@ -280,11 +280,12 @@ Ollama, уведомления). Ollama принимается только по
 
 ## CI/CD
 
-`.github/workflows/ci.yml`, запускается на каждый pull request и push в `main`:
-GitHub Actions на ubuntu-latest, ffmpeg из apt, `uv sync --locked` (Python 3.12 из
-`.python-version`), затем `ruff check`, `ruff format --check`, `mypy src` (strict),
-проверка, что ffmpeg собран с libass (фильтр `ass` для субтитров),
-`pytest -m "not models and not instagram and not gui" --cov=reelsclipper.core --cov-fail-under=80`.
+`.github/workflows/ci.yml`, запускается на каждый pull request и push в `main`, GitHub Actions
+на ubuntu-latest. Три джобы: `lint` (`ruff check`, `ruff format --check`, `mypy src` strict),
+`test` (матрица из 4 шардов, в каждом ffmpeg из apt с проверкой libass и
+`pytest -m "not models and not instagram and not gui" -n auto`) и `coverage` (сводит покрытие
+всех шардов и падает ниже 80% для `reelsclipper.core`). Подробно, с замерами и тем, как
+обновлять баланс шардов: [`docs/ci.md`](ci.md).
 Тесты не ходят в сеть и не скачивают модели (декодер faster-whisper проверяется без модели,
 это ловит несовместимую версию `av`, она ограничена `av<17`); тест с настоящими моделями запускается
 вручную: `uv run pytest -m models -s`, боевая публикация в Instagram тоже только вручную

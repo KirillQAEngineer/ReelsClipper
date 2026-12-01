@@ -1,6 +1,8 @@
 """report.json и candidates.json настоящего прогона валидны по JSON-схемам контракта (T023).
 
 Прогон с боевыми порогами (ролик 5 мин, клипы 30–60 с), один раз на сессию.
+Пресет x264 ``ultrafast``: схема отчёта от скорости кодирования не зависит, а ``medium``
+тратил на вшивание субтитров около двух минут CI.
 """
 
 from __future__ import annotations
@@ -18,6 +20,9 @@ from reelsclipper.models import Job, JobStatus
 from reelsclipper.store import Store
 from tests.conftest import SyntheticVideo
 from tests.harness import Harness, Notifications, make_adapters
+
+# Все три теста делят один дорогой прогон: при pytest-xdist держим их на одном процессе.
+pytestmark = pytest.mark.xdist_group("full_run")
 
 CONTRACTS = Path(__file__).parents[2] / "specs" / "001-link-to-clips" / "contracts"
 
@@ -39,6 +44,7 @@ def full_job(
         data_dir=root / "data",
         notify=False,
         llm_model="fake-llm",
+        reel_preset="ultrafast",
     )
     with Store(settings.db_path) as store:
         h = Harness(settings, store, make_adapters(video), Notifications(), [])
