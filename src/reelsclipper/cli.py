@@ -377,6 +377,26 @@ def metadata_cmd(
         console.print(f"  {where:<10} {r['label']}: {r['value']}")
 
 
+@app.command(name="export")
+def export_cmd(
+    job_ref: str = typer.Argument(..., metavar="JOB", help="id задачи, путь к папке или last."),
+    clip: int = typer.Argument(..., metavar="N", help="Номер Reel."),
+    raw: bool = typer.Option(False, "--raw", help="Сырой клип без субтитров и надписей."),
+    to: Path | None = typer.Option(None, "--to", help="Папка вместо «Загрузок»."),
+) -> None:
+    """Скачать готовый Reel (или сырой клип) в «Загрузки»."""
+    from reelsclipper import exports
+
+    settings = _settings()
+    with Store(settings.db_path) as store:
+        job = resolve_job(store, job_ref)
+    try:
+        done = exports.export(job, clip, "raw" if raw else "reel", to)
+    except exports.ExportError as exc:
+        _fail(exc.message, EXIT_ARGS if exc.status in (400, 422) else EXIT_STAGE)
+    typer.echo(f"Сохранено: {done.path} ({done.size_bytes / 1_048_576:.1f} МБ)")
+
+
 @app.command(name="pick")
 def pick_cmd(
     job_ref: str = typer.Argument(..., metavar="JOB", help="id задачи, путь к папке или last."),

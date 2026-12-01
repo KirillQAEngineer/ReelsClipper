@@ -866,3 +866,26 @@ def test_reel_editor_preview_and_one_save(gui: dict[str, Any]) -> None:
     r = call(app, "PUT", f"/api/jobs/{job.id}/clips/1/caption", {**body, "cover_option": 1})
     assert r.status == 202 and r.json["caption"]["cover_at_s"] == 12.5
     assert r.json["caption"]["hook"] == "Новый хук"
+
+
+# --- фича 005: скачивание (US1) ----------------------------------------------------------
+
+
+def test_export_and_reveal(gui: dict[str, Any], tmp_path: Path) -> None:
+    dl = tmp_path / "Downloads"
+    revealed: list[Path] = []
+    gui["ctx"].downloads = lambda: dl
+    gui["ctx"].revealer = revealed.append
+    with _store(gui) as s:
+        job = prepared_job(s, gui["settings"])
+    app = gui["app"]
+    r = call(app, "POST", f"/api/jobs/{job.id}/clips/1/export", {"variant": "reel"})
+    assert r.status == 200, r.json
+    assert r.json["name"] == f"{job.id}_01_reel.mp4" and (dl / r.json["name"]).is_file()
+    assert call(app, "POST", f"/api/jobs/{job.id}/clips/1/export", {"variant": "raw"}).status == 409
+    assert call(app, "POST", f"/api/jobs/{job.id}/clips/1/export", {"variant": "x"}).status == 400
+    assert call(app, "POST", "/api/reveal", {"path": r.json["path"]}).status == 204
+    assert revealed == [Path(r.json["path"]).resolve()]
+    outside = tmp_path / "secret.txt"
+    outside.write_text("x")
+    assert call(app, "POST", "/api/reveal", {"path": str(outside)}).status == 422
