@@ -24,7 +24,7 @@ from reelsclipper.stages import atomic_write_json
 from reelsclipper.store import Store
 from tests.fakes import FakeInstagram, MemoryKeyring
 from tests.gui_client import TOKEN, call
-from tests.publish_helpers import NOW, SECRET_TOKEN, connect, prepared_job
+from tests.publish_helpers import NOW, SECRET_TOKEN, connect, prepared_job, trimmable_job
 
 
 @pytest.fixture
@@ -1003,3 +1003,91 @@ def test_queue_account_conflict_after_publish_started(
         s.update_publication(pub.id, status=PublicationStatus.UPLOADING)
     r = call(app, "POST", f"/api/queue/{pub.id}/account", {"account_id": acc.id})
     assert r.status == 409
+
+
+# --- обрезка Reel (фича 005, US2) -------------------------------------------------------
+
+
+class _FrameFF:
+    def __init__(self) -> None:
+        self.frames: list[int] = []
+
+    def extract_frame(self, src: Path, at_ms: int, dest: Path) -> Path:
+        self.frames.append(at_ms)
+        dest.write_bytes(b"\xff\xd8jpeg")
+        return dest
+
+
+def test_trim_edit_preview_save_and_reset(gui: dict[str, Any]) -> None:
+    ff = _FrameFF()
+    gui["ctx"].ffmpeg_factory = lambda: ff
+    app = gui["app"]
+    with _store(gui) as s:
+        job = trimmable_job(s, gui["settings"])
+    base = f"/api/jobs/{job.id}/clips/2"
+
+    e = call(app, "GET", f"{base}/edit")
+    assert e.status == 200, e.json
+    assert (e.json["start_s"], e.json["end_s"]) == (15.0, 20.0)
+    assert e.json["auto"] == {"start_s": 15.0, "end_s": 20.0}
+    assert e.json["source_s"] == 60.0 and e.json["snap"] is True
+    assert e.json["locked"] is False and e.json["edited"] is False
+    assert e.json["words"][0].keys() == {"s", "e"} and e.json["phrases"]["starts"]
+
+    # Конец посреди слова прилипает к концу фразы; кадры на границах по одному.
+    p = call(app, "POST", f"{base}/trim/preview", {"start_s": 15.0, "end_s": 22.5})
+    assert p.status == 200, p.json
+    assert p.json["end_s"] == 22.05 and p.json["start_s"] == 15.0
+    assert p.json["frames"]["start"].startswith("/preview/cover_")
+    assert len(ff.frames) == 2
+    assert call(app, "GET", p.json["frames"]["end"]).status == 200
+    exact = call(
+        app, "POST", f"{base}/trim/preview", {"start_s": 15.0, "end_s": 22.5, "snap": False}
+    )
+    assert exact.json["end_s"] == 22.5
+    short = call(app, "POST", f"{base}/trim/preview", {"start_s": 15.0, "end_s": 16.0})
+    assert short.status == 422 and "от 3 с" in short.json["error"]
+    bad = call(app, "POST", f"{base}/trim/preview", {"start_s": "x"})
+    assert bad.status == 400 and bad.json["field"] == "start_s"
+
+    put = call(app, "PUT", f"{base}/edit", {"start_s": 15.0, "end_s": 22.5})
+    assert put.status == 202 and put.json["worker"]["op"] == "trim"
+    argv = gui["spawned"][-1]
+    assert argv[1:3] == ["-m", "reelsclipper.worker"]
+    from reelsclipper import worker
+
+    runs = worker.list_runs(gui["settings"].data_dir)
+    assert worker.cli_args(runs[0].op, runs[0].args, runs[0].job_id) == [
+        "trim",
+        job.id,
+        "2",
+        "--start",
+        "15.000",
+        "--end",
+        "22.050",
+    ]
+    # Пока воркер жив, вторая правка этой задачи не принимается.
+    assert call(app, "PUT", f"{base}/edit", {"end_s": 21.0}).status == 409
+    assert call(app, "PUT", f"{base}/edit", {"banners": [{"x": 1}]}).status == 422
+
+
+def test_trim_locked_and_reset(gui: dict[str, Any]) -> None:
+    gui["ctx"].ffmpeg_factory = _FrameFF
+    app = gui["app"]
+    with _store(gui) as s:
+        job = trimmable_job(s, gui["settings"])
+        (pub,) = s.add_publications(job.id, [(1, NOW)])
+        s.update_publication(
+            pub.id, status=PublicationStatus.PUBLISHED, media_id="m", published_at=NOW
+        )
+    e = call(app, "GET", f"/api/jobs/{job.id}/clips/1/edit")
+    assert e.json["locked"] is True and "опубликован" in e.json["locked_reason"]
+    put = call(app, "PUT", f"/api/jobs/{job.id}/clips/1/edit", {"end_s": 6.0})
+    assert put.status == 409 and "опубликован" in put.json["error"]
+    assert call(app, "GET", f"/api/jobs/{job.id}/clips/9/edit").status == 404
+    reset = call(app, "DELETE", f"/api/jobs/{job.id}/clips/3/edit")
+    assert reset.status == 202 and reset.json["worker"]["op"] == "trim"
+    from reelsclipper import worker
+
+    run = worker.list_runs(gui["settings"].data_dir)[0]
+    assert worker.cli_args(run.op, run.args, run.job_id) == ["trim", job.id, "3", "--reset"]

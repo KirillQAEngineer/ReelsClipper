@@ -369,6 +369,7 @@ def make_app(ctx: GuiContext) -> Bottle:
 
     def reels_view(s: Store, job: Job) -> list[dict[str, Any]] | None:
         from reelsclipper.stages.prepare import captions_path, load_assets, load_captions
+        from reelsclipper.stages.render import edit_path
 
         if not captions_path(job).exists():
             return None
@@ -392,6 +393,8 @@ def make_app(ctx: GuiContext) -> Bottle:
                     "source": "owner" if entry and entry.edited else a.text_source.value,
                     "has_subtitles": a.has_subtitles,
                     "duration_s": a.duration_s,
+                    # Фича 005, US2: у Reel есть обрезка владельцем (пометка «изменено»).
+                    "edited": edit_path(job, a.clip_index).exists(),
                     "publish": entry.publish if entry else True,
                     # Фича 005: выбранный аккаунт Reel (None = основной).
                     "account_id": entry.account_id if entry else None,
@@ -1081,6 +1084,95 @@ def make_app(ctx: GuiContext) -> Bottle:
             job = get_job(s, job_id)
             path = templates.job_cover_preview(s, settings, ctx.ffmpeg(), job, n, float(at_s))
         return {"cover": f"/preview/{path.name}?t={ctx.token}"}
+
+    # --- обрезка Reel (фича 005, US2) ------------------------------------------------
+
+    def _num(data: dict[str, Any], key: str) -> float | None:
+        value = data.get(key)
+        if value is None:
+            return None
+        if isinstance(value, bool) or not isinstance(value, int | float):
+            raise ApiError(400, "Время числом секунд", key)
+        return float(value)
+
+    def _edit_call(fn: Callable[[], Any]) -> Any:
+        from reelsclipper import edits
+
+        try:
+            return fn()
+        except edits.EditError as exc:
+            raise ApiError(exc.status, exc.message) from None
+
+    @app.get("/api/jobs/<job_id>/clips/<n:int>/edit")
+    @api
+    def clip_edit_get(job_id: str, n: int) -> dict[str, Any]:
+        from reelsclipper import edits
+
+        settings = ctx.settings()
+        with store() as s:
+            job = get_job(s, job_id)
+            out: dict[str, Any] = _edit_call(lambda: edits.view(s, settings, job, n))
+        return out
+
+    @app.post("/api/jobs/<job_id>/clips/<n:int>/trim/preview")
+    @api
+    def clip_trim_preview(job_id: str, n: int) -> dict[str, Any]:
+        from reelsclipper import edits
+
+        data = body()
+        start, end = _num(data, "start_s"), _num(data, "end_s")
+        snap = data.get("snap", True) is not False
+        settings = ctx.settings()
+        with store() as s:
+            job = get_job(s, job_id)
+        bounds = _edit_call(lambda: edits.plan(job, settings, n, start, end, snap))
+        frames = edits.boundary_frames(settings, ctx.ffmpeg(), job, bounds.start_s, bounds.end_s)
+        return {
+            "start_s": bounds.start_s,
+            "end_s": bounds.end_s,
+            "duration_s": round(bounds.duration_s, 3),
+            "warnings": bounds.warnings,
+            "frames": {k: f"/preview/{p.name}?t={ctx.token}" for k, p in frames.items()},
+        }
+
+    def _edit_guard(s: Store, job: Job, n: int) -> None:
+        from reelsclipper import edits
+
+        if busy_with(job.id) or effective_status(job) == "running":
+            raise ApiError(409, "Задача сейчас занята, подожди")
+        _edit_call(lambda: edits.ensure_ready(s, job))
+        _edit_call(lambda: edits.auto_segment(job, ctx.settings(), n))
+        _edit_call(lambda: edits.ensure_unlocked(s, job, n))
+
+    @app.put("/api/jobs/<job_id>/clips/<n:int>/edit")
+    @api
+    def clip_edit_put(job_id: str, n: int) -> dict[str, Any]:
+        from reelsclipper import edits
+
+        data = body()
+        if data.get("banners"):
+            raise ApiError(422, "Баннеры появятся в следующем обновлении", "banners")
+        start, end = _num(data, "start_s"), _num(data, "end_s")
+        snap = data.get("snap", True) is not False
+        settings = ctx.settings()
+        with store() as s:
+            job = get_job(s, job_id)
+            _edit_guard(s, job, n)
+        bounds = _edit_call(lambda: edits.plan(job, settings, n, start, end, snap))
+        response.status = 202
+        args = {"clip": n, "start_s": bounds.start_s, "end_s": bounds.end_s, "snap": snap}
+        out = spawn("trim", args, job_id)
+        out["warnings"] = bounds.warnings
+        return out
+
+    @app.delete("/api/jobs/<job_id>/clips/<n:int>/edit")
+    @api
+    def clip_edit_delete(job_id: str, n: int) -> dict[str, Any]:
+        with store() as s:
+            job = get_job(s, job_id)
+            _edit_guard(s, job, n)
+        response.status = 202
+        return spawn("trim", {"clip": n, "reset": True}, job_id)
 
     # --- фильм задачи (фича 004, US8) ------------------------------------------------
 

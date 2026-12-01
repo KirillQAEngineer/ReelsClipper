@@ -290,7 +290,8 @@ def _workdir(job: Job) -> Path:
     return work
 
 
-def run(job: Job, ctx: StageContext) -> list[Path]:
+def run(job: Job, ctx: StageContext, only: frozenset[int] | None = None) -> list[Path]:
+    """Reels задачи; ``only`` ограничивает пересборку этими номерами (обрезка, US2)."""
     ff = ctx.adapters.ffmpeg
     selected = selected_in_time_order(job, ctx)
     transcript = Transcript.model_validate(read_json(job.job_dir / "analysis" / "transcript.json"))
@@ -313,6 +314,9 @@ def run(job: Job, ctx: StageContext) -> list[Path]:
         ctx.log.info("prepare.progress", STAGE, done=n, total=len(clips))
         entry = captions.get(index)
         assert entry is not None
+        if only is not None and index not in only:
+            outputs.append(asset_path(job, index))
+            continue
         if index in ctx.locked_clips and load_asset(job, index) is not None:
             # Выложен или выкладывается: ни текст, ни видео не меняются (фича 004, FR-019).
             outputs.append(asset_path(job, index))

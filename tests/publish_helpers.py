@@ -120,3 +120,50 @@ def connect(store: Store, now: datetime = NOW, days: int = 60) -> IgAccount:
             token_expires_at=now + timedelta(days=days),
         )
     )
+
+
+def trimmable_job(store: Store, settings: Settings) -> Any:
+    """``prepared_job`` плюс то, что нужно обрезке (US2): кандидаты, исходник, слова, этапы.
+
+    Клипы по 5 с каждые 10 с исходника длиной 60 с; слова каждую секунду по 0,6 с.
+    """
+    from reelsclipper.models import Stage, StageStatus
+
+    job = prepared_job(store, settings, scores=(50, 90, 70, 60, 40))
+    d = job.job_dir
+    cands = [
+        {
+            "rank": i,
+            "id": f"c{i}",
+            "start_s": 10.0 * i - 5.0,
+            "end_s": 10.0 * i,
+            "score": 50,
+            "heuristic_score": 50,
+            "reason": "Причина",
+            "text": "Текст",
+            "confidence": "high",
+            "selected": True,
+        }
+        for i in range(1, 6)
+    ]
+    atomic_write_json(
+        d / "candidates.json",
+        {"job_id": job.id, "n_clips": 5, "mode": "auto", "llm_model": None, "candidates": cands},
+    )
+    (d / "source").mkdir(exist_ok=True)
+    (d / "source" / "video.mp4").write_bytes(b"\0" * 64)
+    atomic_write_json(d / "source" / "source.json", {"duration_s": 60.0})
+    words = [{"start": t + 0.2, "end": t + 0.8, "word": "слово", "prob": 0.9} for t in range(0, 60)]
+    (d / "analysis").mkdir(exist_ok=True)
+    atomic_write_json(
+        d / "analysis" / "transcript.json",
+        {"language": "ru", "segments": [{"start": 0.2, "end": 59.8, "text": "…", "words": words}]},
+    )
+    (d / "clips").mkdir(exist_ok=True)
+    outputs = []
+    for i in range(1, 6):
+        rel = f"clips/clip_{i:02d}_{i:08x}.mp4"
+        (d / rel).write_bytes(b"\0" * 64)
+        outputs.append(rel)
+    store.set_stage(job.id, Stage.METADATA, StageStatus.DONE, outputs=outputs)
+    return job

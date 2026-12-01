@@ -104,34 +104,83 @@ def run(job: Job, ctx: StageContext) -> list[Path]:
     outputs: list[Path] = []
     rejected: list[int] = []
     for index, cand in enumerate(selected, start=1):
-        rendered, _ = render_paths(job, index)
-        uid = uuid.uuid4()
         when = base + timedelta(seconds=index)
-        name = f"clip_{index:02d}_{uid.hex[:8]}.mp4"
-        tmp = tmp_target(job.job_dir / "work" / "metadata" / name)
-        check, clip = clean_and_check(ctx, rendered, tmp, facts, when, uid, done)
-        record = {
-            "index": index,
-            "candidate_id": cand.id,
-            "file": f"clips/{name}",
-            "new_metadata": NewMetadata(creation_time=when, uid=uid).model_dump(mode="json"),
-            "metadata_check": check.model_dump(mode="json"),
-        }
-        atomic_write_json(meta_path(job, index), record)
-        if check.passed:
-            outputs.append(atomic_move(tmp, clips_dir / name))
+        ok, clip = _clean_one(job, ctx, index, cand.id, facts, when, done)
+        if ok is not None:
+            outputs.append(ok)
             done.append((clip.creation_time, clip.uid))
-            ctx.log.info("metadata.clip.ok", STAGE, index=index, file=name, tools=check.tools)
         else:
-            atomic_move(tmp, rejected_dir / name)
             rejected.append(index)
-            ctx.log.error("metadata.clip.rejected", STAGE, index=index, leaked=check.leaked_fields)
     if rejected:
         raise StageFailed(
             f"В клипах {', '.join(map(str, rejected))} остались исходные метаданные, "
             "они отложены в work/rejected"
         )
     return [*outputs, *(meta_path(job, i) for i in range(1, len(selected) + 1))]
+
+
+def _clean_one(
+    job: Job,
+    ctx: StageContext,
+    index: int,
+    candidate_id: str,
+    facts: SourceFacts,
+    when: datetime,
+    done: list[tuple[str, str]],
+) -> tuple[Path | None, ClipFacts]:
+    """Новые метаданные одного клипа: файл в ``clips/`` или брак в ``work/rejected``."""
+    rendered, _ = render_paths(job, index)
+    uid = uuid.uuid4()
+    name = f"clip_{index:02d}_{uid.hex[:8]}.mp4"
+    tmp = tmp_target(job.job_dir / "work" / "metadata" / name)
+    check, clip = clean_and_check(ctx, rendered, tmp, facts, when, uid, done)
+    record = {
+        "index": index,
+        "candidate_id": candidate_id,
+        "file": f"clips/{name}",
+        "new_metadata": NewMetadata(creation_time=when, uid=uid).model_dump(mode="json"),
+        "metadata_check": check.model_dump(mode="json"),
+    }
+    if check.passed:
+        path = atomic_move(tmp, job.job_dir / "clips" / name)
+        atomic_write_json(meta_path(job, index), record)
+        ctx.log.info("metadata.clip.ok", STAGE, index=index, file=name, tools=check.tools)
+        return path, clip
+    atomic_move(tmp, job.job_dir / "work" / "rejected" / name)
+    atomic_write_json(meta_path(job, index), record)
+    ctx.log.error("metadata.clip.rejected", STAGE, index=index, leaked=check.leaked_fields)
+    return None, clip
+
+
+def metadata_one(job: Job, ctx: StageContext, index: int) -> Path:
+    """Новые метаданные одного перекодированного клипа (обрезка, US2, R2 шаг 3).
+
+    Старый файл клипа удаляется только после успешной проверки нового.
+    """
+    selected = selected_in_time_order(job, ctx)
+    if not 1 <= index <= len(selected):
+        raise StageFailed(f"Клипа {index} в задаче нет")
+    facts = source_facts(job, ctx)
+    (job.job_dir / "clips").mkdir(parents=True, exist_ok=True)
+    old: str | None = None
+    if meta_path(job, index).exists():
+        old = load_meta(job, index).get("file")
+    others: list[tuple[str, str]] = []
+    for i in range(1, len(selected) + 1):
+        if i == index or not meta_path(job, i).exists():
+            continue
+        m = NewMetadata.model_validate(load_meta(job, i)["new_metadata"])
+        others.append((_mp4_time(m.creation_time), str(m.uid)))
+    path, _clip = _clean_one(
+        job, ctx, index, selected[index - 1].id, facts, utcnow().replace(microsecond=0), others
+    )
+    if path is None:
+        raise StageFailed(
+            f"В клипе {index} остались исходные метаданные, он отложен в work/rejected"
+        )
+    if old and old != path.relative_to(job.job_dir).as_posix():
+        (job.job_dir / old).unlink(missing_ok=True)
+    return path
 
 
 def load_meta(job: Job, index: int) -> dict[str, Any]:

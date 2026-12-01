@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shutil
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -318,6 +319,8 @@ def accept_selection(
     )
     store.set_stage(job.id, Stage.SELECT, StageStatus.DONE, outputs=["candidates.json"])
     store.reset_stages_from(job.id, Stage.RENDER)
+    # Номера клипов теперь про другие моменты: обрезка владельцем к ним не относится (US2).
+    shutil.rmtree(job.job_dir / "publish" / "edits", ignore_errors=True)
     with JobLog(job.job_dir) as log:
         log.info(
             "select.accepted",

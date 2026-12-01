@@ -13,7 +13,7 @@ from reelsclipper.stages import StageContext, atomic_write_json, atomic_write_te
 from reelsclipper.stages.download import load_source
 from reelsclipper.stages.metadata import load_meta
 from reelsclipper.stages.prepare import load_asset
-from reelsclipper.stages.render import load_render_meta, selected_in_time_order
+from reelsclipper.stages.render import load_edit, load_render_meta, selected_in_time_order
 from reelsclipper.stages.select import WARN_LLM_OFF, WARN_NO_LLM, load_candidates
 
 STAGE = Stage.REPORT
@@ -51,6 +51,7 @@ def build_report(
                 "reframe": render["reframe"],
                 "new_metadata": meta["new_metadata"],
                 "metadata_check": meta["metadata_check"],
+                "edited": load_edit(job, index) is not None,
             }
             | _publish_fields(job, index, (publications or {}).get(index))
         )
