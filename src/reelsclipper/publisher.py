@@ -381,6 +381,7 @@ class Publisher:
             gap=timedelta(minutes=self.settings.catchup_gap_min),
             times=self.settings.slot_rules,
             tz=self.settings.tz,
+            taken=[p.slot_at for p in queued if p.slot_at > now and p.fixed],
         )
         for pub_id, slot in plan.catch_up:
             self.store.update_publication(pub_id, slot_at=slot, caught_up=True)

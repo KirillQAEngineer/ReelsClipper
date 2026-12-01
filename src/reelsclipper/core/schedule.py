@@ -159,11 +159,13 @@ def plan_catch_up(
     gap: timedelta,
     times: Rules,
     tz: ZoneInfo,
+    taken: Sequence[datetime] = (),
 ) -> CatchUpPlan:
     """Первая пропущенная сейчас, следующие через ``gap``; будущие сдвигаются так, чтобы в
     местный день не было больше ``len(times)`` публикаций вместе с догоняемыми.
 
-    ``overdue`` и ``upcoming`` это пары (id публикации, слот).
+    ``overdue`` и ``upcoming`` это пары (id публикации, слот). ``taken`` это времена,
+    которые сдвигать нельзя (строки с точным временем): сдвинутые на них не встают.
     """
     ordered = sorted(overdue, key=lambda p: (p[1], p[0]))
     catch_up = [(pid, now + gap * i) for i, (pid, _) in enumerate(ordered)]
@@ -178,7 +180,7 @@ def plan_catch_up(
             load[day] += 1
             last = slot
             continue
-        (new,) = next_slots(1, after=last, times=times, tz=tz, day_load=load)
+        (new,) = next_slots(1, after=last, times=times, tz=tz, taken=taken, day_load=load)
         load[_local_day(new, tz)] += 1
         last = new
         shifted.append((pid, new))

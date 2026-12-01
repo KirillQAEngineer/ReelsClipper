@@ -126,3 +126,18 @@ def test_catch_up_nothing_overdue() -> None:
         now=msk(1, 1), overdue=[], upcoming=[(1, msk(1, 18))], gap=H, times=SIX, tz=MSK
     )
     assert plan.catch_up == [] and plan.shifted == []
+
+
+def test_catch_up_shift_skips_fixed_time() -> None:
+    """Сдвинутая строка не встаёт на время строки с точным временем (фича 005, R9)."""
+    plan = plan_catch_up(
+        now=msk(4, 9),
+        overdue=[(1, msk(3, 18))],
+        upcoming=[(2, msk(4, 18))],
+        gap=H,
+        times=SIX,
+        tz=MSK,
+        taken=[msk(5, 18)],
+    )
+    assert plan.catch_up == [(1, msk(4, 9))]
+    assert plan.shifted == [(2, msk(6, 18))]
