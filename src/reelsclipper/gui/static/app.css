@@ -213,7 +213,7 @@ hr.sep { border: none; border-top: 1px solid var(--line); margin: 16px 0; }
 
 /* Шаблоны (фича 004) */
 .tpl-grid { display: grid; grid-template-columns: 210px minmax(360px, 1fr) 300px; gap: 14px; align-items: start; }
-@media (max-width: 1100px) { .tpl-grid { grid-template-columns: 180px 1fr; } .tpl-preview { grid-column: 1 / -1; } }
+@media (max-width: 1100px) { .tpl-grid { grid-template-columns: 180px 1fr; } .tpl-preview { grid-column: 2; } }
 .tpl-list { display: flex; flex-direction: column; gap: 2px; }
 .tpl-item { display: flex; align-items: center; gap: 6px; justify-content: space-between; padding: 7px 9px; border-radius: 8px; color: var(--text); min-width: 0; }
 .tpl-item { flex-wrap: wrap; }
@@ -264,3 +264,37 @@ hr.sep { border: none; border-top: 1px solid var(--line); margin: 16px 0; }
 .pub-error .muted { color: var(--muted); font-weight: 400; }
 .pub-error details { margin-top: 2px; }
 .pub-error code { font-size: 11px; color: var(--muted); word-break: break-word; }
+
+/* Доработки 004: упавший запуск, удаление задач */
+.bad-text { color: var(--bad); }
+.run-failed { border-left: 3px solid var(--bad); }
+.icon-del { opacity: 0; transition: opacity .15s; color: var(--bad); }
+.item:hover .icon-del, .icon-del:focus { opacity: 1; }
+.tpl-preview { max-width: 300px; width: 100%; }
+.tpl-preview .phone { max-width: 260px; }
+.tpl-item { position: relative; }
+.tpl-del { border: 0; background: none; color: var(--muted); font-size: 16px; line-height: 1; padding: 0 4px; cursor: pointer; opacity: 0; margin-left: auto; }
+.tpl-item:hover .tpl-del, .tpl-del:focus { opacity: 1; }
+.tpl-del:hover { color: var(--bad); }
+.meta-scroll { max-height: 60vh; overflow: auto; }
+.meta-table { width: 100%; border-collapse: collapse; font-size: 13px; table-layout: fixed; }
+.meta-table th { text-align: left; color: var(--muted); font-weight: 600; padding: 8px 6px 4px; }
+.meta-table td { padding: 5px 6px; border-top: 1px solid var(--line); word-break: break-word; vertical-align: top; }
+.meta-table td:last-child, .meta-table th:last-child { width: 120px; }
+.mstate { font-size: 11px; padding: 1px 7px; border-radius: 6px; background: var(--chip); white-space: nowrap; }
+.mstate.removed { color: var(--ok, #2e9e5b); }
+.mstate.replaced { color: var(--accent); }
+.mstate.added { color: var(--muted); }
+.mstate.leak { color: var(--bad); }
+.alert.ok { background: rgba(31, 157, 85, .1); }
+/* Редактор Reel в карточке задачи */
+.reel { grid-template-columns: 130px 1fr; }
+.reel-cover { border-radius: 10px; }
+.modal .box.re-box { max-width: 900px; }
+.reel-editor { display: grid; grid-template-columns: 240px minmax(0, 1fr); gap: 18px; align-items: start; }
+.re-side { position: sticky; top: 0; }
+.re-phone { width: 240px; }
+.re-main .pub-pick { margin-bottom: 10px; }
+.re-caption { margin: 4px 0 6px; }
+.re-covers { grid-template-columns: repeat(4, minmax(0, 96px)); }
+@media (max-width: 760px) { .reel-editor { grid-template-columns: 1fr; } .re-side { position: static; } .re-phone { width: 180px; } }

@@ -323,6 +323,60 @@ def resume(
     _finish(console, job, started)
 
 
+@app.command(name="delete")
+def delete_cmd(
+    job_ref: str = typer.Argument(..., metavar="JOB", help="id задачи, путь к папке или last."),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Не спрашивать подтверждение."),
+) -> None:
+    """Удалить задачу: остановить её работу, снять Reels с плана, стереть папку."""
+    settings = _settings()
+    console = Console(highlight=False, soft_wrap=True)
+    with Store(settings.db_path) as store:
+        try:
+            job = resolve_job(store, job_ref)
+            if not yes and not typer.confirm(f"Удалить задачу {job.id} и её папку?"):
+                raise typer.Exit(EXIT_ARGS)
+            res = services.delete_job(store, settings, job)
+        except ServiceError as exc:
+            _fail(exc.message, exc.code)
+    kept = res["published_kept"]
+    tail = f" Выложенные Reels ({kept}) остаются в Instagram." if kept else ""
+    console.print(f"Задача {res['deleted']} удалена.{tail}")
+
+
+@app.command(name="metadata")
+def metadata_cmd(
+    job_ref: str = typer.Argument(..., metavar="JOB", help="id задачи, путь к папке или last."),
+    clip: int = typer.Argument(..., metavar="N", help="Номер клипа."),
+    as_json: bool = typer.Option(False, "--json", help="Вывести JSON."),
+) -> None:
+    """Какие метаданные клипа изменились по сравнению с исходным роликом."""
+    from reelsclipper import metadata_view
+    from reelsclipper.adapters.ffmpeg import FFmpeg
+
+    settings = _settings()
+    with Store(settings.db_path) as store:
+        job = resolve_job(store, job_ref)
+    try:
+        res = metadata_view.changes(job, clip, FFmpeg().probe)
+    except metadata_view.MetadataViewError as exc:
+        _fail(exc.message, EXIT_ARGS)
+    console = Console(highlight=False, soft_wrap=True)
+    if as_json:
+        console.print_json(json.dumps(res, ensure_ascii=False, default=str))
+        return
+    verdict = "чисто" if res["passed"] else "найдены исходные данные: " + ", ".join(res["leaked"])
+    console.print(f"Клип {clip}: {verdict}")
+    for r in res["rows"]:
+        if r["state"] == "same":
+            continue
+        was, now = r["before"] or "—", r["after"] or "—"
+        console.print(f"  {r['state_label']:<10} {r['label']}: {was} → {now}")
+    for r in res["source"]:
+        where = "найдено" if r["in_clip"] else "нет в клипе"
+        console.print(f"  {where:<10} {r['label']}: {r['value']}")
+
+
 @app.command(name="pick")
 def pick_cmd(
     job_ref: str = typer.Argument(..., metavar="JOB", help="id задачи, путь к папке или last."),
@@ -1380,6 +1434,7 @@ def film_set(
     title: str | None = typer.Option(None, "--title", help="Название, если вводишь вручную."),
     year: int | None = typer.Option(None, "--year", help="Год выхода."),
     genres: str | None = typer.Option(None, "--genres", help="Жанры через запятую, до 3."),
+    overview: str = typer.Option("", "--overview", help="Описание фильма для {plot}."),
 ) -> None:
     """Подтвердить фильм задачи: из TMDB или вручную."""
     from reelsclipper import films
@@ -1396,7 +1451,7 @@ def film_set(
             film = films.confirm_tmdb(settings, job, tmdb)
         else:
             tags = [g for g in (genres or "").split(",") if g.strip()]
-            film = films.confirm_manual(job, title or "", year, tags)
+            film = films.confirm_manual(job, title or "", year, tags, overview)
     except films.FilmsError as exc:
         _film_fail(exc)
     typer.echo(f"Фильм: {film.title}" + (f" · {film.meta_line}" if film.meta_line else ""))

@@ -102,6 +102,60 @@ def resolve_job(store: Store, ref: str) -> Job:
     return found
 
 
+def _job_runs(settings: Settings, job: Job) -> list[Any]:
+    """Живые воркеры задачи; ``run`` ещё без id задачи узнаётся по ссылке."""
+    from reelsclipper import worker
+
+    out = []
+    for run in worker.list_runs(settings.data_dir):
+        if run.status not in worker.ACTIVE:
+            continue
+        own = run.job_id == job.id
+        fresh = run.op == "run" and run.job_id is None and run.args.get("url") == job.url
+        if own or fresh:
+            out.append(run)
+    return out
+
+
+def delete_job(
+    store: Store,
+    settings: Settings,
+    job: Job,
+    stop: Callable[[Path, Any], bool] | None = None,
+) -> dict[str, Any]:
+    """Удаляет задачу целиком: останавливает её работу, снимает с плана, стирает папку.
+
+    Reels, уже выложенные в Instagram, остаются там. Нельзя удалить, пока Reel этой задачи
+    загружается в Instagram: сначала его нужно отменить в «Плане».
+    """
+    from reelsclipper import worker
+    from reelsclipper.locks import is_locked, job_lock_path
+
+    pubs = store.job_publications(job.id)
+    busy = [p for p in pubs if p.status in INFLIGHT]
+    if busy:
+        raise ServiceError(
+            f"Reel {busy[0].clip_index} сейчас загружается в Instagram: отмени его в «Плане»",
+            EXIT_PUBLISH,
+        )
+    stop = stop or worker.stop
+    for run in _job_runs(settings, job):
+        if not stop(settings.data_dir, run):
+            raise ServiceError("Не удалось остановить работу задачи, попробуй ещё раз", 1)
+    if is_locked(job_lock_path(job.job_dir)):
+        raise ServiceError(
+            "Задача идёт в другом процессе (например, в терминале): останови его", EXIT_PUBLISH
+        )
+    published = sum(1 for p in pubs if p.status == PublicationStatus.PUBLISHED)
+    store.delete_job(job.id)
+    if job.job_dir.name == job.id:  # чужие папки не трогаем
+        shutil.rmtree(job.job_dir, ignore_errors=True)
+    for run in worker.list_runs(settings.data_dir):
+        if run.job_id == job.id:
+            worker.forget(settings.data_dir, run.id)
+    return {"deleted": job.id, "published_kept": published}
+
+
 # --- Instagram ------------------------------------------------------------------------
 
 

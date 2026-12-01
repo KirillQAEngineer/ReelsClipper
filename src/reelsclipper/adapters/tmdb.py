@@ -49,6 +49,7 @@ class MovieInfo:
     original_title: str | None
     year: int | None
     genres: list[str] = field(default_factory=list)
+    overview: str = ""
 
 
 @dataclass(frozen=True)
@@ -146,6 +147,7 @@ class TmdbClient:
             original_title=data.get("original_title"),
             year=_year(data.get("release_date")),
             genres=genres[:3],
+            overview=str(data.get("overview") or ""),
         )
 
     def textless_posters(self, tmdb_id: int) -> list[PosterRef]:

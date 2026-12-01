@@ -53,7 +53,8 @@ class FakeTmdb:
         return [MovieHit(603, "Матрица", "The Matrix", 1999, None)]
 
     def movie(self, tmdb_id: int) -> MovieInfo:
-        return MovieInfo(tmdb_id, "Матрица", "The Matrix", 1999, ["боевик", "фантастика"])
+        genres = ["боевик", "фантастика"]
+        return MovieInfo(tmdb_id, "Матрица", "The Matrix", 1999, genres, "Про Нео")
 
     def textless_posters(self, tmdb_id: int) -> list[PosterRef]:
         return [PosterRef("/a.jpg", 780, 1170, 6.0), PosterRef("/b.jpg", 780, 1170, 5.0)]
@@ -93,6 +94,7 @@ def test_search_confirm_and_posters(settings: Settings, job: Any, monkeypatch: A
 
     film = films.confirm_tmdb(settings, job, 603, client_factory=lambda k: fake)
     assert film.genres == ["боевик", "фантастика"] and films.load_film(job) == film
+    assert film.overview == "Про Нео" and film.genre_line == "Боевик, фантастика"
     posters = films.fetch_posters(settings, job, client_factory=lambda k: fake)
     assert [p.file for p in posters] == ["publish/posters/tmdb_0.jpg", "publish/posters/tmdb_1.jpg"]
     again = films.fetch_posters(settings, job, client_factory=lambda k: FakeTmdb(fail=True))
@@ -115,8 +117,8 @@ def test_manual_and_own_file(job: Any, tmp_path: Path) -> None:
 
     with pytest.raises(films.FilmsError):
         films.choose(job, 0)
-    film = films.confirm_manual(job, "Брат", 1997, ["криминал"])
-    assert film.source == "manual"
+    film = films.confirm_manual(job, "Брат", 1997, ["криминал"], "Данила   в Питере")
+    assert film.source == "manual" and film.overview == "Данила в Питере"
     with pytest.raises(films.FilmsError) as empty:
         films.confirm_manual(job, "   ")
     assert empty.value.field == "title"

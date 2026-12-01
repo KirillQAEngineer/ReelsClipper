@@ -59,11 +59,9 @@ def test_crud_flow(cli_env: dict[str, str], runner: CliRunner, tmp_path: Path) -
     ok(runner, "templates", "copy", "Подкаст", "Подкаст 2")
     ok(runner, "templates", "rename", "Подкаст 2", "Короткий")
     assert "Основной шаблон: «Подкаст»" in ok(runner, "templates", "default", "Подкаст")
-    res = runner.invoke(app, ["templates", "delete", "Подкаст"])
-    assert res.exit_code == 2 and "Основной шаблон удалить нельзя" in res.stderr
-    ok(runner, "templates", "delete", "Короткий")
+    ok(runner, "templates", "delete", "Подкаст")  # основной: основным станет самый старый
     out = ok(runner, "templates", "list")
-    assert "Короткий" not in out and "* " in out
+    assert "Подкаст" not in out and "* " in out
 
     body = tmp_path / "t.json"
     body.write_text(json.dumps({"caption_formula": "{text}", "cover": {"size": "XL"}}), "utf-8")

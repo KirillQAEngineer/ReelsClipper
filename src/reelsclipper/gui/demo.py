@@ -279,6 +279,27 @@ def build(root: Path) -> Settings:
             current_stage=Stage.SELECT,
             error="Ошибка этапа выбор моментов: Ollama не ответила за 60 с",
         )
+
+    log("запуск, отклонённый до создания задачи")
+    from reelsclipper import worker
+
+    short = worker.write(
+        settings.data_dir,
+        worker.WorkerRun(
+            id=worker.new_id(),
+            op="run",
+            args={"url": "https://youtu.be/demoShort004"},
+            status="failed",
+            exit_code=4,
+            message="Ролик слишком короткий: 2:34. Нужно от 5 минут.",
+            finished_at=now,
+        ),
+    )
+    worker.log_path(settings.data_dir, short.id).write_text(
+        "$ reelsclipper run https://youtu.be/demoShort004\n"
+        "Ролик слишком короткий: 2:34. Нужно от 5 минут.\n",
+        "utf-8",
+    )
     return settings
 
 

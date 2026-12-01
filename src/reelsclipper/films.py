@@ -195,13 +195,18 @@ def confirm_tmdb(
         original_title=info.original_title,
         year=info.year,
         genres=info.genres,
+        overview=info.overview,
         poster=old.poster if old is not None and old.tmdb_id == info.tmdb_id else None,
     )
     return _save_film(job, film)
 
 
 def confirm_manual(
-    job: Job, title: str, year: int | None = None, genres: list[str] | None = None
+    job: Job,
+    title: str,
+    year: int | None = None,
+    genres: list[str] | None = None,
+    overview: str = "",
 ) -> FilmInfo:
     from pydantic import ValidationError
 
@@ -212,6 +217,7 @@ def confirm_manual(
             title=title,
             year=year,
             genres=genres or [],
+            overview=overview,
             poster=old.poster if old is not None else None,
         )
     except ValidationError as exc:

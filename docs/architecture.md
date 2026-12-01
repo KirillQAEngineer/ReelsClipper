@@ -266,6 +266,8 @@ scripts/
 | `reelsclipper film key [--remove]` | ключ TMDB скрытым вводом, проверка, хранение в Keychain |
 | `reelsclipper film search / set / posters / poster <задача>` | найти и подтвердить фильм, скачать постеры без надписей, выбрать постер или свой файл |
 | `reelsclipper resume [задача]` | продолжить задачу с первого незавершённого этапа без вопросов (фича 003) |
+| `reelsclipper delete <задача> [--yes]` | удалить задачу: остановить её работу, снять Reels с плана, стереть папку |
+| `reelsclipper metadata <задача> <№> [--json]` | что изменилось в метаданных клипа по сравнению с исходником |
 | `reelsclipper gui [--browser] [--demo] [--port N]` | открыть окно; `--browser` в браузере, `--demo` на демо-данных |
 | `reelsclipper app install` / `app uninstall` | поставить или убрать ReelsClipper.app в ~/Applications (macOS) |
 

@@ -159,6 +159,12 @@ def reap(data_dir: Path, now: datetime | None = None) -> list[WorkerRun]:
     return changed
 
 
+def forget(data_dir: Path, worker_id: str) -> None:
+    """Убирает запись воркера и его лог (кнопка «Убрать» у упавшего запуска)."""
+    record_path(data_dir, worker_id).unlink(missing_ok=True)
+    log_path(data_dir, worker_id).unlink(missing_ok=True)
+
+
 def cli_args(op: str, args: dict[str, Any], job_id: str | None) -> list[str]:
     """Команда CLI для операции (contracts/cli.md)."""
     if op == "run":

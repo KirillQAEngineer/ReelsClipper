@@ -106,3 +106,34 @@ def test_render_hook(formula: str, hook: str, expected: str) -> None:
 
 def test_cover_style_default_matches_002() -> None:
     assert CoverStyle().thumb_offset_ms == 1000
+
+
+def test_film_placeholders() -> None:
+    from reelsclipper.core.template import film_values, uses_film
+    from reelsclipper.models import FilmInfo
+
+    body = TemplateBody(caption_formula="Название: «{film}» ({year}) {genre}\n{plot}\n\n{text}")
+    film = FilmInfo(
+        source="manual",
+        title="Брат",
+        year=1997,
+        genres=["Криминал", "драма"],
+        overview="  О  Даниле ",
+    )
+    vals = film_values(film)
+    assert vals == {"film": "Брат", "year": "1997", "genre": "Криминал, драма", "plot": "О Даниле"}
+    caption, _ = render_caption(body, "Текст", "", [], vals)
+    assert caption == "Название: «Брат» (1997) Криминал, драма\nО Даниле\n\nТекст"
+    # Без фильма места и скобки вокруг них исчезают, строки не рвутся пустотой.
+    empty, _ = render_caption(body, "Текст", "", [])
+    assert empty == "Название:\n\nТекст"
+    no_year, _ = render_caption(body, "Текст", "", [], {**vals, "year": ""})
+    assert no_year.startswith("Название: «Брат» Криминал, драма")
+    assert uses_film(body.caption_formula) and not uses_film("{text}") and not uses_film("{x")
+    assert film_values(None) == {}
+
+
+def test_literal_brackets_stay() -> None:
+    body = TemplateBody(caption_formula="(смотри) «{hook}» {text}")
+    caption, _ = render_caption(body, "Текст", "", [])
+    assert caption == "(смотри) Текст"

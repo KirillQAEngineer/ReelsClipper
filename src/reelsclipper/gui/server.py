@@ -27,7 +27,7 @@ from urllib.parse import urlparse
 import bottle
 from bottle import Bottle, HTTPResponse, request, response, static_file
 
-from reelsclipper import envfile, films, services, templates, worker
+from reelsclipper import envfile, films, metadata_view, services, templates, worker
 from reelsclipper.assets import ICON_PNG
 from reelsclipper.config import Settings, load_settings
 from reelsclipper.locks import is_locked, job_lock_path
@@ -255,6 +255,7 @@ def make_app(ctx: GuiContext) -> Bottle:
             "op": run.op,
             "label": worker.LABELS.get(run.op, run.op),
             "job_id": run.job_id,
+            "url": run.args.get("url") if run.op == "run" else None,
             "status": run.status,
             "message": mask(run.message) if run.message else None,
             "created_at": run.created_at,
@@ -843,6 +844,36 @@ def make_app(ctx: GuiContext) -> Bottle:
         )
         return {"lines": [mask(x) for x in lines[-200:]]}
 
+    @app.get("/api/jobs/<job_id>/clips/<n:int>/metadata")
+    @api
+    def clip_metadata(job_id: str, n: int) -> dict[str, Any]:
+        with store() as s:
+            job = get_job(s, job_id)
+        try:
+            return metadata_view.changes(job, n, ctx.ffmpeg().probe)
+        except metadata_view.MetadataViewError as exc:
+            raise ApiError(exc.status, exc.message) from None
+
+    @app.delete("/api/workers/<worker_id>")
+    @api
+    def worker_forget(worker_id: str) -> HTTPResponse:
+        settings = ctx.settings()
+        run = worker.read(settings.data_dir, worker_id)
+        if run is None:
+            raise ApiError(404, "Нет такой операции")
+        if run.status in worker.ACTIVE and worker.pid_alive(run.pid):
+            raise ApiError(409, "Операция ещё идёт")
+        worker.forget(settings.data_dir, worker_id)
+        return HTTPResponse(status=204)
+
+    @app.delete("/api/jobs/<job_id>")
+    @api
+    def job_delete(job_id: str) -> dict[str, Any]:
+        settings = ctx.settings()
+        with store() as s:
+            job = get_job(s, job_id)
+            return services.delete_job(s, settings, job, ctx.stop_worker)
+
     # --- публикации (US2) -----------------------------------------------------------
 
     @app.post("/api/jobs/<job_id>/prepare")
@@ -878,15 +909,49 @@ def make_app(ctx: GuiContext) -> Bottle:
                     tags=[str(t) for t in tags] if tags is not None else None,
                     publish=bool(data["publish"]) if "publish" in data else None,
                 )
+                option, at_s = data.get("cover_option"), data.get("cover_at_s")
+                if option is not None or at_s is not None:
+                    # Обложка в той же правке (редактор Reel в карточке задачи).
+                    if option is not None and not isinstance(option, int):
+                        raise ApiError(400, "Номер варианта числом", "cover_option")
+                    if at_s is not None and not isinstance(at_s, int | float):
+                        raise ApiError(400, "Момент числом секунд", "cover_at_s")
+                    entry = services.set_cover(
+                        s,
+                        job,
+                        n,
+                        option=option,
+                        at_s=float(at_s) if at_s is not None else None,
+                    )
             except ServiceError as exc:
                 status = 409 if "опубликован" in exc.message else 422
                 raise ApiError(status, exc.message, exc.field) from None
-        if not ({"hook", "text", "tags"} & data.keys()):
+        if not ({"hook", "text", "tags", "cover_option", "cover_at_s"} & data.keys()):
             return {"caption": entry.model_dump(mode="json")}  # только отметка, без пересборки
         response.status = 202
         out = spawn("caption", {"clip": n}, job_id)
         out["caption"] = entry.model_dump(mode="json")
         return out
+
+    @app.post("/api/jobs/<job_id>/clips/<n:int>/caption/preview")
+    @api
+    def clip_caption_preview(job_id: str, n: int) -> dict[str, Any]:
+        """Итоговое описание Reel по шаблону задачи для черновика правки (без сохранения)."""
+        data = body()
+        tags = data.get("tags") or []
+        if not isinstance(tags, list):
+            raise ApiError(400, "Хэштеги списком", "tags")
+        with store() as s:
+            job = get_job(s, job_id)
+            return templates.job_caption_preview(
+                s,
+                ctx.settings(),
+                job,
+                n,
+                hook=str(data.get("hook") or ""),
+                text=str(data.get("text") or ""),
+                tags=[str(t) for t in tags],
+            )
 
     @app.get("/api/jobs/<job_id>/clips/<n:int>/covers")
     @api
@@ -985,8 +1050,16 @@ def make_app(ctx: GuiContext) -> Bottle:
                 str(data.get("title") or ""),
                 int(year) if year not in (None, "") else None,
                 [str(g) for g in genres],
+                str(data.get("overview") or ""),
             )
-        return film.model_dump(mode="json")
+        out: dict[str, Any] = film.model_dump(mode="json")
+        with store() as s:
+            prepared = s.stage_is_done(job, Stage.PREPARE)
+        out["worker"] = None
+        if prepared and not busy_with(job.id):
+            # Описания с {film}, {year}, {genre}, {plot} обновятся без перекодирования.
+            out["worker"] = spawn("prepare", {"force": True}, job_id)
+        return out
 
     @app.get("/api/jobs/<job_id>/posters")
     @api
