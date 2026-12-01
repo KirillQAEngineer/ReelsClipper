@@ -1118,6 +1118,8 @@ def queue_now(pub_id: int = typer.Argument(..., metavar="PUB")) -> None:
         return
     if result.paused:
         _fail(PAUSE_TEXT, EXIT_PUBLISH)
+    if pub.id in result.busy:
+        _fail("Reel сейчас пересобирается (обрезка или баннеры), повтори через минуту.", 5)
     _fail(f"Не опубликовано: {pub.error or QUEUE_LABELS[pub.status.value]}", EXIT_STAGE)
 
 
