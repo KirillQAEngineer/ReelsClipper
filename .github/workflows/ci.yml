@@ -5,17 +5,19 @@ on:
   push:
     branches: [main]
 
+# Новый пуш в ту же ветку PR отменяет устаревший прогон (на main не отменяем).
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  SHARDS: 4
+
 jobs:
-  test:
+  lint:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-
-      - name: Install ffmpeg
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg
-
-      - name: Check ffmpeg has libass (subtitles burn-in)
-        run: ffmpeg -hide_banner -filters | grep -w ass
 
       - uses: astral-sh/setup-uv@v6
         with:
@@ -33,5 +35,65 @@ jobs:
       - name: Mypy
         run: uv run mypy src
 
-      - name: Pytest + coverage core/
-        run: uv run pytest -m "not models and not instagram and not gui" --cov=reelsclipper.core --cov-report=term-missing --cov-fail-under=80
+  test:
+    name: test (${{ matrix.shard }}/4)
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+
+      - name: Check ffmpeg has libass (subtitles burn-in)
+        run: ffmpeg -hide_banner -filters | grep -w ass
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --locked
+
+      - name: Pytest shard (xdist, coverage core/)
+        run: |
+          FILES=$(uv run python scripts/ci_shard.py "$SHARDS" $(( ${{ matrix.shard }} - 1 )))
+          echo "Файлы шарда: $FILES"
+          uv run pytest $FILES -m "not models and not instagram and not gui" \
+            -n auto --dist loadgroup \
+            --cov=reelsclipper.core --cov-report=
+          mv .coverage ".coverage.shard${{ matrix.shard }}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coverage-${{ matrix.shard }}
+          path: .coverage.shard${{ matrix.shard }}
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 1
+
+  coverage:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --locked --only-dev
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: coverage-*
+          merge-multiple: true
+
+      - name: Coverage core/ (all shards, >= 80%)
+        run: |
+          uv run --no-sync coverage combine .coverage.shard*
+          uv run --no-sync coverage report --show-missing --fail-under=80

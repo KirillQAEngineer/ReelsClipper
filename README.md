@@ -133,7 +133,7 @@ Meta вводится скрыто и хранится в Keychain; подход
 
 ```bash
 uv run ruff check . && uv run ruff format --check . && uv run mypy src
-uv run pytest -m "not models and not instagram and not gui" --cov=reelsclipper.core --cov-fail-under=80
+uv run pytest -m "not models and not instagram and not gui" -n auto --cov=reelsclipper.core --cov-fail-under=80
 uv run pytest -m gui          # smoke окна в браузере, нужен node с Playwright
 ```
 
@@ -155,13 +155,13 @@ graphify update .                    # построить граф в graphify-o
 .specify/           шаблоны, скрипты Spec Kit
 .specify/memory/constitution.md   конституция проекта
 CLAUDE.md           правила для агента
-.github/workflows/ci.yml          CI: ruff, mypy, pytest + покрытие core/
+.github/workflows/ci.yml          CI: lint, 4 параллельных шарда pytest, общее покрытие core/ (docs/ci.md)
 pyproject.toml, uv.lock           пакет reelsclipper и зависимости
 .env.example        все настройки REELSCLIPPER_* с комментариями
 src/reelsclipper/   код приложения (см. docs/architecture.md); gui/ окно (фича 003)
-scripts/            иконка приложения, замер нагрузки окна
+scripts/            иконка приложения, замер нагрузки окна, деление тестов на шарды CI
 tests/              unit, contract, integration; фикстуры ffmpeg и фейки
-docs/               архитектура, взаимодействие, CI/CD
+docs/               архитектура, взаимодействие, CI/CD (ci.md)
 specs/NNN-<фича>/   спецификации фич: spec.md, plan.md, research.md, data-model.md,
                     contracts/, quickstart.md, checklists/, tasks.md
 ```
