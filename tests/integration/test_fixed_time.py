@@ -162,11 +162,17 @@ def test_schedule_set_restores_env_when_replan_fails(
     env = tmp_path / ".env"
     env.write_text("REELSCLIPPER_PUBLISH_TIMES=18:00\n", encoding="utf-8")
 
+    calls: list[str | None] = []
+
     def boom(store: Store, settings: Settings, now: datetime) -> int:
-        raise RuntimeError("db locked")
+        calls.append(settings.schedule)
+        if settings.schedule:
+            raise RuntimeError("db locked")
+        return 0
 
     monkeypatch.setattr("reelsclipper.publisher.replan", boom)
     slots = services.parse_slots(["пн 12:00"])
     with pytest.raises(RuntimeError):
         services.schedule_set(mstore, msettings, slots, NOW, env)
     assert env.read_text(encoding="utf-8") == "REELSCLIPPER_PUBLISH_TIMES=18:00\n"
+    assert calls[-1] == msettings.schedule  # очередь разложена обратно по старым слотам

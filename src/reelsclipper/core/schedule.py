@@ -168,6 +168,8 @@ def plan_catch_up(
     которые сдвигать нельзя (строки с точным временем): сдвинутые на них не встают.
     """
     ordered = sorted(overdue, key=lambda p: (p[1], p[0]))
+    if overdue and gap <= timedelta(0):
+        raise ValueError("gap догона должен быть больше нуля")
     fixed = set(taken)
     catch_up: list[tuple[int, datetime]] = []
     at = now
