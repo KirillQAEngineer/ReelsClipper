@@ -32,6 +32,7 @@ MOVIE = {
     "original_title": "The Matrix",
     "release_date": "1999-03-31",
     "genres": [{"name": "боевик"}, {"name": "фантастика"}, {"name": "x"}, {"name": "y"}],
+    "overview": "Хакер Нео узнаёт правду о мире.",
 }
 IMAGES = {
     "posters": [
@@ -94,6 +95,7 @@ def test_search_movie_and_textless_posters(tmp_path: Path) -> None:
     assert hits[1].year is None and hits[1].thumb is None
     info = c.movie(603)
     assert info.title == "Матрица" and info.year == 1999 and len(info.genres) == 3
+    assert info.overview == "Хакер Нео узнаёт правду о мире."
     posters = c.textless_posters(603)
     assert seen[-1].url.params["include_image_language"] == "null"
     assert [p.path for p in posters] == ["/b.jpg", "/a.jpg"]  # без надписей, по оценке

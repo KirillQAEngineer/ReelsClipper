@@ -434,8 +434,11 @@ def test_templates_crud(gui: dict[str, Any]) -> None:
     cp = call(app, "POST", f"/api/templates/{tid}/copy", {})
     assert cp.status == 201 and cp.json["name"] == "Подкаст (копия)"
     assert call(app, "POST", f"/api/templates/{tid}/default").json["is_default"] is True
-    assert call(app, "DELETE", f"/api/templates/{tid}").status == 409
     assert call(app, "DELETE", f"/api/templates/{cp.json['id']}").status == 204
+    assert call(app, "DELETE", f"/api/templates/{tid}").status == 204  # основной тоже можно
+    left = call(app, "GET", "/api/templates").json["accounts"][0]["templates"]
+    assert [t["name"] for t in left] == ["Стандартный"] and left[0]["is_default"]
+    assert call(app, "DELETE", f"/api/templates/{left[0]['id']}").status == 409
     assert call(app, "GET", f"/api/templates/{cp.json['id']}").status == 404
 
 
@@ -669,3 +672,197 @@ def test_publication_progress_error_text_and_cancel(gui: dict[str, Any]) -> None
     with _store(gui) as s:
         s.update_publication(pid, status=PublicationStatus.PUBLISHING)
     assert call(app, "POST", f"/api/queue/{pid}/cancel").status == 409
+
+
+# --- доработки после приёмки 004 ---------------------------------------------------------
+
+
+def _meta_record(job: Any, index: int = 1, leaked: list[str] | None = None) -> Path:
+    """Клип и запись этапа metadata, как после фичи 001."""
+    clip = job.job_dir / "clips" / f"clip_{index:02d}_{index:08x}.mp4"
+    clip.parent.mkdir(parents=True, exist_ok=True)
+    clip.write_bytes(b"\0" * 64)
+    (job.job_dir / "source").mkdir(exist_ok=True)
+    (job.job_dir / "source" / "video.mp4").write_bytes(b"\0" * 64)
+    (job.job_dir / "source" / "info.json").write_text(
+        json.dumps({"title": "Исходный ролик", "uploader": "Канал", "id": "abc123"}), "utf-8"
+    )
+    rec = {
+        "index": index,
+        "candidate_id": "c1",
+        "file": f"clips/{clip.name}",
+        "new_metadata": {
+            "creation_time": "2026-12-01T09:00:01Z",
+            "uid": "12345678-1234-5678-1234-567812345678",
+        },
+        "metadata_check": {
+            "passed": not leaked,
+            "leaked_fields": leaked or [],
+            "tools": ["ffprobe"],
+        },
+    }
+    path = job.job_dir / "work" / "metadata" / f"clip_{index:02d}.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(rec), "utf-8")
+    return clip
+
+
+class _ProbeFF:
+    """ffprobe: у исходника теги площадки, у клипа только новые."""
+
+    def probe(self, path: Path) -> dict[str, Any]:
+        if path.name == "video.mp4":
+            return {
+                "format": {
+                    "tags": {
+                        "title": "Исходный ролик",
+                        "artist": "Канал",
+                        "encoder": "Lavf60",
+                        "creation_time": "2020-01-01T00:00:00Z",
+                    }
+                },
+                "streams": [{"tags": {"handler_name": "ISO Media file produced by Google Inc."}}],
+                "chapters": [{"tags": {"title": "Глава 1"}}],
+            }
+        return {
+            "format": {"tags": {"encoder": "Lavf61", "creation_time": "2026-12-01T09:00:01Z"}},
+            "streams": [{"tags": {"handler_name": "VideoHandler"}}],
+        }
+
+
+def test_clip_metadata_changes(gui: dict[str, Any]) -> None:
+    app, ctx = gui["app"], gui["ctx"]
+    ctx.ffmpeg_factory = _ProbeFF
+    with _store(gui) as s:
+        job = prepared_job(s, gui["settings"])
+    assert call(app, "GET", f"/api/jobs/{job.id}/clips/1/metadata").status == 404
+    _meta_record(job)
+    m = call(app, "GET", f"/api/jobs/{job.id}/clips/1/metadata").json
+    assert m["passed"] is True and m["chapters"] == {"before": 1, "after": 0}
+    states = {r["key"]: r["state"] for r in m["rows"]}
+    assert states["format:title"] == "removed" and states["format:artist"] == "removed"
+    assert states["format:encoder"] == "replaced" and states["format:creation_time"] == "replaced"
+    assert m["rows"][0]["state"] == "removed"  # убранное первым
+    assert m["counts"]["removed"] >= 3
+    assert {r["field"]: r["in_clip"] for r in m["source"]} == {
+        "title": False,
+        "id": False,
+        "uploader": False,
+    }
+    _meta_record(job, leaked=["title"])
+    leak = call(app, "GET", f"/api/jobs/{job.id}/clips/1/metadata").json
+    assert leak["passed"] is False and leak["leaked"] == ["title"]
+
+
+def test_failed_run_is_visible_and_can_be_dismissed(gui: dict[str, Any]) -> None:
+    from reelsclipper import worker
+
+    app, settings = gui["app"], gui["settings"]
+    run = worker.write(
+        settings.data_dir,
+        worker.WorkerRun(
+            id="20261201-160119-fe476f",
+            op="run",
+            args={"url": "https://youtu.be/short"},
+            status="failed",
+            exit_code=4,
+            message="Ролик слишком короткий: 2:34. Нужно от 5 минут.",
+        ),
+    )
+    worker.log_path(settings.data_dir, run.id).write_text("$ reelsclipper run\nкоротко\n", "utf-8")
+    state = call(app, "GET", "/api/state").json
+    w = next(x for x in state["workers"] if x["id"] == run.id)
+    assert w["status"] == "failed" and w["job_id"] is None
+    assert w["url"] == "https://youtu.be/short" and "короткий" in w["message"]
+    assert call(app, "DELETE", f"/api/workers/{run.id}").status == 204
+    assert worker.read(settings.data_dir, run.id) is None
+    assert not worker.log_path(settings.data_dir, run.id).exists()
+    assert call(app, "DELETE", f"/api/workers/{run.id}").status == 404
+
+
+def test_delete_job_stops_work_and_removes_everything(gui: dict[str, Any]) -> None:
+    from reelsclipper import worker
+
+    app, settings = gui["app"], gui["settings"]
+    with _store(gui) as s:
+        job = prepared_job(s, settings)
+        connect(s, NOW)
+    call(app, "POST", f"/api/jobs/{job.id}/queue")
+    live = worker.write(
+        settings.data_dir,
+        worker.WorkerRun(id="w1", op="prepare", job_id=job.id, status="running", pid=os.getpid()),
+    )
+    fresh = worker.write(
+        settings.data_dir,
+        worker.WorkerRun(
+            id="w2", op="run", args={"url": job.url}, status="running", pid=os.getpid()
+        ),
+    )
+    with _store(gui) as s:
+        pub = s.job_publications(job.id)[0]
+        s.update_publication(pub.id, status=PublicationStatus.UPLOADING)
+    busy = call(app, "DELETE", f"/api/jobs/{job.id}")
+    assert busy.status == 409 and "загружается" in busy.json["error"]
+    with _store(gui) as s:
+        s.update_publication(
+            pub.id, status=PublicationStatus.PUBLISHED, media_id="m1", published_at=NOW
+        )
+    r = call(app, "DELETE", f"/api/jobs/{job.id}")
+    assert r.status == 200 and r.json == {"deleted": job.id, "published_kept": 1}
+    assert sorted(gui["stopped"]) == [live.id, fresh.id]
+    assert not job.job_dir.exists()
+    assert call(app, "GET", f"/api/jobs/{job.id}").status == 404
+    assert worker.read(settings.data_dir, live.id) is None
+    with _store(gui) as s:
+        assert s.job_publications(job.id) == []
+    assert call(app, "DELETE", f"/api/jobs/{job.id}").status == 404
+
+
+def test_reel_editor_preview_and_one_save(gui: dict[str, Any]) -> None:
+    app = gui["app"]
+    with _store(gui) as s:
+        job = prepared_job(s, gui["settings"])
+        tid = call(
+            app,
+            "POST",
+            "/api/templates",
+            {
+                "name": "Фильмы",
+                "caption_formula": "«{film}» ({year}) {genre}\n{text}\n\n{hashtags}",
+            },
+        ).json["id"]
+        job = s.update_job(job.id, template_id=tid)
+        from reelsclipper import templates
+
+        templates.ensure_snapshot(s, gui["settings"], job)  # снимок, как при подготовке
+    _captions(job.job_dir)
+    _meta_record(job)
+    covers = job.job_dir / "publish" / "covers"
+    covers.mkdir()
+    opts = [{"k": 1, "at_s": 12.5, "source": "auto", "preview": "publish/covers/clip_01_1.jpg"}]
+    (covers / "index.json").write_text(
+        json.dumps({"1": {"key": "x", "duration_s": 30.0, "options": opts}}), "utf-8"
+    )
+    body = {"hook": "Новый хук", "text": "Мой текст", "tags": ["кино"]}
+    pv = call(app, "POST", f"/api/jobs/{job.id}/clips/1/caption/preview", body)
+    assert pv.status == 200, pv.body
+    # Не фильм: пустые места фильма и скобки вокруг них исчезают.
+    assert pv.json["caption"].startswith("Мой текст") and "#кино" in pv.json["caption"]
+    assert "()" not in pv.json["caption"] and "«»" not in pv.json["caption"]
+
+    call(app, "PUT", f"/api/jobs/{job.id}/content", {"content_type": "film"})
+    film = call(
+        app,
+        "PUT",
+        f"/api/jobs/{job.id}/film",
+        {"title": "Брат", "year": 1997, "genres": ["криминал"], "overview": "Данила в Питере."},
+    )
+    assert film.status == 200 and film.json["overview"] == "Данила в Питере."
+    pv = call(app, "POST", f"/api/jobs/{job.id}/clips/1/caption/preview", body).json
+    assert pv["caption"].startswith("«Брат» (1997) Криминал\nМой текст")
+
+    bad = call(app, "PUT", f"/api/jobs/{job.id}/clips/2/caption", {"cover_option": "x"})
+    assert bad.status == 400
+    r = call(app, "PUT", f"/api/jobs/{job.id}/clips/1/caption", {**body, "cover_option": 1})
+    assert r.status == 202 and r.json["caption"]["cover_at_s"] == 12.5
+    assert r.json["caption"]["hook"] == "Новый хук"

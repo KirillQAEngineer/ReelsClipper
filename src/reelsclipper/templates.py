@@ -354,6 +354,13 @@ SAMPLE_TEXT = (
 )
 SAMPLE_HOOK = "Главная ошибка новичков"
 SAMPLE_TAGS = ["бизнес", "деньги"]
+# Пример фильма для предпросмотра {film}, {year}, {genre}, {plot}, пока фильм не выбран.
+SAMPLE_FILM = {
+    "film": "Однажды в Голливуде",
+    "year": "2019",
+    "genre": "Комедия, драма",
+    "plot": "Актёр и его дублёр пытаются удержаться в Голливуде конца 60-х.",
+}
 PREVIEW_KEEP = 200
 SAMPLES_MAX = 30
 
@@ -404,6 +411,17 @@ def samples(store: Store, settings: Settings) -> list[dict[str, Any]]:
             if len(out) >= SAMPLES_MAX:
                 return [*out, {"sample": True}]
     return [*out, {"sample": True}]
+
+
+def job_film_values(job: Job) -> dict[str, str]:
+    """Значения мест подстановки фильма для задачи «Фильм» с подтверждённым фильмом."""
+    from reelsclipper import films
+    from reelsclipper.core.template import film_values
+    from reelsclipper.models import ContentType
+
+    if job.content_type != ContentType.FILM:
+        return {}
+    return film_values(films.load_film(job))
 
 
 def _clip_source(store: Store, job_id: str, clip: int) -> tuple[Path, str, str, list[str]]:
@@ -472,8 +490,10 @@ def preview(store: Store, settings: Settings, ffmpeg: Any, data: dict[str, Any])
     still = not (data.get("job_id") and data.get("clip") is not None)
     if not still:
         src, text, hook_raw, topic = _clip_source(store, str(data["job_id"]), int(data["clip"]))
+        film = job_film_values(store.get_job(str(data["job_id"]))) or SAMPLE_FILM
     else:
         src, text, hook_raw, topic = sample_frame(settings), SAMPLE_TEXT, SAMPLE_HOOK, SAMPLE_TAGS
+        film = SAMPLE_FILM
     if check.errors:
         return {
             "caption": "",
@@ -484,7 +504,7 @@ def preview(store: Store, settings: Settings, ffmpeg: Any, data: dict[str, Any])
             "cover": None,
         }
     hook = render_hook(body, hook_raw)
-    caption, tags = render_caption(body, text, hook, topic)
+    caption, tags = render_caption(body, text, hook, topic, film)
     at_s = (
         0.0  # образец это одна картинка
         if still
@@ -517,3 +537,34 @@ def job_cover_preview(
     src, _text, hook_raw, _tags = _clip_source(store, job.id, clip)
     snap = load_snapshot(job, settings)
     return render_cover_image(settings, ffmpeg, src, at_s, render_hook(snap, hook_raw), snap)
+
+
+def job_caption_preview(
+    store: Store,
+    settings: Settings,
+    job: Job,
+    clip: int,
+    hook: str,
+    text: str,
+    tags: list[str],
+) -> dict[str, Any]:
+    """Итоговые заголовок и описание Reel по снимку шаблона задачи (редактор Reel)."""
+    from reelsclipper.core.caption import caption_problems, normalize_hashtags
+    from reelsclipper.core.template import render_caption, render_hook
+
+    _clip_source(store, job.id, clip)  # 404, если клипа нет
+    snap = load_snapshot(job, settings)
+    final_hook = render_hook(snap, hook)
+    caption, out_tags = render_caption(
+        snap, text, final_hook, normalize_hashtags(tags), job_film_values(job)
+    )
+    return {
+        "hook": final_hook,
+        "caption": caption,
+        "hashtags": out_tags,
+        "counts": {
+            "chars": len(caption),
+            "hashtags": len(re.findall(r"(?<!\w)#\w+", caption)),
+        },
+        "problems": [{"field": "caption", "message": p} for p in caption_problems(caption)],
+    }

@@ -233,18 +233,51 @@ function renderJobList() {
   const pending = waiting.map((w) => `<div class="item"><div><div class="title">Новая задача</div>
       <div class="meta">${w.status === "waiting" ? "ждёт, пока закончится другая работа" : "проверяю ссылку и загружаю…"}</div></div>
       ${badge(w.status === "waiting" ? "waiting" : "running", w.status === "waiting" ? "ждёт очереди" : "идёт")}</div>`).join("");
-  if (!STATE.jobs.length && !waiting.length) {
+  // Запуск, упавший до создания задачи (ссылка не подошла, ролик короткий), не должен исчезать молча.
+  const failed = (STATE.workers || []).filter((w) => w.op === "run" && !w.job_id && (w.status === "failed" || w.status === "interrupted"));
+  const failedHtml = failed.map((w) => `<div class="item run-failed"><div style="min-width:0"><div class="title">Не запустилось</div>
+      <div class="meta bad-text">${h(w.message || "Ошибка запуска")}</div>${w.url ? `<div class="meta clamp">${h(w.url)}</div>` : ""}</div>
+      <div class="row" style="gap:6px"><button class="btn small link" data-log="${h(w.id)}">Подробнее</button>
+      <button class="btn small" data-forget="${h(w.id)}">Убрать</button></div></div>`).join("");
+  if (!STATE.jobs.length && !waiting.length && !failed.length) {
     box.innerHTML = `<div class="empty"><b>Задач пока нет</b>Вставь ссылку на длинный ролик, и приложение нарежет 5–10 Reels.</div>`;
     return;
   }
-  box.innerHTML = pending + STATE.jobs.map((j) => `
+  box.innerHTML = failedHtml + pending + STATE.jobs.map((j) => `
     <div class="item" data-id="${h(j.id)}">
       <div style="min-width:0"><div class="title">${h(j.title)}</div><div class="meta">${h(jobLine(j))}</div></div>
-      <div>${badge(j.status, j.status_label)}</div>
+      <div class="row" style="gap:8px">${badge(j.status, j.status_label)}<button class="btn small link icon-del" title="Удалить задачу" data-del="${h(j.id)}">Удалить</button></div>
       ${j.progress ? `<div style="grid-column:1/-1">${progressBar(j.progress)}</div>` : ""}
     </div>`).join("");
   box.querySelectorAll(".item[data-id]").forEach((el) => {
     el.onclick = () => { location.hash = `#/jobs/${el.dataset.id}`; };
+  });
+  box.querySelectorAll("[data-del]").forEach((el) => {
+    el.onclick = (ev) => {
+      ev.stopPropagation();
+      const j = STATE.jobs.find((x) => x.id === el.dataset.del);
+      if (j) deleteJob(j);
+    };
+  });
+  box.querySelectorAll("[data-log]").forEach((el) => { el.onclick = () => showLog(el.dataset.log); });
+  box.querySelectorAll("[data-forget]").forEach((el) => {
+    el.onclick = async () => {
+      try { await api(`/api/workers/${encodeURIComponent(el.dataset.forget)}`, { method: "DELETE" }); await poll(); } catch (e) { fail(e); }
+    };
+  });
+}
+
+function deleteJob(j, after) {
+  const live = j.status === "running";
+  const pub = j.published ? ` Выложенные Reels (${j.published}) останутся в Instagram.` : "";
+  const text = `${live ? "Задача сейчас идёт: работа будет остановлена. " : ""}Удалить «${j.title}» вместе с клипами и Reels из плана?${pub}`;
+  confirmBox(text, "Удалить", async () => {
+    try {
+      await api(`/api/jobs/${encodeURIComponent(j.id)}`, { method: "DELETE" });
+      toast("Задача удалена");
+      await poll();
+      if (after) after();
+    } catch (e) { fail(e); }
   });
 }
 
@@ -322,14 +355,15 @@ function renderJob(job) {
           <div class="thumb" style="background-image:url('${h(c.thumb)}')" data-play="${h(c.url)}">
             <span class="num">${h(c.index)}</span><span class="dur">${h(fmtDur(c.duration_s))}</span><span class="play"></span>
           </div>
-          <div class="body"><div><span class="score">${h(c.score ?? "—")}</span> <span class="muted">оценка</span></div>
+          <div class="body"><div class="row"><span><span class="score">${h(c.score ?? "—")}</span> <span class="muted">оценка</span></span><span class="spacer"></span>
+            <button class="btn small link" data-meta="${h(c.index)}">Метаданные</button></div>
           <div class="clamp muted">${h(c.reason || "")}</div></div>
         </div>`).join("")}</div>`
     : `<div class="muted">${running ? "Клипы появятся после нарезки." : "Клипов нет."}</div>`;
 
   render(`
     <div class="row"><a href="#/jobs" class="btn link">← Задачи</a></div>
-    <div class="row" style="margin:6px 0 2px"><h1 style="margin:0;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${h(job.title)}</h1>${badge(job.status, job.status_label)}</div>
+    <div class="row" style="margin:6px 0 2px"><h1 style="margin:0;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${h(job.title)}</h1>${badge(job.status, job.status_label)}<button class="btn small link danger" data-act="delete-job">Удалить</button></div>
     <div class="muted small"><a href="${h(job.url)}" target="_blank" rel="noreferrer">${h(job.url)}</a>${job.duration_s ? ` · ${h(fmtDur(job.duration_s))}` : ""} · ${h(job.created_local)}</div>
     ${stepsHtml(job)}
     ${status}
@@ -351,7 +385,7 @@ function publishBlock(job, running) {
       const pub = r.publication;
       const pick = pub ? "" : `<label class="pub-pick" title="Публиковать"><input type="checkbox" data-pub="${h(r.index)}" ${r.publish ? "checked" : ""} ${running ? "disabled" : ""}><span>Публиковать</span></label>`;
       return `<div class="reel ${!pub && !r.publish ? "off" : ""}">
-        <div class="thumb" style="background-image:url('${h(r.cover)}')" data-play="${h(r.url)}"><span class="num">${h(r.index)}</span><span class="play"></span></div>
+        <div class="thumb reel-cover" style="background-image:url('${h(r.cover)}')" data-play="${h(r.url)}" title="Обложка Reel, нажми чтобы посмотреть"><span class="num">${h(r.index)}</span><span class="play"></span></div>
         <div style="min-width:0;display:flex;flex-direction:column;gap:4px">
           ${pick}
           <div class="hook">${r.hook ? h(r.hook) : `<span class="muted">без заголовка</span>`}</div>
@@ -359,7 +393,7 @@ function publishBlock(job, running) {
           <div class="tags">${r.hashtags.map((t) => "#" + h(t)).join(" ")}</div>
           <div class="row small muted"><span>${h(src)}${r.has_subtitles ? " · субтитры" : ""}</span><span class="spacer"></span>
             ${pub ? badge(pub.status, pub.status_label) : ""}
-            ${!pub || pub.status !== "published" ? `<button class="btn small" data-act="cover" data-index="${h(r.index)}" ${running ? "disabled" : ""}>Обложка</button><button class="btn small" data-act="edit" data-index="${h(r.index)}" ${running ? "disabled" : ""}>Изменить</button>` : (pub.permalink ? `<a href="${h(pub.permalink)}" target="_blank" rel="noreferrer">Reel</a>` : "")}
+            ${!pub || pub.status !== "published" ? `<button class="btn small" data-act="edit" data-index="${h(r.index)}" ${running ? "disabled" : ""}>Редактировать</button>` : (pub.permalink ? `<a href="${h(pub.permalink)}" target="_blank" rel="noreferrer">Reel</a>` : "")}
           </div>
         </div></div>`;
     }).join("");
@@ -410,8 +444,10 @@ function templateLine(job, running) {
 function bindJob(job) {
   main.querySelectorAll("[data-play]").forEach((el) => { el.onclick = () => playVideo(el.dataset.play); });
   main.querySelectorAll('[data-act="log"]').forEach((el) => { el.onclick = () => showLog(el.dataset.worker); });
+  main.querySelectorAll("[data-meta]").forEach((el) => { el.onclick = () => showMetadata(job, Number(el.dataset.meta)); });
   const act = (name, fn) => main.querySelectorAll(`[data-act="${name}"]`).forEach((el) => { el.onclick = fn; });
   act("resume", () => action(`/api/jobs/${job.id}/resume`, "Продолжаю задачу"));
+  act("delete-job", () => deleteJob({ ...job, status: running ? "running" : job.status }, () => { location.hash = "#/jobs"; }));
   act("reveal", () => api(`/api/jobs/${job.id}/reveal`, { method: "POST" }).catch(fail));
   act("prepare", () => action(`/api/jobs/${job.id}/prepare`, "Готовлю к публикации"));
   const setPublish = (index, on) => api(`/api/jobs/${job.id}/clips/${index}/caption`, { method: "PUT", body: { publish: on } });
@@ -437,10 +473,7 @@ function bindJob(job) {
     } catch (e) { fail(e); }
   });
   main.querySelectorAll('[data-act="edit"]').forEach((el) => {
-    el.onclick = () => editCaption(job, Number(el.dataset.index));
-  });
-  main.querySelectorAll('[data-act="cover"]').forEach((el) => {
-    el.onclick = () => chooseCover(job, Number(el.dataset.index));
+    el.onclick = () => editReel(job, Number(el.dataset.index));
   });
   act("content", async (ev) => {
     try {
@@ -461,6 +494,33 @@ function bindJob(job) {
   });
 }
 
+async function showMetadata(job, index) {
+  let m;
+  try { m = await api(`/api/jobs/${job.id}/clips/${index}/metadata`); } catch (e) { return fail(e); }
+  const cell = (v) => (v == null || v === "" ? `<span class="muted">—</span>` : h(v));
+  const changed = m.rows.filter((r) => r.state !== "same");
+  const same = m.rows.filter((r) => r.state === "same");
+  const row = (r) => `<tr class="st-${r.state}"><td>${h(r.label)}</td><td>${cell(r.before)}</td><td>${cell(r.after)}</td><td><span class="mstate ${r.state}">${h(r.state_label)}</span></td></tr>`;
+  const src = m.source.map((r) => `<tr><td>${h(r.label)}</td><td colspan="2">${h(r.value)}</td><td><span class="mstate ${r.in_clip ? "leak" : "removed"}">${r.in_clip ? "найдено в клипе" : "нет в клипе"}</span></td></tr>`).join("");
+  const verdict = m.passed
+    ? `<div class="alert ok"><span class="msg">Исходных данных в клипе нет. Убрано: ${m.counts.removed}, заменено: ${m.counts.replaced}, добавлено: ${m.counts.added}. Проверено: ${h(m.tools.join(", ") || "ffprobe")}.</span></div>`
+    : `<div class="alert bad"><span class="msg">В клипе остались исходные данные: ${h(m.leaked.join(", "))}</span></div>`;
+  openModal(`<h2 style="margin-top:0">Метаданные клипа ${index}</h2>${verdict}
+    <div class="meta-scroll"><table class="meta-table">
+      <thead><tr><th>Поле</th><th>Было в ролике</th><th>Стало в клипе</th><th></th></tr></thead>
+      <tbody>${changed.map(row).join("") || `<tr><td colspan="4" class="muted">Теги файла не менялись</td></tr>`}
+      ${m.cover_art.before ? `<tr><td>Картинка в файле</td><td>есть</td><td>${m.cover_art.after ? "есть" : "нет"}</td><td><span class="mstate ${m.cover_art.after ? "leak" : "removed"}">${m.cover_art.after ? "осталась" : "убрано"}</span></td></tr>` : ""}
+      ${m.chapters.before ? `<tr><td>Главы</td><td>${m.chapters.before}</td><td>${m.chapters.after}</td><td><span class="mstate ${m.chapters.after ? "leak" : "removed"}">${m.chapters.after ? "остались" : "убрано"}</span></td></tr>` : ""}
+      </tbody>
+      ${src ? `<tbody><tr><th colspan="4">Данные ролика с площадки</th></tr>${src}</tbody>` : ""}
+      ${same.length ? `<tbody class="same" hidden><tr><th colspan="4">Без изменений</th></tr>${same.map(row).join("")}</tbody>` : ""}
+    </table></div>
+    <div class="row" style="margin-top:12px">${same.length ? `<button class="btn small link" data-act="same">Показать без изменений (${same.length})</button>` : ""}<span class="spacer"></span><button class="btn" data-act="close">Закрыть</button></div>`, "wide");
+  modal.querySelector('[data-act="close"]').onclick = closeModal;
+  const sameBtn = modal.querySelector('[data-act="same"]');
+  if (sameBtn) sameBtn.onclick = () => { const b = modal.querySelector("tbody.same"); b.hidden = !b.hidden; };
+}
+
 async function action(path, okText, body = {}) {
   try {
     await api(path, { method: "POST", body });
@@ -472,101 +532,128 @@ async function action(path, okText, body = {}) {
 
 function wordCount(s) { return s.trim().split(/\s+/).filter(Boolean).length; }
 
-function editCaption(job, index) {
+
+// --- Редактор Reel: обложка, заголовок, описание, хэштеги, публикация (фича 004) ------
+
+async function editReel(job, index) {
   const r = job.reels.find((x) => x.index === index);
+  let covers = { options: [], selected_at_s: null, duration_s: r.duration_s };
+  try { covers = await api(`/api/jobs/${job.id}/clips/${index}/covers`); } catch (e) { /* без вариантов */ }
+  const dur = covers.duration_s || r.duration_s || 30;
+  const sel = covers.selected_at_s;
+  const isSel = (o) => (o.source === "template" ? sel === null : sel !== null && Math.abs(o.at_s - sel) < 0.05);
+  const manual = sel !== null && !covers.options.some(isSel);
+  const film = job.content_type === "film" && job.film && job.film.poster !== null;
   editing = true;
-  openModal(`<h2 style="margin-top:0">Клип ${index}</h2>
-    <form id="cap" autocomplete="off">
-      <label class="field"><span>Заголовок на обложке (необязательно, до 6 слов)</span><input type="text" name="hook" value="${h(r.hook)}"><div class="field-error" data-for="hook"></div></label>
-      <label class="field"><span>Описание</span><textarea name="text" rows="4">${h(r.text)}</textarea><div class="field-error" data-for="text"></div></label>
-      <label class="field"><span>Хэштеги через пробел или запятую</span><input type="text" name="tags" value="${h(r.hashtags.map((t) => "#" + t).join(" "))}"><div class="field-error" data-for="tags"></div></label>
-      <div class="row"><span class="muted small">Пересоберётся только этот клип.</span><span class="spacer"></span>
-        <button class="btn" type="button" data-act="cancel">Отмена</button><button class="btn primary" type="submit">Сохранить</button></div>
-    </form>`);
-  const form = modal.querySelector("#cap");
+  openModal(`<h2 style="margin-top:0">Reel ${index}</h2>
+    <div class="reel-editor">
+      <div class="re-side">
+        <div class="phone re-phone"><img id="re-cover" src="${h(r.cover)}" alt="Обложка"><div class="pv-wait" id="re-wait" hidden>…</div></div>
+        <button class="btn small" type="button" data-act="play" style="margin-top:8px;width:100%">Смотреть Reel</button>
+        ${film ? `<div class="muted small" style="margin-top:8px">Обложка из постера фильма. Сменить постер можно кнопкой «Постер» над списком.</div>` : ""}
+      </div>
+      <form id="re-form" autocomplete="off" class="re-main">
+        <label class="pub-pick"><input type="checkbox" name="publish" ${r.publish ? "checked" : ""}><span>Публиковать (в очередь попадут только отмеченные)</span></label>
+        <label class="field"><span>Заголовок на обложке (необязательно, до 6 слов)</span><input type="text" name="hook" value="${h(r.hook)}"><div class="field-error" data-for="hook"></div></label>
+        <label class="field"><span>Текст клипа (подставляется в {text})</span><textarea name="text" rows="4">${h(r.text)}</textarea><div class="field-error" data-for="text"></div></label>
+        <label class="field"><span>Хэштеги клипа через пробел или запятую</span><input type="text" name="tags" value="${h(r.hashtags.map((t) => "#" + t).join(" "))}"><div class="field-error" data-for="tags"></div></label>
+        <div class="card pv-caption re-caption"><div class="small muted" style="margin-bottom:4px">Так будет в Instagram</div>
+          <div class="small" id="re-text"></div><div class="row small muted" style="margin-top:6px"><span id="re-count"></span></div><div id="re-problems"></div></div>
+        ${film ? "" : `<h3>Обложка</h3>
+        ${covers.options.length ? `<div class="cover-grid re-covers">${covers.options.map((o) => `
+          <button type="button" class="cover-opt ${isSel(o) && !manual ? "on" : ""}" data-k="${o.k}" data-at="${o.at_s}">
+            <img src="${h(o.preview)}" alt=""><span>${o.source === "template" ? "Из шаблона" : "Вариант " + o.k} · ${o.at_s.toFixed(1)} с</span>
+          </button>`).join("")}</div>` : `<div class="muted small">Вариантов пока нет: подготовь задачу ещё раз.</div>`}
+        <div class="row small" style="gap:10px;margin-top:10px"><span>Свой момент</span>
+          <input type="range" id="re-at" min="0" max="${Math.max(0, dur - 0.1).toFixed(1)}" step="0.1" value="${manual ? sel : 0}" style="flex:1">
+          <b id="re-at-val">${(manual ? sel : 0).toFixed(1)} с</b></div>
+        <div class="muted small">Кадр позже заголовка встанет стоп-кадром на 0,5 с в начало Reel.</div>`}
+        <div class="row" style="margin-top:14px"><span class="muted small">Пересоберётся только этот Reel.</span><span class="spacer"></span>
+          <button class="btn" type="button" data-act="cancel">Отмена</button><button class="btn primary" type="submit">Сохранить</button></div>
+      </form>
+    </div>`, "wide re-box");
+  const form = modal.querySelector("#re-form");
+  const img = modal.querySelector("#re-cover");
+  let cover = null; // {cover_option} или {cover_at_s}, если обложку меняли
   const setErr = (field, msg) => {
     form.querySelectorAll(".field-error").forEach((el) => { el.textContent = el.dataset.for === field ? msg : ""; });
     form.querySelectorAll("input,textarea").forEach((el) => el.classList.toggle("invalid", el.name === field));
   };
-  const hook = form.elements.hook;
-  hook.oninput = () => setErr(wordCount(hook.value) > 6 ? "hook" : null, wordCount(hook.value) > 6 ? `Слов: ${wordCount(hook.value)}, можно до 6` : "");
+  const tagsOf = () => form.elements.tags.value.split(/[\s,]+/).map((t) => t.replace(/^#/, "")).filter(Boolean);
+  let ptimer = null;
+  let pseq = 0;
+  const preview = async () => {
+    const seq = ++pseq;
+    try {
+      const res = await api(`/api/jobs/${job.id}/clips/${index}/caption/preview`, { method: "POST", body: { hook: form.elements.hook.value.trim(), text: form.elements.text.value.trim(), tags: tagsOf() } });
+      if (seq !== pseq) return;
+      modal.querySelector("#re-text").innerHTML = h(res.caption).replace(/(^|\s)(#[\wа-яё]+)/giu, '$1<span class="tag">$2</span>').replace(/\n/g, "<br>");
+      const over = res.counts.chars > 2200 || res.counts.hashtags > 30;
+      modal.querySelector("#re-count").innerHTML = `<span style="${over ? "color:var(--bad)" : ""}">${res.counts.chars} / 2200 · ${res.counts.hashtags} / 30 #</span>`;
+      modal.querySelector("#re-problems").innerHTML = res.problems.map((p) => `<div class="field-error">${h(p.message)}</div>`).join("");
+    } catch (e) { /* предпросмотр не обязателен */ }
+  };
+  const schedule = () => { clearTimeout(ptimer); ptimer = setTimeout(preview, 300); };
+  form.querySelectorAll('input[type="text"],textarea').forEach((el) => { el.oninput = () => {
+    if (el.name === "hook") setErr(wordCount(el.value) > 6 ? "hook" : null, wordCount(el.value) > 6 ? `Слов: ${wordCount(el.value)}, можно до 6` : "");
+    schedule();
+  }; });
+  preview();
+  modal.querySelectorAll(".cover-opt").forEach((el) => {
+    el.onclick = () => {
+      modal.querySelectorAll(".cover-opt").forEach((x) => x.classList.toggle("on", x === el));
+      cover = { cover_option: Number(el.dataset.k) };
+      img.src = el.querySelector("img").src;
+    };
+  });
+  const range = modal.querySelector("#re-at");
+  if (range) {
+    let timer = null;
+    range.oninput = () => {
+      modal.querySelector("#re-at-val").textContent = `${Number(range.value).toFixed(1)} с`;
+      modal.querySelectorAll(".cover-opt").forEach((x) => x.classList.remove("on"));
+      cover = { cover_at_s: Number(range.value) };
+      clearTimeout(timer);
+      timer = setTimeout(async () => {
+        modal.querySelector("#re-wait").hidden = false;
+        try {
+          const res = await api(`/api/jobs/${job.id}/clips/${index}/cover/preview`, { method: "POST", body: { at_s: Number(range.value) } });
+          img.src = res.cover;
+        } catch (e) { /* кадр не обязателен */ }
+        modal.querySelector("#re-wait").hidden = true;
+      }, 250);
+    };
+  }
+  modal.querySelector('[data-act="play"]').onclick = (ev) => {
+    const box = modal.querySelector(".re-phone");
+    const v = box.querySelector("video");
+    if (v) { v.remove(); img.hidden = false; ev.currentTarget.textContent = "Смотреть Reel"; return; }
+    img.hidden = true;
+    box.insertAdjacentHTML("afterbegin", `<video src="${h(r.url)}" controls autoplay playsinline style="width:100%;height:100%;object-fit:cover"></video>`);
+    ev.currentTarget.textContent = "Показать обложку";
+  };
   form.querySelector('[data-act="cancel"]').onclick = () => { editing = false; closeModal(); };
   form.onsubmit = async (ev) => {
     ev.preventDefault();
-    if (wordCount(hook.value) > 6) return;
-    const tags = form.elements.tags.value.split(/[\s,]+/).map((t) => t.replace(/^#/, "")).filter(Boolean);
+    if (wordCount(form.elements.hook.value) > 6) return;
+    const tags = tagsOf();
+    const hook = form.elements.hook.value.trim();
+    const text = form.elements.text.value.trim();
+    const textChanged = hook !== (r.hook || "") || text !== (r.text || "") || tags.join(" ") !== r.hashtags.join(" ");
+    const body = { publish: form.elements.publish.checked };
+    if (textChanged) Object.assign(body, { hook, text, tags });
+    if (cover) Object.assign(body, cover);
     try {
-      await api(`/api/jobs/${job.id}/clips/${index}/caption`, {
-        method: "PUT", body: { hook: hook.value.trim(), text: form.elements.text.value.trim(), tags },
-      });
+      const res = await api(`/api/jobs/${job.id}/clips/${index}/caption`, { method: "PUT", body });
       editing = false;
       closeModal();
-      toast("Сохранено, клип пересобирается");
+      toast(res.worker ? "Сохранено, Reel пересобирается" : "Сохранено");
       await poll();
       refreshJob(job.id, true);
     } catch (e) {
       if (e.field) setErr(e.field === "hashtags" ? "tags" : e.field, e.message); else fail(e);
     }
   };
-}
-
-// --- Обложка Reel (фича 004, US7) ----------------------------------------------------
-
-async function chooseCover(job, index) {
-  let data;
-  try { data = await api(`/api/jobs/${job.id}/clips/${index}/covers`); } catch (e) { fail(e); return; }
-  const r = job.reels.find((x) => x.index === index);
-  const dur = data.duration_s || r.duration_s || 30;
-  const sel = data.selected_at_s;
-  const isSel = (o) => (o.source === "template" ? sel === null : sel !== null && Math.abs(o.at_s - sel) < 0.05);
-  const manual = sel !== null && !data.options.some(isSel);
-  editing = true;
-  openModal(`<h2 style="margin-top:0">Обложка клипа ${index}</h2>
-    ${data.options.length ? "" : `<div class="muted">Вариантов пока нет: подготовь задачу ещё раз.</div>`}
-    <div class="cover-grid">${data.options.map((o) => `
-      <button type="button" class="cover-opt ${isSel(o) ? "on" : ""}" data-k="${o.k}">
-        <img src="${h(o.preview)}" alt="">
-        <span>${o.source === "template" ? "Из шаблона" : "Вариант " + o.k} · ${o.at_s.toFixed(1)} с</span>
-      </button>`).join("")}
-    </div>
-    <h3>Свой момент</h3>
-    <div class="row cover-own">
-      <div class="phone small-phone"><img id="own-img" alt=""></div>
-      <div style="flex:1;min-width:0">
-        <input type="range" id="own-at" min="0" max="${Math.max(0, dur - 0.1).toFixed(1)}" step="0.1" value="${manual ? sel : 0}" style="width:100%">
-        <div class="row small"><b id="own-val">${(manual ? sel : 0).toFixed(1)} с</b><span class="spacer"></span><button class="btn small primary" data-act="own">Взять этот кадр</button></div>
-        <div class="muted small" style="margin-top:8px">Кадр позже заголовка встанет стоп-кадром на 0,5 с в начало Reel.</div>
-      </div>
-    </div>
-    <div class="row" style="margin-top:14px"><span class="spacer"></span><button class="btn" data-act="close">Закрыть</button></div>`, "wide");
-  const done = async (payload) => {
-    try {
-      await api(`/api/jobs/${job.id}/clips/${index}/cover`, { method: "POST", body: payload });
-      editing = false;
-      closeModal();
-      toast("Обложка выбрана, клип пересобирается");
-      await poll();
-      refreshJob(job.id, true);
-    } catch (e) { fail(e); }
-  };
-  modal.querySelectorAll(".cover-opt").forEach((el) => { el.onclick = () => done({ option: Number(el.dataset.k) }); });
-  modal.querySelector('[data-act="close"]').onclick = () => { editing = false; closeModal(); };
-  const range = modal.querySelector("#own-at");
-  const img = modal.querySelector("#own-img");
-  let timer = null;
-  const load = async () => {
-    try {
-      const res = await api(`/api/jobs/${job.id}/clips/${index}/cover/preview`, { method: "POST", body: { at_s: Number(range.value) } });
-      img.src = res.cover;
-    } catch (e) { /* кадр не обязателен */ }
-  };
-  range.oninput = () => {
-    modal.querySelector("#own-val").textContent = `${Number(range.value).toFixed(1)} с`;
-    clearTimeout(timer);
-    timer = setTimeout(load, 250);
-  };
-  modal.querySelector('[data-act="own"]').onclick = () => done({ at_s: Number(range.value) });
-  load();
 }
 
 // --- Фильм и постер (фича 004, US8) --------------------------------------------------
@@ -584,6 +671,7 @@ function chooseFilm(job) {
           <label class="field" style="width:120px"><span>Год</span><input type="number" name="year" min="1888" max="2100" value="${h(job.film && job.film.year ? job.film.year : "")}"><div class="field-error" data-for="year"></div></label>
           <label class="field" style="flex:1"><span>Жанры через запятую</span><input type="text" name="genres" value="${h(job.film ? job.film.genres.join(", ") : "")}"></label>
         </div>
+        <label class="field"><span>Описание фильма (для {plot})</span><textarea name="overview" rows="3">${h(job.film ? job.film.overview || "" : "")}</textarea></label>
         <div class="row"><span class="spacer"></span><button class="btn primary">Сохранить</button></div>
       </form></details>
     <div class="row" style="margin-top:12px"><span class="spacer"></span><button class="btn" data-act="close">Закрыть</button></div>`, "wide");
@@ -621,7 +709,8 @@ function chooseFilm(job) {
     try {
       await api(`/api/jobs/${job.id}/film`, { method: "PUT", body: {
         title: manual.elements.title.value.trim(), year: year ? Number(year) : null,
-        genres: manual.elements.genres.value.split(",").map((g) => g.trim()).filter(Boolean) } });
+        genres: manual.elements.genres.value.split(",").map((g) => g.trim()).filter(Boolean),
+        overview: manual.elements.overview.value.trim() } });
       toast("Фильм сохранён");
       done();
     } catch (e) {
@@ -1080,7 +1169,8 @@ async function viewTemplates(selected) {
       <aside class="card tpl-list">
         <div class="muted small" style="margin-bottom:6px">${h(title)}</div>
         ${items.map((t) => `<a class="tpl-item ${TPL.current && t.id === TPL.current.id ? "active" : ""}" href="#/templates/${t.id}">
-          <span>${h(t.name)}</span>${t.is_default ? `<span class="badge done chip">основной</span>` : ""}${t.broken ? `<span class="badge failed">повреждён</span>` : ""}</a>`).join("")}
+          <span>${h(t.name)}</span>${t.is_default ? `<span class="badge done chip">основной</span>` : ""}${t.broken ? `<span class="badge failed">повреждён</span>` : ""}
+          ${items.length > 1 ? `<button type="button" class="tpl-del" title="Удалить шаблон" data-tdel="${t.id}">×</button>` : ""}</a>`).join("")}
         <button class="btn small" id="tpl-new" style="margin-top:8px">+ Новый шаблон</button>
         ${others.map((a) => `<div class="muted small" style="margin-top:14px">Другие аккаунты: ${h(a.key)}</div>
           ${a.templates.map((t) => `<div class="tpl-item muted">${h(t.name)}</div>`).join("")}`).join("")}
@@ -1089,6 +1179,14 @@ async function viewTemplates(selected) {
       <section class="tpl-preview" id="tpl-preview"></section>
     </div>`);
   document.getElementById("tpl-new").onclick = () => newTemplate();
+  document.querySelectorAll("[data-tdel]").forEach((b) => {
+    b.onclick = (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const t = items.find((x) => String(x.id) === b.dataset.tdel);
+      if (t) deleteTemplate(t, items);
+    };
+  });
   if (!TPL.current) {
     document.getElementById("tpl-edit").innerHTML = `<div class="empty"><b>Шаблон повреждён</b>Выбери другой или создай новый.</div>`;
     return;
@@ -1096,6 +1194,19 @@ async function viewTemplates(selected) {
   renderEditor();
   renderPreviewShell();
   schedulePreview(0);
+}
+
+function deleteTemplate(t, items) {
+  const heir = items.filter((x) => x.id !== t.id).sort((a, b) => a.id - b.id)[0];
+  const note = t.is_default && heir ? ` Основным станет «${heir.name}».` : "";
+  confirmBox(`Удалить шаблон «${t.name}»? Задачи с ним перейдут на основной.${note}`, "Удалить", async () => {
+    try {
+      await api(`/api/templates/${t.id}`, { method: "DELETE" });
+      editing = false;
+      toast("Шаблон удалён");
+      if (location.hash === "#/templates") viewTemplates(); else location.hash = "#/templates";
+    } catch (e) { fail(e); }
+  });
 }
 
 async function newTemplate() {
@@ -1118,6 +1229,12 @@ function renderEditor() {
         <button type="button" class="btn small" data-ins="{hook}">{hook}</button>
         <button type="button" class="btn small" data-ins="{hashtags}">{hashtags}</button>
         <span class="muted">текст клипа · заголовок · хэштеги</span></div>
+      <div class="row small" style="gap:6px;margin-top:6px">
+        <button type="button" class="btn small" data-ins="{film}">{film}</button>
+        <button type="button" class="btn small" data-ins="{year}">{year}</button>
+        <button type="button" class="btn small" data-ins="{genre}">{genre}</button>
+        <button type="button" class="btn small" data-ins="{plot}">{plot}</button>
+        <span class="muted">фильм: название · год · жанр · описание</span></div>
       <div class="field-error" data-for="caption_formula"></div></label>
     <label class="field"><span>Постоянные хэштеги</span><input type="text" name="hashtags" value="${h(tagsText(d.hashtags))}"><div class="field-error" data-for="hashtags"></div></label>
     <label class="field"><span>Заголовок на обложке (пусто = без заголовка)</span><input type="text" name="hook_formula" value="${h(d.hook_formula)}" placeholder="{hook}"><div class="field-error" data-for="hook_formula"></div></label>
@@ -1138,7 +1255,7 @@ function renderEditor() {
     <div class="row" style="margin-top:14px;gap:8px">
       ${TPL.current.is_default ? `<span class="muted small">Основной шаблон</span>` : `<button type="button" class="btn small" data-act="default">Сделать основным</button>`}
       <button type="button" class="btn small" data-act="copy">Копировать</button>
-      ${TPL.current.is_default ? "" : `<button type="button" class="btn small link danger" data-act="delete">Удалить</button>`}
+      ${TPL.list.accounts.find((a) => a.current)?.templates.length > 1 || (TPL.list.accounts[0]?.templates.length > 1) ? `<button type="button" class="btn small link danger" data-act="delete">Удалить</button>` : ""}
       <span class="spacer"></span><button class="btn primary">Сохранить</button>
     </div></form>`;
   const form = document.getElementById("tpl-form");
@@ -1184,9 +1301,10 @@ function renderEditor() {
   act("copy", async () => {
     try { const t = await api(`/api/templates/${TPL.current.id}/copy`, { method: "POST" }); location.hash = `#/templates/${t.id}`; } catch (e) { fail(e); }
   });
-  act("delete", () => confirmBox(`Удалить шаблон «${TPL.current.name}»? Задачи с ним перейдут на основной.`, "Удалить", async () => {
-    try { await api(`/api/templates/${TPL.current.id}`, { method: "DELETE" }); toast("Шаблон удалён"); location.hash = "#/templates"; } catch (e) { fail(e); }
-  }));
+  act("delete", () => {
+    const acc = TPL.list.accounts.find((a) => a.current) || TPL.list.accounts[0];
+    deleteTemplate(TPL.current, acc.templates);
+  });
   form.onsubmit = async (ev) => {
     ev.preventDefault();
     form.querySelectorAll(".field-error").forEach((el) => { el.textContent = ""; });

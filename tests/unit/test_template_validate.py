@@ -70,3 +70,11 @@ def test_empty_hook_formula_ok() -> None:
 def test_contrast() -> None:
     assert contrast("#FFFFFF", "#000000") == pytest.approx(21.0)
     assert contrast("#777777", "#777777") == pytest.approx(1.0)
+
+
+def test_film_placeholders_warn_but_save() -> None:
+    from reelsclipper.core.template import validate_template
+    from reelsclipper.models import TemplateBody
+
+    check = validate_template(TemplateBody(caption_formula="{film} {year} {genre} {plot} {text}"))
+    assert check.ok and any("{film}" in w.message for w in check.warnings)

@@ -313,6 +313,13 @@ class Store:
         ).fetchall()
         return [self._job(r) for r in rows]
 
+    def delete_job(self, job_id: str) -> None:
+        """Удаляет задачу; этапы и публикации уходят каскадом (папку чистит вызывающий)."""
+        with self._tx() as c:
+            cur = c.execute("DELETE FROM jobs WHERE id = ?", (job_id,))
+        if cur.rowcount == 0:
+            raise JobNotFound(f"Задача не найдена: {job_id}")
+
     def update_job(self, job_id: str, **fields: Any) -> Job:
         """Меняет поля задачи; смена ``status`` проверяется по таблице переходов."""
         job = self.get_job(job_id)
@@ -595,14 +602,22 @@ class Store:
         return self.get_template(template_id)
 
     def delete_template(self, template_id: int) -> None:
-        row = self._row("SELECT is_default FROM templates WHERE id = ?", template_id)
+        """Удаляет шаблон; у основного основным становится самый старый из оставшихся."""
+        row = self._row("SELECT is_default, account_key FROM templates WHERE id = ?", template_id)
         if row is None:
             raise TemplateNotFound(f"Шаблон не найден: {template_id}")
-        if row["is_default"]:
-            raise TemplateConflict("Основной шаблон удалить нельзя: сначала сделай основным другой")
+        heir = self._row(
+            "SELECT id FROM templates WHERE account_key = ? AND id != ? ORDER BY id LIMIT 1",
+            row["account_key"],
+            template_id,
+        )
+        if heir is None:
+            raise TemplateConflict("Это единственный шаблон аккаунта: сначала создай другой")
         with self._tx() as c:
             c.execute("DELETE FROM templates WHERE id = ?", (template_id,))
             c.execute("UPDATE jobs SET template_id = NULL WHERE template_id = ?", (template_id,))
+            if row["is_default"]:
+                c.execute("UPDATE templates SET is_default = 1 WHERE id = ?", (heir["id"],))
 
     def template_job_counts(self) -> dict[int, int]:
         rows = self._conn.execute(

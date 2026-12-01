@@ -64,10 +64,12 @@ def test_crud_and_single_default(store: Store) -> None:
     assert [t.name for t in store.list_templates("default") if t.is_default] == ["B"]
     c = store.save_template(PublicationTemplate(name="C", is_default=True))
     assert store.default_template("default") == c
-    with pytest.raises(TemplateConflict):
-        store.delete_template(c.id or 0)
+    store.delete_template(c.id or 0)  # основной уходит, основным становится самый старый
+    assert store.default_template("default") == store.get_template(a.id or 0)
     store.delete_template(a.id or 0)
-    assert {t.name for t in store.list_templates("default")} == {"B", "C"}
+    assert [t.name for t in store.list_templates("default") if t.is_default] == ["B"]
+    with pytest.raises(TemplateConflict):  # единственный шаблон аккаунта
+        store.delete_template(b.id or 0)
 
 
 def test_version_grows_only_on_body_change(store: Store) -> None:

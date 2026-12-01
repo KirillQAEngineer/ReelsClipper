@@ -758,6 +758,7 @@ class FilmInfo(_Model):
     original_title: str | None = None
     year: int | None = Field(default=None, ge=1888, le=2100)
     genres: list[str] = Field(default_factory=list, max_length=3)
+    overview: str = Field(default="", max_length=1000)  # описание фильма для {plot}
     poster: int | None = None  # выбранный постер (PosterOption.k) для всех Reels задачи
 
     @field_validator("title")
@@ -772,6 +773,17 @@ class FilmInfo(_Model):
     @classmethod
     def _genres(cls, value: list[str]) -> list[str]:
         return [g.strip() for g in value if g.strip()][:3]
+
+    @field_validator("overview", mode="before")
+    @classmethod
+    def _overview(cls, value: object) -> str:
+        return " ".join(str(value or "").split())[:1000]
+
+    @property
+    def genre_line(self) -> str:
+        """«Криминал, боевик» для {genre} в описании."""
+        text = ", ".join(g.lower() for g in self.genres)
+        return text[:1].upper() + text[1:]
 
     @property
     def meta_line(self) -> str:

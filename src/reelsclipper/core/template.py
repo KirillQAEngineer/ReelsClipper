@@ -8,7 +8,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 
 from reelsclipper.core.caption import fit_text, normalize_hashtags
@@ -23,7 +23,8 @@ from reelsclipper.models import (
     TemplateBody,
 )
 
-PLACEHOLDERS = ("text", "hook", "hashtags")
+FILM_PLACEHOLDERS = ("film", "year", "genre", "plot")
+PLACEHOLDERS = ("text", "hook", "hashtags", *FILM_PLACEHOLDERS)
 STANDARD_NAME = "Стандартный"
 MIN_CONTRAST = 3.0
 _TOKEN = re.compile(r"\{\{|\}\}|\{([^{}]*)\}|[{}]")
@@ -97,6 +98,26 @@ def _fill(parts: list[Part], values: dict[str, str]) -> str:
     return "".join(values.get(p, "") if is_ph else p for p, is_ph in parts)
 
 
+_WRAPS = {"(": ")", "[": "]", "«": "»", '"': '"'}
+
+
+def _drop_empty_wraps(parts: list[Part], values: Mapping[str, str]) -> list[Part]:
+    """«({year})» без года не оставляет пустых скобок: убираются скобки вокруг пустого места."""
+    out = list(parts)
+    for i, (name, is_ph) in enumerate(out):
+        if not is_ph or values.get(name) or i == 0 or i + 1 >= len(out):
+            continue
+        (before, b_ph), (after, a_ph) = out[i - 1], out[i + 1]
+        if b_ph or a_ph:
+            continue
+        opener = before.rstrip()[-1:] if before.rstrip() else ""
+        closer = _WRAPS.get(opener)
+        if closer and after.lstrip().startswith(closer):
+            out[i - 1] = (before.rstrip()[:-1], False)
+            out[i + 1] = (after.lstrip()[len(closer) :], False)
+    return out
+
+
 def _tidy(text: str) -> str:
     """Убирает следы пустых подстановок: двойные пробелы, хвосты строк, лишние пустые строки."""
     lines = [re.sub(r"[ \t]{2,}", " ", line).rstrip() for line in text.split("\n")]
@@ -115,14 +136,46 @@ def combine_tags(topic: Iterable[str], fixed: Iterable[str]) -> list[str]:
     return tags
 
 
+def film_values(film: object | None) -> dict[str, str]:
+    """Значения {film}, {year}, {genre}, {plot} из фильма задачи; без фильма пусто."""
+    if film is None:
+        return {}
+    year = getattr(film, "year", None)
+    return {
+        "film": str(getattr(film, "title", "") or ""),
+        "year": str(year) if year else "",
+        "genre": str(getattr(film, "genre_line", "") or ""),
+        "plot": str(getattr(film, "overview", "") or ""),
+    }
+
+
+def uses_film(formula: str) -> bool:
+    try:
+        parts = parse_formula(formula)
+    except TemplateError:
+        return False
+    return any(_uses(parts, name) for name in FILM_PLACEHOLDERS)
+
+
 def render_caption(
-    body: TemplateBody, text: str, hook: str, topic_tags: Iterable[str]
+    body: TemplateBody,
+    text: str,
+    hook: str,
+    topic_tags: Iterable[str],
+    film: Mapping[str, str] | None = None,
 ) -> tuple[str, list[str]]:
-    """Описание по формуле в лимитах Instagram. Укорачивается только ``{text}``."""
+    """Описание по формуле в лимитах Instagram. Укорачивается только ``{text}``.
+
+    ``film`` это значения мест подстановки фильма (:func:`film_values`); пустые места
+    убираются вместе с лишними пробелами, скобки вокруг пустого года тоже.
+    """
     parts = parse_formula(body.caption_formula, fld="caption_formula")
     tags = combine_tags(topic_tags, body.hashtags)
     tail = " ".join(f"#{t}" for t in tags)
-    values = {"hook": hook, "hashtags": tail, "text": "x"}
+    values = {name: "" for name in FILM_PLACEHOLDERS}
+    values.update(film or {})
+    values.update({"hook": hook, "hashtags": tail, "text": "x"})
+    parts = _drop_empty_wraps(parts, values)
     uses_text = _uses(parts, "text")
     if uses_text:
         overhead = len(_tidy(_fill(parts, values))) - uses_text
@@ -212,6 +265,14 @@ def validate_template(body: TemplateBody) -> Check:
         if not _uses(cparts, "text"):
             check.warnings.append(
                 Issue("caption_formula", "Нет {text}: описания у всех клипов будут одинаковые")
+            )
+        if any(_uses(cparts, name) for name in FILM_PLACEHOLDERS):
+            check.warnings.append(
+                Issue(
+                    "caption_formula",
+                    "{film}, {year}, {genre} и {plot} заполнятся только у задач «Фильм» "
+                    "с выбранным фильмом, в остальных будут пустыми",
+                )
             )
         if body.hashtags and not _uses(cparts, "hashtags"):
             check.warnings.append(
