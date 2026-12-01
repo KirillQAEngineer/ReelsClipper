@@ -9,7 +9,7 @@
 from __future__ import annotations
 
 import time
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -50,6 +50,14 @@ def raise_for_graph_error(response: httpx.Response) -> dict[str, Any]:
     except ValueError:
         body = None
     error = body.get("error") if isinstance(body, dict) else None
+    if not isinstance(error, dict) and isinstance(body, dict):
+        # rupload.facebook.com отвечает не {"error": ...}, а {"debug_info": ...}.
+        debug = body.get("debug_info")
+        if isinstance(debug, dict) and (response.status_code >= 400 or debug.get("message")):
+            error = {
+                "message": " ".join(str(debug.get(k)) for k in ("type", "message") if debug.get(k)),
+                "is_transient": bool(debug.get("retriable")),
+            }
     if response.status_code < 400 and not error:
         return body if isinstance(body, dict) else {}
     err: Mapping[str, Any] = error if isinstance(error, dict) else {}
@@ -100,6 +108,8 @@ class InstagramClient:
         self.api_version = api_version
         self.user_id = user_id
         self.facebook = is_facebook_token(token)
+        # Колбэк прогресса загрузки (отправлено, всего байт); ставит публикатор.
+        self.on_upload_progress: Callable[[int, int], None] | None = None
         self.host = FB_GRAPH_HOST if self.facebook else GRAPH_HOST
         self._http = httpx.Client(transport=transport, timeout=REQUEST_TIMEOUT_S)
 
@@ -253,10 +263,13 @@ class InstagramClient:
             "Authorization": f"OAuth {self.token}",
             "offset": "0",
             "file_size": str(size),
+            # Без Content-Length httpx шлёт поток как chunked, а rupload такое тело
+            # не принимает (503/400). С ним поток уходит обычным телом.
+            "Content-Length": str(size),
         }
         try:
             response = self._http.post(
-                url, headers=headers, content=_chunks(path), timeout=UPLOAD_TIMEOUT_S
+                url, headers=headers, content=self._counted(path, size), timeout=UPLOAD_TIMEOUT_S
             )
         except httpx.TimeoutException:
             raise IgTransientError("Загрузка видео в Instagram не успела за 10 минут") from None
@@ -267,6 +280,14 @@ class InstagramClient:
         data = raise_for_graph_error(response)
         if data.get("success") is False:
             raise IgTransientError(mask(str(data.get("message") or "Загрузка видео не принята")))
+
+    def _counted(self, path: Path, size: int) -> Iterator[bytes]:
+        sent = 0
+        for chunk in _chunks(path):
+            yield chunk
+            sent += len(chunk)
+            if self.on_upload_progress is not None:
+                self.on_upload_progress(sent, size)
 
     def container_status(self, container_id: str) -> tuple[str, str]:
         """``status_code`` (FINISHED, IN_PROGRESS, ERROR, EXPIRED, PUBLISHED) и пояснение."""

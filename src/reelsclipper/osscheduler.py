@@ -51,10 +51,16 @@ def platform_kind(platform: str = sys.platform) -> str:
 
 def command() -> list[str]:
     """Абсолютный путь к текущему ``reelsclipper`` (или запуск модуля тем же Python)."""
+    # Без resolve(): .venv/bin/python это симлинк на базовый Python из uv, где пакета нет
+    # (приёмка 003: launchd падал с «No module named reelsclipper»).
+    python = Path(sys.executable).absolute()
+    script = python.parent / ("reelsclipper.exe" if sys.platform == "win32" else "reelsclipper")
+    if script.exists():
+        return [str(script), "publish", "--due"]
     exe = shutil.which("reelsclipper")
     if exe:
-        return [str(Path(exe).resolve()), "publish", "--due"]
-    return [str(Path(sys.executable).resolve()), "-m", "reelsclipper", "publish", "--due"]
+        return [str(Path(exe).absolute()), "publish", "--due"]
+    return [str(python), "-m", "reelsclipper", "publish", "--due"]
 
 
 def _launchd(cmd: list[str], workdir: Path, data_dir: Path, home: Path, uid: int) -> Plan:
