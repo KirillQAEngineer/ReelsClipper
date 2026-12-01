@@ -10,14 +10,17 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import json
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
+import zlib
 from dataclasses import dataclass, field
 from datetime import timedelta
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from reelsclipper.config import Settings
 from reelsclipper.gui.server import GuiContext
@@ -36,6 +39,9 @@ from reelsclipper.models import (
     utcnow,
 )
 from reelsclipper.stages import Adapters, AwaitingSelection
+
+if TYPE_CHECKING:
+    from reelsclipper.store import Store
 
 PHRASES = (
     "Ты знаешь, почему это работает?",
@@ -191,6 +197,14 @@ def build(root: Path) -> Settings:
         reel_preset="ultrafast",
         hashtags=["demo"],
         timezone="Europe/Moscow",
+        # Фича 005, US4: слоты каждый день, по будням и по числам месяца.
+        schedule=json.dumps(
+            [
+                {"time": "10:00"},
+                {"time": "19:00", "kind": "weekdays", "days": [1, 2, 3, 4, 5]},
+                {"time": "12:00", "kind": "monthdays", "days": [1, 15]},
+            ]
+        ),
     )
     duration = 60.0
     src = root / "source.mp4"
@@ -261,6 +275,8 @@ def build(root: Path) -> Settings:
             )
             write_progress(settings.data_dir, pubs[2].id, "uploading", 7 * 2**20, 12 * 2**20)
 
+        _features_005(store, settings, job, adapters("Как начать бегать и не бросить"), now, log)
+
         log("задача ждёт выбора моментов")
         job2 = store.create_job("https://youtu.be/demoPick002", settings.jobs_dir, JobMode.PICK)
         with contextlib.suppress(AwaitingSelection):
@@ -301,6 +317,84 @@ def build(root: Path) -> Settings:
         "utf-8",
     )
     return settings
+
+
+def _png(w: int, h: int, rgb: tuple[int, int, int]) -> bytes:
+    """PNG с прозрачностью без Pillow: левая половина цветная, правая полупрозрачная."""
+    row = bytearray([0])
+    for x in range(w):
+        row += bytes([*rgb, 255 if x < w // 2 else 128])
+    rows = bytes(row) * h
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        body = kind + data
+        return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body))
+
+    ihdr = struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0)
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", ihdr)
+        + chunk(b"IDAT", zlib.compress(rows))
+        + chunk(b"IEND", b"")
+    )
+
+
+def _features_005(
+    store: Store,
+    settings: Settings,
+    job: Any,
+    adapters: Adapters,
+    now: Any,
+    log: Any,
+) -> None:
+    """Фича 005 (T061): второй аккаунт, библиотека баннеров, правленный Reel, свой ролик."""
+    from reelsclipper import banners, edits, uploads
+    from reelsclipper.pipeline import Pipeline
+    from reelsclipper.publisher import queue_job
+    from reelsclipper.templates import ensure_templates
+
+    log("второй аккаунт и баннеры")
+    second = store.upsert_account(
+        IgAccount(
+            ig_user_id="2",
+            username="demo.second",
+            account_type=IgAccountType.BUSINESS,
+            token_issued_at=now,
+            token_expires_at=now + timedelta(days=40),
+        )
+    )
+    ensure_templates(store, settings, second.account_key)
+    promo = banners.add_text(
+        store,
+        "Скидка",
+        "−20% ПО КОДУ RUN",
+        {"text_color": "#FFFFFF", "backdrop_color": "#E4405F", "backdrop_opacity": 90},
+    )
+    logo = banners.add_image(store, settings, "Логотип", _png(240, 120, (255, 106, 0)))
+    # Reel 4: баннеры (картинка 1–3 с в углу и плашка на весь Reel), уходит во второй аккаунт.
+    edits.set_banners(
+        store,
+        settings,
+        adapters,
+        job,
+        4,
+        [
+            banners.placement(logo, x=0.8, y=0.12, width=0.3, start_s=1.0, end_s=3.0),
+            banners.placement(promo, x=0.5, y=0.72, width=0.7),
+        ],
+    )
+    queue_job(store, settings, job, now, clips=[4], account_id=second.id)
+    # Reel 5: обрезан на 1 с с начала (пометка «изменено»).
+    with contextlib.suppress(edits.EditError):
+        cur = edits.current_segment(job, settings, 5)
+        bounds = edits.plan(job, settings, 5, cur.start_s + 1.0, cur.end_s, snap=False)
+        edits.apply(store, settings, adapters, job, 5, bounds, snap=False)
+
+    log("свой ролик")
+    src = settings.jobs_dir.parent / "source.mp4"
+    up = uploads.receive_file(settings, adapters.ffmpeg, src)
+    own = uploads.create_job(store, settings, up.upload_id, subtitles=True, account_id=second.id)
+    Pipeline(store, settings, adapters).run(own)
 
 
 def demo_context(token: str) -> GuiContext:

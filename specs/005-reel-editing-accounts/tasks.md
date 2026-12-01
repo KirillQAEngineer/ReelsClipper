@@ -157,11 +157,11 @@ US1 → US4 → US3 → поправка конституции → US2 → US6 
 
 ## Phase 10: Polish & Cross-Cutting
 
-- [ ] T061 [P] Демо: два аккаунта, баннеры в библиотеке, слоты, задача «Свой ролик», правленный Reel в `src/reelsclipper/gui/demo.py`
-- [ ] T062 [P] Playwright smoke вкладок «Длина», «Баннеры», «Расписание» и аккаунтов на `--demo` в `tests/gui/smoke.js`
-- [ ] T063 [P] Документация: README (новые команды, права на загружаемые ролики), `docs/architecture.md` (модули, схема v4, иерархия папок), статус 005
-- [ ] T064 Проверка SC-003 по всем новым файлам: общий тест метаданных для экспорта, обрезки, баннеров и своего ролика в `tests/integration/test_metadata_005.py`
-- [ ] T065 ruff, mypy strict, покрытие ядра ≥ 80%, `graphify update .`
+- [x] T061 [P] Демо: два аккаунта, баннеры в библиотеке, слоты, задача «Свой ролик», правленный Reel в `src/reelsclipper/gui/demo.py`
+- [x] T062 [P] Playwright smoke вкладок «Длина», «Баннеры», «Расписание» и аккаунтов на `--demo` в `tests/gui/smoke.js`
+- [x] T063 [P] Документация: README (новые команды, права на загружаемые ролики), `docs/architecture.md` (модули, схема v4, иерархия папок), статус 005
+- [x] T064 Проверка SC-003 по всем новым файлам: общий тест метаданных для экспорта, обрезки, баннеров и своего ролика в `tests/integration/test_metadata_005.py`
+- [x] T065 ruff, mypy strict, покрытие ядра ≥ 80%, `graphify update .`
 - [ ] T066 Приёмка на Mac владельца по quickstart.md, итоги в `specs/005-reel-editing-accounts/checklists/acceptance.md`
 
 ---
