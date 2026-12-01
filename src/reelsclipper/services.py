@@ -8,7 +8,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
+import os
 import shutil
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -361,6 +363,7 @@ def schedule_set(
     from reelsclipper.publisher import replan
 
     raw = json.dumps([s.model_dump(mode="json") for s in slots], ensure_ascii=False)
+    before = env.read_bytes() if env.exists() else None
     try:
         envfile.write_patch(
             env,
@@ -371,7 +374,21 @@ def schedule_set(
     except envfile.SettingsError as exc:
         raise ServiceError(exc.message, EXIT_ARGS, "slots") from None
     new = settings.model_copy(update={"schedule": raw})
-    moved = replan(store, new, now) if store is not None else 0
+    try:
+        moved = replan(store, new, now) if store is not None else 0
+    except Exception:
+        # Слоты в .env и очередь не должны разойтись: возвращаем прежний .env (атомарно,
+        # там токены) и раскладываем уже сдвинутые строки обратно по старым слотам.
+        if before is None:
+            env.unlink(missing_ok=True)
+        else:
+            tmp = env.with_suffix(".env.tmp")
+            tmp.write_bytes(before)
+            os.replace(tmp, env)
+        if store is not None:
+            with contextlib.suppress(Exception):
+                replan(store, settings, now)
+        raise
     return new, moved
 
 

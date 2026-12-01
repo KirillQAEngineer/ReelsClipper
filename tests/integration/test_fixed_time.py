@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from reelsclipper import services
+from reelsclipper import publisher, services
 from reelsclipper.config import Settings
 from reelsclipper.joblog import JobLog
 from reelsclipper.models import PublicationStatus
@@ -125,3 +125,54 @@ def test_catch_up_does_not_shift_fixed(mstore: Store, msettings: Settings) -> No
     assert rows[1].status == S.PUBLISHED and rows[1].caught_up
     assert rows[2].caught_up
     assert rows[3].slot_at == fixed_at and rows[3].fixed
+
+
+def test_replan_skips_row_taken_by_scheduler(mstore: Store, msettings: Settings) -> None:
+    # Строку взяли в работу между чтением и записью: её слот replan не трогает.
+    ids = _queue(mstore, msettings, 1)
+    pub = mstore.get_publication(ids[1])
+    mstore.update_publication(pub.id, status=S.UPLOADING)
+    assert not mstore.move_publication(pub.id, pub.slot_at + DAY, (S.QUEUED, S.PAUSED))
+    assert mstore.get_publication(pub.id).slot_at == pub.slot_at
+
+
+def test_tz_state_unwritable_replans_once(
+    mstore: Store, msettings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _queue(mstore, msettings, 1)
+    replan_if_tz_changed(mstore, msettings, NOW)
+    calls: list[int] = []
+    real = publisher.replan
+
+    def counting(store: Store, settings: Settings, now: datetime) -> int:
+        calls.append(1)
+        return real(store, settings, now)
+
+    monkeypatch.setattr("reelsclipper.publisher.replan", counting)
+    monkeypatch.setattr(Path, "write_text", lambda *a, **k: (_ for _ in ()).throw(OSError("ro")))
+    bkk = msettings.model_copy(update={"timezone": "Asia/Bangkok"})
+    assert replan_if_tz_changed(mstore, bkk, NOW) == 1
+    assert replan_if_tz_changed(mstore, bkk, NOW) is None  # файл не записался, но повтора нет
+    assert calls == [1]
+
+
+def test_schedule_set_restores_env_when_replan_fails(
+    mstore: Store, msettings: Settings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = tmp_path / ".env"
+    env.write_text("REELSCLIPPER_PUBLISH_TIMES=18:00\n", encoding="utf-8")
+
+    calls: list[str | None] = []
+
+    def boom(store: Store, settings: Settings, now: datetime) -> int:
+        calls.append(settings.schedule)
+        if settings.schedule:
+            raise RuntimeError("db locked")
+        return 0
+
+    monkeypatch.setattr("reelsclipper.publisher.replan", boom)
+    slots = services.parse_slots(["пн 12:00"])
+    with pytest.raises(RuntimeError):
+        services.schedule_set(mstore, msettings, slots, NOW, env)
+    assert env.read_text(encoding="utf-8") == "REELSCLIPPER_PUBLISH_TIMES=18:00\n"
+    assert calls[-1] == msettings.schedule  # очередь разложена обратно по старым слотам

@@ -167,8 +167,8 @@ def replan(store: Store, settings: Settings, now: datetime) -> int:
     )
     moved = 0
     for pub, slot in zip(movable, slots, strict=True):
-        if slot != pub.slot_at:
-            store.update_publication(pub.id, slot_at=slot)
+        # Строку могли взять в работу после чтения: двигаем только ждущие.
+        if slot != pub.slot_at and store.move_publication(pub.id, slot, (S.QUEUED, S.PAUSED)):
             moved += 1
     return moved
 
@@ -177,17 +177,25 @@ def schedule_state_path(settings: Settings) -> Path:
     return settings.data_dir / "schedule_state.json"
 
 
+# Пояс последнего расчёта в этом процессе: если ``schedule_state.json`` не записался,
+# перестройка и запись в лог не повторяются на каждом проходе планировщика.
+_TZ_SEEN: dict[Path, str] = {}
+
+
 def replan_if_tz_changed(store: Store, settings: Settings, now: datetime) -> int | None:
     """Пояс ПК сменился с прошлого расчёта: перестроить план. ``None``: пояс тот же."""
     path = schedule_state_path(settings)
-    try:
-        previous = json.loads(path.read_text(encoding="utf-8")).get("tz")
-    except (OSError, ValueError, AttributeError):
-        previous = None
+    previous = _TZ_SEEN.get(path)
+    if previous is None:
+        try:
+            previous = json.loads(path.read_text(encoding="utf-8")).get("tz")
+        except (OSError, ValueError, AttributeError):
+            previous = None
     current = settings.timezone
     if previous == current:
         return None
     moved = replan(store, settings, now) if previous else 0
+    _TZ_SEEN[path] = current
     with contextlib.suppress(OSError):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps({"tz": current}), encoding="utf-8")

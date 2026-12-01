@@ -815,6 +815,23 @@ class Store:
             c.execute(f"UPDATE publications SET {sets} WHERE id=?", (*values, pub_id))
         return updated
 
+    def move_publication(
+        self, pub_id: int, slot_at: datetime, statuses: tuple[PublicationStatus, ...]
+    ) -> bool:
+        """Новый слот, только пока строка в одном из ``statuses``.
+
+        Планировщик мог взять строку в работу между чтением и записью: тогда её слот не
+        трогаем и возвращаем ``False``.
+        """
+        marks = ", ".join("?" for _ in statuses)
+        with self._tx() as c:
+            cur = c.execute(
+                f"UPDATE publications SET slot_at=?, updated_at=? "
+                f"WHERE id=? AND status IN ({marks})",
+                (_dt(slot_at), _dt(utcnow()), pub_id, *(st.value for st in statuses)),
+            )
+        return cur.rowcount > 0
+
     # --- служебное ------------------------------------------------------------------
 
     @staticmethod
