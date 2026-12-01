@@ -36,7 +36,7 @@
 |---|---|---|
 | Загрузка, анализ, выбор, нарезка, метаданные, отчёт | 001 | [`spec.md`](../specs/001-link-to-clips/spec.md), [`plan.md`](../specs/001-link-to-clips/plan.md) |
 | Подготовка к публикации, очередь, публикация, догон | 002 (задачи) | [`spec.md`](../specs/002-instagram-publishing/spec.md), [`plan.md`](../specs/002-instagram-publishing/plan.md), [`tasks.md`](../specs/002-instagram-publishing/tasks.md) |
-| Обрезка и баннеры Reel, скачивание, свой ролик, несколько аккаунтов, слоты расписания | 005 (план) | [`spec.md`](../specs/005-reel-editing-accounts/spec.md), [`plan.md`](../specs/005-reel-editing-accounts/plan.md) |
+| Обрезка и баннеры Reel, скачивание, свой ролик, несколько аккаунтов, слоты расписания | 005 (задачи) | [`spec.md`](../specs/005-reel-editing-accounts/spec.md), [`plan.md`](../specs/005-reel-editing-accounts/plan.md), [`tasks.md`](../specs/005-reel-editing-accounts/tasks.md) |
 
 Количество клипов: N = min(10, max(5, ⌈длина в минутах / 6⌉)).
 
