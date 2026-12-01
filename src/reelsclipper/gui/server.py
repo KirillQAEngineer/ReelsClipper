@@ -22,12 +22,21 @@ from functools import wraps
 from importlib import resources
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 import bottle
 from bottle import Bottle, HTTPResponse, request, response, static_file
 
-from reelsclipper import accounts, envfile, films, metadata_view, services, templates, worker
+from reelsclipper import (
+    accounts,
+    envfile,
+    films,
+    metadata_view,
+    services,
+    templates,
+    uploads,
+    worker,
+)
 from reelsclipper.assets import ICON_PNG
 from reelsclipper.config import Settings, load_settings
 from reelsclipper.locks import is_locked, job_lock_path
@@ -39,6 +48,7 @@ from reelsclipper.models import (
     ContentType,
     IgAccount,
     Job,
+    JobKind,
     JobStatus,
     PosterOption,
     Publication,
@@ -55,6 +65,8 @@ from reelsclipper.store import JobNotFound, Store
 
 STATIC = resources.files("reelsclipper.gui") / "static"
 JOB_LIMIT = 50
+# Эндпоинты с сырым телом вместо JSON (свой ролик, contracts/gui-api.md).
+RAW_BODY = frozenset({"uploads_create"})
 SCHEDULER_TTL_S = 20.0
 STATUS_LABELS = {
     "created": "в очереди обработки",
@@ -201,6 +213,9 @@ def make_app(ctx: GuiContext) -> Bottle:
     app = Bottle()
     # PNG баннера до 5 МБ приходит в base64 (фича 005, US6): ~6,7 МБ JSON.
     bottle.BaseRequest.MEMFILE_MAX = 8 * 1024 * 1024
+    # Загрузки старше суток, из которых так и не создали задачу (contracts/gui-api.md).
+    with contextlib.suppress(Exception):
+        uploads.cleanup(ctx.settings())
 
     def media_token_ok() -> bool:
         return hmac.compare_digest(str(request.query.get("t") or ""), ctx.token)
@@ -212,8 +227,9 @@ def make_app(ctx: GuiContext) -> Bottle:
                 return _error(403, "Нет доступа")
             if request.method in ("POST", "PUT"):
                 ctype = (request.content_type or "").split(";")[0].strip()
-                if ctype != "application/json":
-                    return _error(400, "Нужен JSON")
+                want = "application/octet-stream" if fn.__name__ in RAW_BODY else "application/json"
+                if ctype != want:
+                    return _error(400, "Нужен JSON" if want == "application/json" else "Нужен файл")
             try:
                 result = fn(*args, **kwargs)
             except ApiError as exc:
@@ -228,6 +244,8 @@ def make_app(ctx: GuiContext) -> Bottle:
                 return _error(exc.status, exc.message, exc.field, exc.code)
             except films.FilmsError as exc:
                 return _error(exc.status, exc.message, exc.field)
+            except uploads.UploadError as exc:
+                return _error(exc.status, exc.message, None, exc.code)
             if isinstance(result, HTTPResponse):
                 return result
             return _json(result, response.status_code)
@@ -298,6 +316,8 @@ def make_app(ctx: GuiContext) -> Bottle:
             "title": job_title(job),
             "url": job.url,
             "mode": job.mode.value,
+            "kind": job.kind.value,
+            "kind_label": uploads.LABEL if job.kind == JobKind.UPLOAD else None,
             "created_at": job.created_at,
             "created_local": _local(settings, job.created_at),
             "status": status,
@@ -557,6 +577,7 @@ def make_app(ctx: GuiContext) -> Bottle:
                     {
                         "id": a.id,
                         "username": a.username,
+                        "account_key": a.account_key,
                         "is_default": a.is_default,
                         "status": a.status.value,
                     }
@@ -642,6 +663,82 @@ def make_app(ctx: GuiContext) -> Bottle:
         result = spawn("run", args)
         response.status = 202
         return result
+
+    # --- свой ролик (фича 005, US5) --------------------------------------------------
+
+    @app.post("/api/uploads")
+    @api
+    def uploads_create() -> dict[str, Any]:
+        """Сырое тело файла читается потоком сразу в ``data_dir/uploads`` (без копии в память)."""
+        settings = ctx.settings()
+        try:
+            length = int(request.get_header("Content-Length") or "")
+        except ValueError:
+            raise ApiError(411, "Нужен размер файла (Content-Length)") from None
+        name = unquote(request.get_header("X-Filename") or "video")
+        stream = request.environ["wsgi.input"]
+
+        def chunks() -> Any:
+            left = length
+            while left > 0:
+                block = stream.read(min(uploads.CHUNK, left))
+                if not block:
+                    break
+                left -= len(block)
+                yield block
+
+        up = uploads.receive(settings, ctx.ffmpeg(), chunks(), name, declared_size=length)
+        response.status = 201
+        return up.view()
+
+    @app.delete("/api/uploads/<upload_id>")
+    @api
+    def uploads_delete(upload_id: str) -> HTTPResponse:
+        uploads.delete(ctx.settings(), upload_id)
+        return HTTPResponse(status=204)
+
+    @app.post("/api/jobs/upload")
+    @api
+    def jobs_upload() -> dict[str, Any]:
+        data = body()
+        settings = ctx.settings()
+        content = data.get("content_type") or "other"
+        if content not in ("film", "other"):
+            raise ApiError(400, "Тип контента: film или other", "content_type")
+        account_id = data.get("account_id")
+        if account_id is not None and not _is_int(account_id):
+            raise ApiError(400, "Аккаунт: номер", "account_id")
+        raw = data.get("publish") or "none"
+        at = None
+        if isinstance(raw, dict):
+            if not raw.get("at"):
+                raise ApiError(400, "Укажи дату и время публикации", "at")
+            at = services.check_upload_time(settings, str(raw["at"]), ctx.now())
+            publish = "at"
+        elif raw in ("none", "now", "queue"):
+            publish = raw
+        else:
+            raise ApiError(400, "Публикация: none, now, queue или {at}", "publish")
+        with store() as s:
+            template_id = None
+            if data.get("template_id") is not None:
+                templates.ensure_templates(s, settings)
+                template_id = templates.get(s, int(data["template_id"])).id
+            job = uploads.create_job(
+                s,
+                settings,
+                str(data.get("upload_id") or ""),
+                subtitles=bool(data.get("subtitles")),
+                hook=bool(data.get("hook")),
+                content_type=content,
+                account_id=account_id,
+                template_id=template_id,
+                publish=publish,  # type: ignore[arg-type]
+                at=at,
+            )
+        result = spawn("upload", {}, job.id)
+        response.status = 202
+        return {"job_id": job.id} | result
 
     @app.get("/api/jobs/<job_id>")
     @api

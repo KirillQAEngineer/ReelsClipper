@@ -154,15 +154,24 @@ def ensure_captions(
     job: Job, ctx: StageContext, clips: list[tuple[int, MomentCandidate]], language: Language | None
 ) -> Captions:
     """Дописывает недостающие записи; уже готовые и правленные владельцем не трогает."""
+    from reelsclipper import uploads
+
     current = load_captions(job)
     entries = {c.index: c for c in current.clips}
     changed = False
+    options = uploads.load_options(job)
     for index, cand in clips:
         if index in entries:
             continue
         d = _draft(ctx, cand.text, language)
         entries[index] = CaptionEntry(
-            index=index, hook=d.hook, text=d.text, hashtags=d.hashtags, source=d.source
+            index=index,
+            # Свой ролик без галочки «Заголовок»: формула заголовка не применяется (R10).
+            hook=d.hook if options is None or options.hook else "",
+            text=d.text,
+            hashtags=d.hashtags,
+            source=d.source,
+            account_id=options.account_id if options is not None else None,
         )
         changed = True
     captions = Captions(clips=[entries[i] for i in sorted(entries)])
@@ -291,12 +300,22 @@ def _workdir(job: Job) -> Path:
     return work
 
 
+def burn_subtitles(job: Job) -> bool:
+    """Субтитры у нарезки всегда, у своего ролика только с галочкой (FR-043)."""
+    from reelsclipper import uploads
+
+    options = uploads.load_options(job)
+    return options is None or options.subtitles
+
+
 def run(job: Job, ctx: StageContext, only: frozenset[int] | None = None) -> list[Path]:
     """Reels задачи; ``only`` ограничивает пересборку этими номерами (обрезка, US2)."""
     ff = ctx.adapters.ffmpeg
     selected = selected_in_time_order(job, ctx)
     transcript = Transcript.model_validate(read_json(job.job_dir / "analysis" / "transcript.json"))
     words = [w for seg in transcript.segments for w in seg.words]
+    if not burn_subtitles(job):
+        words = []
     clips = list(enumerate(selected, start=1))
     publish_dir(job).mkdir(parents=True, exist_ok=True)
     captions = ensure_captions(job, ctx, clips, transcript.language)

@@ -83,6 +83,11 @@ def _limits(info: ValidationInfo) -> Settings:
     return _DEFAULT_LIMITS
 
 
+def _min_clips(lim: Settings) -> int:
+    """5 клипов на нарезку по ссылке; свой ролик даёт задачу с одним Reel (III, фича 005)."""
+    return 1 if lim.single_clip else MIN_CLIPS
+
+
 # Только пороги длительности: остальные поля здесь не используются.
 _DEFAULT_LIMITS = Settings.model_construct(
     min_source_s=Settings.model_fields["min_source_s"].default,
@@ -180,6 +185,22 @@ class Reframe(StrEnum):
 
 
 # --- Задача и этапы -----------------------------------------------------------------
+
+
+def job_settings(settings: Settings, job: Job) -> Settings:
+    """Пороги задачи: у своего ролика лимиты Reels (3 с – 15 мин) и один клип (R10)."""
+    if job.kind != JobKind.UPLOAD:
+        return settings
+    out = settings.model_copy(
+        update={
+            "min_source_s": REEL_MIN_S,
+            "max_source_s": REEL_MAX_S,
+            "clip_min_s": REEL_MIN_S,
+            "clip_max_s": REEL_MAX_S,
+        }
+    )
+    out._single_clip = True
+    return out
 
 
 class Job(_Model):
@@ -349,13 +370,16 @@ class CandidateList(_Model):
     """Содержимое ``candidates.json`` (contracts/candidates.schema.json)."""
 
     job_id: str
-    n_clips: int = Field(ge=MIN_CLIPS, le=MAX_CLIPS)
+    n_clips: int = Field(ge=1, le=MAX_CLIPS)
     mode: JobMode
     llm_model: str | None = None
-    candidates: list[MomentCandidate] = Field(min_length=MIN_CLIPS)
+    candidates: list[MomentCandidate] = Field(min_length=1)
 
     @model_validator(mode="after")
-    def _invariants(self) -> CandidateList:
+    def _invariants(self, info: ValidationInfo) -> CandidateList:
+        least = _min_clips(_limits(info))
+        if self.n_clips < least or len(self.candidates) < least:
+            raise ValueError(f"нужно не меньше {least} клипов и кандидатов (FR-007)")
         ranks = [c.rank for c in self.candidates]
         if ranks != list(range(1, len(ranks) + 1)):
             raise ValueError("кандидаты должны идти по rank 1..K без пропусков")
@@ -462,17 +486,20 @@ class JobReport(_Model):
 
     job_id: str
     source: ReportSource
-    n_clips: int = Field(ge=MIN_CLIPS, le=MAX_CLIPS)
+    n_clips: int = Field(ge=1, le=MAX_CLIPS)
     mode: JobMode
     llm_model: str | None = None
-    clips: list[ReportClip] = Field(min_length=MIN_CLIPS, max_length=MAX_CLIPS)
+    clips: list[ReportClip] = Field(min_length=1, max_length=MAX_CLIPS)
     warnings: list[str] = Field(default_factory=list)
     started_at: UtcDatetime
     finished_at: UtcDatetime
     elapsed_s: Seconds
 
     @model_validator(mode="after")
-    def _check(self) -> JobReport:
+    def _check(self, info: ValidationInfo) -> JobReport:
+        least = _min_clips(_limits(info))
+        if self.n_clips < least or len(self.clips) < least:
+            raise ValueError(f"в отчёте нужно не меньше {least} клипов")
         if any(not c.metadata_check.passed for c in self.clips):
             raise ValueError("в отчёт попадают только клипы, прошедшие проверку метаданных")
         if [c.index for c in self.clips] != list(range(1, len(self.clips) + 1)):

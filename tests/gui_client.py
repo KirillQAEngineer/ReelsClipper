@@ -33,7 +33,10 @@ def call(
     content_type: str | None = "application/json",
 ) -> Resp:
     path, _, query = path.partition("?")
-    raw = b"" if body is None else json.dumps(body).encode("utf-8")
+    if isinstance(body, bytes):
+        raw = body  # сырой файл (POST /api/uploads)
+    else:
+        raw = b"" if body is None else json.dumps(body).encode("utf-8")
     if body is None and method in ("POST", "PUT"):
         raw = b"{}"
     environ: dict[str, Any] = {

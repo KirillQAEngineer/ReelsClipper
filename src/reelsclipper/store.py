@@ -23,6 +23,7 @@ from reelsclipper.models import (
     IgAccount,
     IgAccountStatus,
     Job,
+    JobKind,
     JobMode,
     JobStatus,
     Publication,
@@ -299,6 +300,8 @@ class Store:
         source_key: str | None = None,
         template_id: int | None = None,
         content_type: str = "other",
+        kind: JobKind = JobKind.LINK,
+        account_key: str | None = None,
     ) -> Job:
         job_id = new_job_id()
         while self._row("SELECT 1 FROM jobs WHERE id = ?", job_id) is not None:
@@ -309,14 +312,16 @@ class Store:
             source_key=source_key,
             job_dir=jobs_dir / job_id,
             mode=mode,
-            account_key=self.current_account_key(),
+            account_key=account_key or self.current_account_key(),
             template_id=template_id,
             content_type=content_type,
+            kind=kind,
         )
         with self._tx() as c:
             c.execute(
                 "INSERT INTO jobs (id, url, source_key, job_dir, mode, status, created_at,"
-                " account_key, template_id, content_type) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " account_key, template_id, content_type, kind)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     job.id,
                     job.url,
@@ -328,6 +333,7 @@ class Store:
                     job.account_key,
                     job.template_id,
                     job.content_type.value,
+                    job.kind.value,
                 ),
             )
             c.executemany(
@@ -989,6 +995,7 @@ class Store:
                 "account_key": row["account_key"],
                 "template_id": row["template_id"],
                 "content_type": row["content_type"],
+                "kind": row["kind"],
             }
         )
 

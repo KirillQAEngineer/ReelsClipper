@@ -8,7 +8,15 @@ from typing import Any
 
 from reelsclipper.config import Settings
 from reelsclipper.errors import fmt_duration
-from reelsclipper.models import Job, JobReport, Publication, ReportPublication, Stage, utcnow
+from reelsclipper.models import (
+    Job,
+    JobReport,
+    Publication,
+    ReportPublication,
+    Stage,
+    job_settings,
+    utcnow,
+)
 from reelsclipper.stages import StageContext, atomic_write_json, atomic_write_text
 from reelsclipper.stages.download import load_source
 from reelsclipper.stages.metadata import load_meta
@@ -28,7 +36,13 @@ def build_report(
     selected = selected_in_time_order(job, ctx)
     clips = []
     warnings: list[str] = []
-    if candidates.llm_model is None:
+    from reelsclipper import uploads
+
+    options = uploads.load_options(job)
+    if options is not None:
+        # Свой ролик моменты не выбирает: про LLM молчим, показываем предупреждения загрузки.
+        warnings += options.warnings
+    elif candidates.llm_model is None:
         warnings.append(WARN_LLM_OFF if not ctx.settings.llm_model else WARN_NO_LLM)
     for index, cand in enumerate(selected, start=1):
         meta = load_meta(job, index)
@@ -138,7 +152,7 @@ def update_publications(
     if not path.exists():
         return None
     report = JobReport.model_validate_json(
-        path.read_text(encoding="utf-8"), context={"settings": settings}
+        path.read_text(encoding="utf-8"), context={"settings": job_settings(settings, job)}
     )
     by_index = {p.clip_index: publication_view(p) for p in publications}
     clips = [

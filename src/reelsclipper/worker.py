@@ -38,6 +38,7 @@ Op = Literal[
     "template",
     "trim",
     "banners",
+    "upload",
 ]
 Status = Literal["waiting", "running", "done", "failed", "interrupted"]
 ACTIVE: tuple[Status, ...] = ("waiting", "running")
@@ -56,6 +57,7 @@ LABELS = {
     "publish_now": "Публикация",
     "trim": "Обрезка Reel",
     "banners": "Баннеры Reel",
+    "upload": "Свой ролик",
 }
 
 
@@ -196,6 +198,9 @@ def cli_args(op: str, args: dict[str, Any], job_id: str | None) -> list[str]:
         raise ValueError(f"операции {op} нужна задача")
     if op == "resume":
         return ["resume", job_id]
+    if op == "upload":
+        # Свой ролик: обработка и публикация по выбору при загрузке (source/upload.json).
+        return ["upload", "--job", job_id]
     if op == "stage":
         out = ["stage", str(args["stage"]), job_id]
         if args.get("force"):

@@ -458,6 +458,44 @@ def queue_add(
         raise ServiceError(str(exc)) from None
 
 
+def publish_upload(
+    store: Store, settings: Settings, job: Job, now: datetime
+) -> tuple[list[Publication], bool]:
+    """Свой ролик после обработки (US5, FR-045): в план по выбору при загрузке.
+
+    Возвращает строки плана и признак «опубликовать сейчас» (саму публикацию запускает
+    вызывающий, как ``queue now``). Повторный вызов строки не дублирует.
+    """
+    from reelsclipper import uploads
+
+    options = uploads.load_options(job)
+    if options is None or options.publish == "none":
+        return [], False
+    account_id = options.account_id
+    if account_id is not None and store.get_account(account_id) is None:
+        account_id = None  # аккаунт удалили, пока шла обработка: основной
+    added = queue_add(store, settings, job, now, None, account_id)
+    if not added:
+        # Повтор (resume после сбоя): строка уже в плане, досдаём то, что не успели.
+        added = [p for p in store.job_publications(job.id) if p.status in ACTIVE_STATUSES]
+        waiting = [p for p in added if p.status == PublicationStatus.QUEUED]
+        if not waiting:
+            return added, False
+    else:
+        waiting = added
+    if options.publish == "at" and options.at is not None and not waiting[0].fixed:
+        added = [_set_fixed(store, waiting[0], options.at)]
+    return added, options.publish == "now" and bool(waiting)
+
+
+def check_upload_time(settings: Settings, when: str, now: datetime) -> datetime:
+    """Точное время своего ролика проверяется до обработки, а не после неё."""
+    try:
+        return parse_when(when.replace("T", " "), now, settings.tz)
+    except ScheduleError as exc:
+        raise ServiceError(str(exc), EXIT_ARGS, "at") from None
+
+
 def queue_account(
     store: Store, settings: Settings, pub_id: int, account_id: int, now: datetime
 ) -> Publication:
