@@ -234,6 +234,7 @@ class Pipeline:
             # Фича 004: снимок шаблона задачи и защита выложенных клипов (R4, FR-019).
             from reelsclipper import templates
 
+            job = templates.rebind_orphan(self.store, job)
             templates.ensure_snapshot(self.store, self.settings, job)
             ctx.locked_clips = templates.locked_clips(self.store, job)
         job = self.store.update_job(job.id, current_stage=stage)
