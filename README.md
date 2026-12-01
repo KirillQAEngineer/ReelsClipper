@@ -26,6 +26,7 @@
 | 002 | Публикация Reels в Instagram по расписанию: вшитые субтитры, обложка с заголовком, описание, очередь и догон пропущенного | готова, принята 01.12.2026 | [`spec.md`](specs/002-instagram-publishing/spec.md), [`plan.md`](specs/002-instagram-publishing/plan.md), [`tasks.md`](specs/002-instagram-publishing/tasks.md), [`quickstart.md`](specs/002-instagram-publishing/quickstart.md) |
 | 003 | Минималистичное приложение для Mac: окно с задачами, клипами, подготовкой, очередью публикаций, входом в Instagram и настройками | готова, принята 01.12.2026 | [`spec.md`](specs/003-desktop-gui/spec.md), [`plan.md`](specs/003-desktop-gui/plan.md), [`tasks.md`](specs/003-desktop-gui/tasks.md), [`quickstart.md`](specs/003-desktop-gui/quickstart.md) |
 | 004 | Шаблоны публикаций по аккаунтам: формула описания и заголовка, стиль обложки, полный предпросмотр, автозаполнение новых нарезок; выбор клипов для очереди, варианты обложки, постеры фильмов | реализовано (US1–US8); приёмка на Mac впереди | [`spec.md`](specs/004-publication-templates/spec.md), [`plan.md`](specs/004-publication-templates/plan.md), [`tasks.md`](specs/004-publication-templates/tasks.md) |
+| 005 | Редактирование Reels (обрезка, баннеры), скачивание, свой ролик, несколько аккаунтов Instagram, расписание по дням недели и числам | спецификация | [`spec.md`](specs/005-reel-editing-accounts/spec.md) |
 
 Архитектура, папка задачи, способы взаимодействия и CI/CD: [`docs/architecture.md`](docs/architecture.md).
 
