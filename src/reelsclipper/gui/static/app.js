@@ -856,6 +856,7 @@ async function viewQueue() {
   render(`<h1>Публикации</h1><div id="sched" class="card"></div>
     <div class="row" style="margin-top:20px"><h2 style="flex:1;margin:0">План</h2>
       <label class="switch small"><input type="checkbox" id="all" ${showAll ? "checked" : ""}><span>Показать опубликованные и снятые</span></label></div>
+    <div class="small muted" id="plan-tz" style="margin-top:6px">${tzLine(STATE?.tz)}</div>
     <div id="plan" style="margin-top:12px"></div>`);
   document.getElementById("all").onchange = (ev) => { showAll = ev.target.checked; loadPlan(); };
   current.onState = () => {
@@ -921,6 +922,10 @@ function pubError(r) {
     ${r.error_text && r.error_text !== r.error ? `<details><summary class="muted">Подробнее</summary><code>${h(r.error)}</code></details>` : ""}</div>`;
 }
 
+function tzLine(tz) {
+  return tz ? `Часовой пояс: ${h(tz.name)} (${h(tz.offset)}), по часам этого компьютера` : "";
+}
+
 async function loadPlan() {
   const box = document.getElementById("plan");
   if (!box || editing) return;
@@ -935,7 +940,7 @@ async function loadPlan() {
   box.innerHTML = `<table class="plan"><thead><tr><th></th><th>Когда</th><th>Reel</th><th>Статус</th><th></th></tr></thead><tbody>
     ${rows.map((r) => `<tr data-id="${r.id}">
       <td><div class="cover" style="background-image:url('${h(r.cover || "")}')"></div></td>
-      <td style="white-space:nowrap">${h(r.when_local || "—")}</td>
+      <td style="white-space:nowrap">${h(r.when_local || "—")}${r.fixed ? `<div class="small"><span class="tag-fixed" title="Не сдвигается вместе со слотами">точно</span></div>` : ""}</td>
       <td class="what"><div><b>${h(r.hook || "Клип " + r.clip)}</b></div><div class="small muted clamp">${h(r.caption_start)}</div>
         <div class="small muted">${h(r.job_title)} · клип ${h(r.clip)}</div>
         ${pubProgress(r)}${pubError(r)}</td>
@@ -945,6 +950,14 @@ async function loadPlan() {
   box.querySelectorAll("[data-pact]").forEach((el) => {
     el.onclick = () => pubAction(Number(el.closest("tr").dataset.id), el.dataset.pact, rows);
   });
+}
+
+function localInput(iso) {
+  // slot_at в UTC -> значение для <input type=datetime-local> в поясе этого компьютера.
+  if (!iso) return "";
+  const d = new Date(iso);
+  const p = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 
 function planActions(r, busy) {
@@ -959,9 +972,10 @@ function planActions(r, busy) {
   if (r.status === "failed") {
     // После любой ошибки повтор доступен всегда; занятость проверит сервер.
     const free = (act, label, cls = "") => `<button class="btn small ${cls}" data-pact="${act}">${label}</button>`;
-    return [free("move", "Перенести"), free("now", "Опубликовать повторно", "primary"), free("remove", "Снять", "link")].join(" ");
+    return [free("move", "Точное время…"), free("now", "Опубликовать повторно", "primary"), free("remove", "Снять", "link")].join(" ");
   }
-  const out = [b("move", "Перенести")];
+  const out = [b("move", "Точное время…")];
+  if (r.fixed) out.push(b("slot", "Вернуть в слоты"));
   out.push(b("now", "Опубликовать сейчас", "primary"));
   out.push(b("remove", "Снять", "link"));
   return out.join(" ");
@@ -979,24 +993,26 @@ function pubAction(id, act, rows) {
   };
   if (act === "remove") return confirmBox(`Снять «${r.hook || "клип " + r.clip}» с очереди? Вернуть можно позже.`, "Снять", () => go("remove", {}, "Снято с очереди"));
   if (act === "restore") return go("restore", {}, "Вернулось в очередь");
+  if (act === "slot") return go("at", { slot: true }, "Вернулось в слоты расписания");
   if (act === "retry") return go("retry", {}, "Повторю при следующем проходе");
   if (act === "cancel") return confirmBox(`Отменить загрузку «${r.hook || "клип " + r.clip}»? Reel вернётся в план на ближайший свободный слот.`, "Отменить загрузку", () => go("cancel", {}, "Загрузка отменена, Reel снова в плане"));
   if (act === "now") return confirmBox(`Опубликовать «${r.hook || "клип " + r.clip}» в Instagram прямо сейчас?`, "Опубликовать", () => go("now", {}, "Публикую…"), false);
   if (act === "move") {
     editing = true;
-    openModal(`<h2 style="margin-top:0">Перенести публикацию</h2>
-      <form id="mv"><label class="field"><span>Дата и время, например 01.12 18:00 или +2d</span>
-      <input type="text" name="when" value="${h(r.when_local || "")}"><div class="field-error"></div></label>
-      <div class="row"><span class="spacer"></span><button type="button" class="btn" data-act="cancel">Отмена</button><button class="btn primary">Перенести</button></div></form>`);
+    openModal(`<h2 style="margin-top:0">Точное время публикации</h2>
+      <form id="mv"><label class="field"><span>Дата и время по часам этого компьютера${STATE?.tz ? ` (${h(STATE.tz.name)})` : ""}</span>
+      <input type="datetime-local" name="when" value="${h(localInput(r.slot_at))}"><div class="field-error"></div></label>
+      <div class="small muted" style="margin-bottom:12px">Публикация выйдет ровно в это время и не сдвинется, если поменяются слоты расписания.</div>
+      <div class="row"><span class="spacer"></span><button type="button" class="btn" data-act="cancel">Отмена</button><button class="btn primary">Сохранить</button></div></form>`);
     const form = modal.querySelector("#mv");
     form.querySelector('[data-act="cancel"]').onclick = () => { editing = false; closeModal(); };
     form.onsubmit = async (ev) => {
       ev.preventDefault();
       try {
-        const res = await api(`/api/queue/${id}/move`, { method: "POST", body: { when: form.elements.when.value } });
+        const res = await api(`/api/queue/${id}/at`, { method: "POST", body: { at: form.elements.when.value } });
         editing = false;
         closeModal();
-        toast(`Перенесено на ${res.when_local}`);
+        toast(`Выйдет точно ${res.when_local}`);
         loadPlan();
       } catch (e) {
         form.elements.when.classList.add("invalid");
@@ -1078,12 +1094,16 @@ async function viewSettings() {
   let data;
   try { data = await api("/api/settings"); } catch (e) { return fail(e); }
   const v = data.values;
-  const times = [...v.publish_times];
   render(`<h1>Настройки</h1>
-    <form id="settings" class="card" autocomplete="off">
+    <h2>Расписание</h2>
+    <form id="schedule" class="card" autocomplete="off"><div id="slots" class="slots"></div>
+      <div class="field-error" id="slots-error"></div>
+      <div class="row"><button type="button" class="btn small" id="add-slot">Добавить слот</button><span class="spacer"></span><button class="btn primary">Сохранить расписание</button></div>
+      <div class="small muted" style="margin-top:12px">${tzLine(data.tz)}</div>
+      <div id="sched-preview" class="small" style="margin-top:8px"></div>
+    </form>
+    <form id="settings" class="card" autocomplete="off" style="margin-top:16px">
       <h2 style="margin-top:0">Публикация</h2>
-      <label class="field"><span>Время публикаций (1–3 в день)</span><div class="row" id="times"></div><div class="field-error" data-for="publish_times"></div></label>
-      <label class="field"><span>Часовой пояс</span><input type="text" name="timezone" value="${h(v.timezone)}"><div class="field-error" data-for="timezone"></div></label>
       <div class="field"><span>Постоянные хэштеги</span><div class="muted small">Теперь задаются в шаблоне публикаций: <a href="#/templates">Шаблоны</a>.</div></div>
       <label class="switch" style="margin-bottom:10px"><input type="checkbox" name="auto_queue" ${v.auto_queue ? "checked" : ""}><span>Сразу ставить готовые задачи в очередь</span></label>
       <h2>Нарезка</h2>
@@ -1118,25 +1138,13 @@ async function viewSettings() {
   document.getElementById("tmdb-del").onclick = async () => {
     try { const r = await api("/api/tmdb", { method: "DELETE" }); tmdbState(r.configured); } catch (e) { fail(e); }
   };
+  scheduleEditor();
   const form = document.getElementById("settings");
-  const renderTimes = () => {
-    const box = document.getElementById("times");
-    box.innerHTML = times.map((t, i) => `<input type="text" data-i="${i}" value="${h(t)}" style="width:90px" placeholder="18:00">
-      ${times.length > 1 ? `<button type="button" class="btn small link" data-del="${i}">✕</button>` : ""}`).join("")
-      + (times.length < 3 ? `<button type="button" class="btn small" id="add-time">+ время</button>` : "");
-    box.querySelectorAll("[data-i]").forEach((el) => { el.oninput = () => { times[Number(el.dataset.i)] = el.value.trim(); }; });
-    box.querySelectorAll("[data-del]").forEach((el) => { el.onclick = () => { times.splice(Number(el.dataset.del), 1); renderTimes(); }; });
-    const add = document.getElementById("add-time");
-    if (add) add.onclick = () => { times.push("12:00"); renderTimes(); };
-  };
-  renderTimes();
   form.onsubmit = async (ev) => {
     ev.preventDefault();
     form.querySelectorAll(".field-error").forEach((el) => { el.textContent = ""; });
     form.querySelectorAll(".invalid").forEach((el) => el.classList.remove("invalid"));
     const body = {
-      publish_times: times.filter(Boolean),
-      timezone: form.elements.timezone.value.trim(),
       hashtags: v.hashtags,
       auto_queue: form.elements.auto_queue.checked,
       jobs_dir: form.elements.jobs_dir.value.trim(),
@@ -1382,3 +1390,72 @@ async function loadPreview() {
 window.closeModal = closeModal;
 route();
 poll();
+
+// --- Расписание (фича 005, US4) --------------------------------------------------------
+
+const WEEKDAYS = ["пн", "вт", "ср", "чт", "пт", "сб", "вс"];
+const SLOT_KINDS = [["daily", "Каждый день"], ["weekdays", "Дни недели"], ["monthdays", "Числа месяца"]];
+const MAX_SLOTS = 20;
+
+async function scheduleEditor() {
+  const form = document.getElementById("schedule");
+  let data;
+  try { data = await api("/api/schedule"); } catch (e) { return fail(e); }
+  let slots = data.slots.map((x) => ({ ...x, days: [...x.days] }));
+  const preview = (d) => {
+    document.getElementById("sched-preview").innerHTML =
+      d.warnings.map((w) => `<div style="color:var(--warn)">${h(w)}</div>`).join("")
+      + `<div><b>Ближайшие публикации:</b> <span class="muted">${d.upcoming.map(h).join(", ")}</span></div>`;
+  };
+  const dayButtons = (sl, i) => {
+    if (sl.kind === "weekdays") {
+      return `<div class="seg days">${WEEKDAYS.map((w, k) => `<button type="button" data-day="${i}:${k + 1}" class="${sl.days.includes(k + 1) ? "on" : ""}">${w}</button>`).join("")}</div>`;
+    }
+    if (sl.kind === "monthdays") {
+      return `<div class="mgrid">${Array.from({ length: 31 }, (_, k) => k + 1).map((d) => `<button type="button" data-day="${i}:${d}" class="${sl.days.includes(d) ? "on" : ""}">${d}</button>`).join("")}</div>`;
+    }
+    return "";
+  };
+  const draw = () => {
+    const box = document.getElementById("slots");
+    box.innerHTML = slots.map((sl, i) => `<div class="slot" data-i="${i}">
+      <div class="row"><input type="time" data-time="${i}" value="${h(sl.time)}" required>
+        <div class="seg">${SLOT_KINDS.map(([k, label]) => `<button type="button" data-kind="${i}:${k}" class="${sl.kind === k ? "on" : ""}">${label}</button>`).join("")}</div>
+        <span class="spacer"></span>${slots.length > 1 ? `<button type="button" class="btn small link danger" data-del="${i}">Удалить</button>` : ""}</div>
+      ${dayButtons(sl, i)}</div>`).join("");
+    document.getElementById("add-slot").disabled = slots.length >= MAX_SLOTS;
+    box.querySelectorAll("[data-time]").forEach((el) => { el.oninput = () => { slots[Number(el.dataset.time)].time = el.value; }; });
+    box.querySelectorAll("[data-kind]").forEach((el) => {
+      el.onclick = () => {
+        const [i, kind] = el.dataset.kind.split(":");
+        const sl = slots[Number(i)];
+        if (sl.kind !== kind) { sl.kind = kind; sl.days = kind === "weekdays" ? [1, 3, 5] : kind === "monthdays" ? [1, 15] : []; }
+        draw();
+      };
+    });
+    box.querySelectorAll("[data-day]").forEach((el) => {
+      el.onclick = () => {
+        const [i, d] = el.dataset.day.split(":").map(Number);
+        const days = slots[i].days;
+        slots[i].days = days.includes(d) ? days.filter((x) => x !== d) : [...days, d].sort((a, b) => a - b);
+        draw();
+      };
+    });
+    box.querySelectorAll("[data-del]").forEach((el) => { el.onclick = () => { slots.splice(Number(el.dataset.del), 1); draw(); }; });
+  };
+  document.getElementById("add-slot").onclick = () => { slots.push({ time: "12:00", kind: "daily", days: [] }); draw(); };
+  form.onsubmit = async (ev) => {
+    ev.preventDefault();
+    const err = document.getElementById("slots-error");
+    err.textContent = "";
+    try {
+      const d = await api("/api/schedule", { method: "PUT", body: { slots } });
+      slots = d.slots.map((x) => ({ ...x, days: [...x.days] }));
+      draw();
+      preview(d);
+      toast("Расписание сохранено, план пересчитан");
+    } catch (e) { err.textContent = e.message; }
+  };
+  draw();
+  preview(data);
+}

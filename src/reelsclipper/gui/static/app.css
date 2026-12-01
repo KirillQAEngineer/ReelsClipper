@@ -305,3 +305,13 @@ details.dl > summary { list-style: none; cursor: pointer; }
 details.dl > summary::-webkit-details-marker { display: none; }
 details.dl .menu { position: absolute; right: 0; top: calc(100% + 4px); z-index: 20; display: flex; flex-direction: column; gap: 2px; padding: 6px; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 10px; box-shadow: var(--shadow); white-space: nowrap; }
 .toast .btn { margin-top: 6px; background: var(--bg); color: var(--text); border-color: transparent; }
+
+/* Расписание (фича 005, US4) */
+.slots .slot { border: 1px solid var(--line); border-radius: 10px; padding: 10px; margin-bottom: 10px; }
+.slots .slot .row { flex-wrap: wrap; gap: 8px; }
+.slots .seg { margin-left: 0; }
+.slots .seg.days, .slots .mgrid { margin-top: 8px; }
+.mgrid { display: grid; grid-template-columns: repeat(7, 36px); gap: 4px; }
+.mgrid button { border: 1px solid var(--line); background: var(--panel); border-radius: 6px; padding: 4px 0; cursor: pointer; }
+.mgrid button.on { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+.tag-fixed { display: inline-block; font-size: 11px; padding: 1px 6px; border-radius: 6px; background: var(--accent); color: var(--accent-text); }

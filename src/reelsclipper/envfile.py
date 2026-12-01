@@ -18,13 +18,17 @@ from reelsclipper.config import Settings
 
 PATCHABLE: dict[str, str] = {
     "publish_times": "REELSCLIPPER_PUBLISH_TIMES",
-    "timezone": "REELSCLIPPER_TIMEZONE",
+    "schedule": "REELSCLIPPER_SCHEDULE",
     "hashtags": "REELSCLIPPER_HASHTAGS",
     "auto_queue": "REELSCLIPPER_AUTO_QUEUE",
     "jobs_dir": "REELSCLIPPER_JOBS_DIR",
     "whisper_model": "REELSCLIPPER_WHISPER_MODEL",
     "notify": "REELSCLIPPER_NOTIFY",
 }
+# Поля раздела «Настройки» окна. Расписание пишет /api/schedule, а часовой пояс берётся
+# только с ПК (фича 005, R9): окно его не показывает для выбора и не пишет.
+GUI_FIELDS = ("hashtags", "auto_queue", "jobs_dir", "whisper_model", "notify")
+TIMEZONE_ENV = "REELSCLIPPER_TIMEZONE"
 WHISPER_MODELS = ("tiny", "base", "small", "medium")
 MAX_TIMES = 3
 
@@ -45,7 +49,7 @@ def current(settings: Settings) -> dict[str, Any]:
     """Значения полей, которые окно может менять."""
     return {
         "publish_times": list(settings.publish_times),
-        "timezone": settings.timezone,
+        "schedule": settings.schedule,
         "hashtags": list(settings.hashtags),
         "auto_queue": settings.auto_queue,
         "jobs_dir": str(settings.jobs_dir),
@@ -63,6 +67,8 @@ def _to_env(value: object) -> str:
 
 
 def _quote(value: str) -> str:
+    if value.startswith("[") and "'" not in value:
+        return "'" + value + "'"  # JSON слотов: в одинарных кавычках без экранирования
     if value == "" or re.search(r"[\s#'\"]", value):
         return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
     return value
@@ -96,14 +102,24 @@ def validate(patch: dict[str, Any], base: dict[str, Any] | None = None) -> dict[
     return values
 
 
-def write_patch(path: Path, patch: dict[str, Any], base: dict[str, Any] | None = None) -> None:
-    """Обновляет строки ``.env`` на месте или добавляет в конец, остальное не трогает."""
+def write_patch(
+    path: Path,
+    patch: dict[str, Any],
+    base: dict[str, Any] | None = None,
+    drop: tuple[str, ...] = (),
+) -> None:
+    """Обновляет строки ``.env`` на месте или добавляет в конец, остальное не трогает.
+
+    ``drop`` это переменные, которые нужно убрать (окно убирает ``REELSCLIPPER_TIMEZONE``).
+    """
     values = validate(patch, base)
     lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
     pending = {PATCHABLE[k]: _quote(v) for k, v in values.items()}
     out: list[str] = []
     for line in lines:
         m = re.match(r"^\s*(?:export\s+)?([A-Z0-9_]+)\s*=", line)
+        if m and m.group(1) in drop:
+            continue
         if m and m.group(1) in pending:
             name = m.group(1)
             out.append(f"{name}={pending.pop(name)}")

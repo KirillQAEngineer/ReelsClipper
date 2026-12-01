@@ -403,6 +403,7 @@ def make_app(ctx: GuiContext) -> Bottle:
             "slot_at": p.slot_at,
             "when_local": _local(settings, when),
             "status": p.status.value,
+            "fixed": p.fixed,
             "status_label": QUEUE_LABELS[p.status.value],
             "hook": hook,
             "caption_start": " ".join(caption.split())[:90],
@@ -531,6 +532,7 @@ def make_app(ctx: GuiContext) -> Bottle:
             "account": account,
             "scheduler": scheduler_view(settings),
             "warnings": warnings,
+            "tz": services.tz_view(settings, ctx.now()),
             "now": ctx.now(),
         }
 
@@ -1237,6 +1239,15 @@ def make_app(ctx: GuiContext) -> Bottle:
         when = str(body().get("when") or "")
         return _pub_action(lambda s, st: services.queue_move(s, st, pub_id, when, ctx.now()))
 
+    @app.post("/api/queue/<pub_id:int>/at")
+    @api
+    def queue_at(pub_id: int) -> dict[str, Any]:
+        data = body()
+        when = None if data.get("slot") else str(data.get("at") or "")
+        if when == "":
+            raise ApiError(400, "Нужно at или slot", "at")
+        return _pub_action(lambda s, st: services.queue_at(s, st, pub_id, when, ctx.now()))
+
     @app.post("/api/queue/<pub_id:int>/remove")
     @api
     def queue_remove(pub_id: int) -> dict[str, Any]:
@@ -1363,8 +1374,10 @@ def make_app(ctx: GuiContext) -> Bottle:
     @api
     def settings_get() -> dict[str, Any]:
         settings = ctx.settings()
+        values = envfile.current(settings)
         return {
-            "values": envfile.current(settings),
+            "values": {k: values[k] for k in envfile.GUI_FIELDS},
+            "tz": services.tz_view(settings, ctx.now()),
             "env_path": str(envfile.env_path(ctx.workdir)),
             "whisper_models": list(envfile.WHISPER_MODELS),
         }
@@ -1373,10 +1386,44 @@ def make_app(ctx: GuiContext) -> Bottle:
     @api
     def settings_put() -> dict[str, Any]:
         settings = ctx.settings()
-        patch = {k: v for k, v in body().items() if k in envfile.PATCHABLE}
-        envfile.write_patch(envfile.env_path(ctx.workdir), patch, envfile.current(settings))
+        patch = {k: v for k, v in body().items() if k in envfile.GUI_FIELDS}
+        envfile.write_patch(
+            envfile.env_path(ctx.workdir),
+            patch,
+            envfile.current(settings),
+            drop=(envfile.TIMEZONE_ENV,),
+        )
         ctx._sched_cache = None
-        return {"values": envfile.current(ctx.settings())}
+        values = envfile.current(ctx.settings())
+        return {"values": {k: values[k] for k in envfile.GUI_FIELDS}}
+
+    # --- расписание (фича 005, US4) ---------------------------------------------------
+
+    @app.get("/api/schedule")
+    @api
+    def schedule_get() -> dict[str, Any]:
+        return services.schedule_view(ctx.settings(), ctx.now())
+
+    @app.put("/api/schedule")
+    @api
+    def schedule_put() -> dict[str, Any]:
+        settings = ctx.settings()
+        raw = body().get("slots")
+        if not isinstance(raw, list):
+            raise ApiError(400, "Нужен список slots")
+        slots = services.parse_slots(raw)
+        env = envfile.env_path(ctx.workdir)
+        if settings.db_path.exists():
+            with store() as s:
+                new, _ = services.schedule_set(
+                    s, settings, slots, ctx.now(), env, drop_timezone=True
+                )
+        else:
+            new, _ = services.schedule_set(
+                None, settings, slots, ctx.now(), env, drop_timezone=True
+            )
+        ctx._sched_cache = None
+        return services.schedule_view(new, ctx.now())
 
     return app
 

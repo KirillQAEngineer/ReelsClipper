@@ -49,7 +49,7 @@
 | Метод и путь | Тело | Ответ |
 |---|---|---|
 | `POST /api/jobs/<id>/queue` | `{"clips"?, "account_id"?}` | как в 004, строки с `account` |
-| `GET /api/queue` | | строки плана + `account: {"id","username"}`, `fixed: bool`; `tz: {"name", "offset"}` |
+| `GET /api/queue` | | строки плана + `account: {"id","username"}`, `fixed: bool`; пояс ПК `tz: {"name", "offset"}` отдаёт `GET /api/state` (список плана остаётся списком) |
 | `POST /api/queue/<pub>/account` | `{"account_id"}` | строка; `409` после начала публикации |
 | `POST /api/queue/<pub>/at` | `{"at": "ГГГГ-ММ-ДДTЧЧ:ММ"}` (местное время ПК) или `{"slot": true}` | строка; `422` (прошлое, занято тем же аккаунтом) |
 | `GET /api/schedule` | | `{"slots": [ScheduleSlot], "tz": {"name", "offset"}, "upcoming": ["ДД.ММ ЧЧ:ММ", …14], "warnings"}` |

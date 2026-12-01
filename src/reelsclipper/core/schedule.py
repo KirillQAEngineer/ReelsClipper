@@ -6,13 +6,20 @@
 
 from __future__ import annotations
 
+import re
 from collections import Counter
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
+from reelsclipper.models import MAX_SCHEDULE_SLOTS, ScheduleSlot, SlotKind
+
 MAX_DAYS_AHEAD = 3660  # защита от бесконечного цикла
+
+# Фича 005 (R8): слот это время и правило дней. Простой список времён (фича 002) это
+# слоты «каждый день»; функции ниже принимают и то, и другое.
+Rules = Sequence[time] | Sequence[ScheduleSlot]
 
 
 class ScheduleError(ValueError):
@@ -23,12 +30,35 @@ def _local_day(dt: datetime, tz: ZoneInfo) -> date:
     return dt.astimezone(tz).date()
 
 
-def slots_on(day: date, times: Sequence[time], tz: ZoneInfo) -> list[datetime]:
+def applies(slot: ScheduleSlot, day: date) -> bool:
+    """Работает ли слот в этот местный день. Числа, которых нет в месяце, пропускаются."""
+    if slot.kind == SlotKind.WEEKDAYS:
+        return day.isoweekday() in slot.days
+    if slot.kind == SlotKind.MONTHDAYS:
+        return day.day in slot.days
+    return True
+
+
+def day_times(day: date, times: Rules) -> list[time]:
+    """Времена слотов местного дня; совпадающие сливаются (FR-033)."""
+    out: set[time] = set()
+    for rule in times:
+        if isinstance(rule, ScheduleSlot):
+            if applies(rule, day):
+                out.add(time.fromisoformat(rule.time))
+        else:
+            out.add(rule)
+    return sorted(out)
+
+
+def slots_on(day: date, times: Rules, tz: ZoneInfo) -> list[datetime]:
     """Слоты дня в UTC. Несуществующее при переходе на летнее время время сдвигается вперёд."""
-    return sorted({datetime.combine(day, t, tzinfo=tz).astimezone(UTC) for t in times})
+    return sorted(
+        {datetime.combine(day, t, tzinfo=tz).astimezone(UTC) for t in day_times(day, times)}
+    )
 
 
-def iter_slots(after: datetime, times: Sequence[time], tz: ZoneInfo) -> Iterator[datetime]:
+def iter_slots(after: datetime, times: Rules, tz: ZoneInfo) -> Iterator[datetime]:
     """Все слоты строго после ``after`` по порядку."""
     day = _local_day(after, tz)
     for _ in range(MAX_DAYS_AHEAD):
@@ -42,17 +72,16 @@ def next_slots(
     count: int,
     *,
     after: datetime,
-    times: Sequence[time],
+    times: Rules,
     tz: ZoneInfo,
     taken: Sequence[datetime] = (),
     day_load: Counter[date] | None = None,
 ) -> list[datetime]:
-    """``count`` свободных слотов после ``after``; в день не больше ``len(times)`` публикаций.
+    """``count`` свободных слотов после ``after``; в день не больше, чем слотов в этот день.
 
     ``taken`` это уже занятые слоты, ``day_load`` число уже назначенных публикаций по
     местным дням (например, догоняемых).
     """
-    per_day = len(times)
     load: Counter[date] = Counter(day_load or {})
     busy = set(taken)
     out: list[datetime] = []
@@ -60,7 +89,7 @@ def next_slots(
         return out
     for slot in iter_slots(after, times, tz):
         day = _local_day(slot, tz)
-        if slot in busy or load[day] >= per_day:
+        if slot in busy or load[day] >= len(day_times(day, times)):
             continue
         out.append(slot)
         load[day] += 1
@@ -73,7 +102,7 @@ def assign_slots(
     clip_order: Sequence[int],
     *,
     now: datetime,
-    times: Sequence[time],
+    times: Rules,
     tz: ZoneInfo,
     taken: Sequence[datetime],
 ) -> list[tuple[int, datetime]]:
@@ -128,7 +157,7 @@ def plan_catch_up(
     overdue: Sequence[tuple[int, datetime]],
     upcoming: Sequence[tuple[int, datetime]],
     gap: timedelta,
-    times: Sequence[time],
+    times: Rules,
     tz: ZoneInfo,
 ) -> CatchUpPlan:
     """Первая пропущенная сейчас, следующие через ``gap``; будущие сдвигаются так, чтобы в
@@ -140,13 +169,12 @@ def plan_catch_up(
     catch_up = [(pid, now + gap * i) for i, (pid, _) in enumerate(ordered)]
     if not catch_up:
         return CatchUpPlan([], [])
-    per_day = len(times)
     load: Counter[date] = Counter(_local_day(t, tz) for _, t in catch_up)
     last = catch_up[-1][1]
     shifted: list[tuple[int, datetime]] = []
     for pid, slot in sorted(upcoming, key=lambda p: (p[1], p[0])):
         day = _local_day(slot, tz)
-        if slot > last and load[day] < per_day:
+        if slot > last and load[day] < max(1, len(day_times(day, times))):
             load[day] += 1
             last = slot
             continue
@@ -155,3 +183,55 @@ def plan_catch_up(
         last = new
         shifted.append((pid, new))
     return CatchUpPlan(catch_up, shifted)
+
+
+# --- Фича 005: разбор и запись слотов (contracts/cli.md › Расписание) -----------------
+
+WEEKDAYS = ("пн", "вт", "ср", "чт", "пт", "сб", "вс")
+DAILY_WORDS = ("каждый день", "ежедневно", "daily")
+_SLOT_RE = re.compile(r"^(?P<rule>.*?)\s*(?P<h>\d{1,2}):(?P<m>\d{2})$")
+
+
+def parse_slot(text: str) -> ScheduleSlot:
+    """«пн,ср 18:00», «1,15 12:00», «каждый день 09:30» или просто «18:00»."""
+    raw = " ".join(text.strip().lower().split())
+    m = _SLOT_RE.match(raw)
+    if not m or int(m.group("h")) > 23 or int(m.group("m")) > 59:
+        raise ScheduleError(f"Не понял слот «{text}». Примеры: «пн,ср 18:00», «1,15 12:00»")
+    hhmm = f"{int(m.group('h')):02d}:{m.group('m')}"
+    rule = m.group("rule").strip(" ,")
+    if not rule or rule in DAILY_WORDS:
+        return ScheduleSlot(time=hhmm)
+    parts = [p for p in re.split(r"[\s,]+", rule) if p]
+    try:
+        if all(p in WEEKDAYS for p in parts):
+            return ScheduleSlot(
+                time=hhmm, kind=SlotKind.WEEKDAYS, days=[WEEKDAYS.index(p) + 1 for p in parts]
+            )
+        if all(p.isdigit() for p in parts):
+            return ScheduleSlot(time=hhmm, kind=SlotKind.MONTHDAYS, days=[int(p) for p in parts])
+    except ValueError:
+        raise ScheduleError(f"Слот «{text}»: числа месяца от 1 до 31") from None
+    raise ScheduleError(f"Слот «{text}»: дни это пн–вс или числа 1–31, не вперемешку")
+
+
+def format_slot(slot: ScheduleSlot) -> str:
+    if slot.kind == SlotKind.WEEKDAYS:
+        return ",".join(WEEKDAYS[d - 1] for d in slot.days) + f" {slot.time}"
+    if slot.kind == SlotKind.MONTHDAYS:
+        return ",".join(str(d) for d in slot.days) + f" {slot.time}"
+    return f"каждый день {slot.time}"
+
+
+def check_slots(slots: Sequence[ScheduleSlot]) -> list[str]:
+    """Ошибка для пустого или слишком длинного списка; предупреждения для 29–31 и повторов."""
+    if not 1 <= len(slots) <= MAX_SCHEDULE_SLOTS:
+        raise ScheduleError(f"Нужно от 1 до {MAX_SCHEDULE_SLOTS} слотов")
+    warnings = []
+    for i, slot in enumerate(slots, start=1):
+        if slot.kind == SlotKind.MONTHDAYS and any(d >= 29 for d in slot.days):
+            late = ", ".join(str(d) for d in slot.days if d >= 29)
+            warnings.append(f"Слот {i}: {late} числа бывают не в каждом месяце, там он пропустится")
+    if len({s.model_dump_json() for s in slots}) != len(slots):
+        warnings.append("Есть одинаковые слоты: они считаются одним")
+    return warnings
