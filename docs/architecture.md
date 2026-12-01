@@ -128,7 +128,9 @@ src/reelsclipper/
     app.py            окно pywebview (Cocoa + WKWebView) или --browser; имя и иконка в Dock
     single.py         один экземпляр: gui.lock + сокет gui.sock, второй запуск показывает окно
     bundle.py         ReelsClipper.app в ~/Applications (Info.plist, скрипт запуска .venv)
-    demo.py           демо-задачи для --demo (настоящий конвейер на фейках, без сети)
+    demo.py           демо-задачи для --demo (настоящий конвейер на фейках, без сети);
+                      [005] второй аккаунт, слоты, библиотека баннеров, Reel с баннерами
+                      во втором аккаунте, обрезанный Reel, задача «Свой ролик»
     static/           index.html, app.css, app.js: 5 разделов (с 004 «Шаблоны»), светлая
                       и тёмная тема
   publisher.py    [002] очередь (queue_job, пауза), проход publish --due: блокировка
@@ -222,8 +224,11 @@ tests/
                       ASS по стилю, схема v3 и миграция
   integration/test_prepare_templates.py  [004] снимок, применение, выложенные клипы, равенство с 002
   contract/test_cli_templates.py         [004] группа reelsclipper templates
+  integration/test_metadata_005.py       [005] SC-003: обрезанный Reel, Reel с баннером,
+                      скачанные Reel и клип, свой ролик без тегов и байтов исходника
   gui/            [003] smoke в браузере (маркер gui, вне CI): все разделы, обе темы, без
-                      ошибок консоли; скриншоты в tests/gui/out/
+                      ошибок консоли; [005] вкладки «Длина» и «Баннеры», окно своего ролика;
+                      скриншоты в tests/gui/out/
 scripts/
   make_icon.py    [003] генерация иконки (uv run --with pillow)
   measure_idle.py [003] CPU и память окна в простое (uv run --with psutil)
