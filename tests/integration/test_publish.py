@@ -399,3 +399,17 @@ def test_paused_queue_is_not_caught_up_until_login(world: World) -> None:
     world.run(later + timedelta(minutes=1))
     assert world.ig.published_count == 1
     assert sum(p.caught_up for p in world.pubs()) == 2
+
+
+def test_busy_job_is_not_uploaded_until_lock_free(world: World) -> None:
+    """Пересборка Reel (обрезка, баннеры) держит замок задачи: публикатор ждёт её."""
+    from reelsclipper.locks import job_lock
+
+    job = _queue(world)
+    with job_lock(job.job_dir) as got:
+        assert got
+        result = world.run(SLOT1 + timedelta(minutes=2))
+        assert result.published == [] and len(result.busy) == 1
+        assert all(p.status == S.QUEUED for p in world.pubs())
+        assert world.ig.containers == {}
+    assert len(world.run(SLOT1 + timedelta(minutes=7)).published) == 1

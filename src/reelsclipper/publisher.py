@@ -32,7 +32,7 @@ from reelsclipper.core.reels_limits import publish_problems
 from reelsclipper.core.schedule import assign_slots, next_slots, plan_catch_up
 from reelsclipper.errors import IgAuthError, IgError, IgTransientError
 from reelsclipper.joblog import JobLog
-from reelsclipper.locks import try_lock
+from reelsclipper.locks import job_lock, try_lock
 from reelsclipper.models import (
     IgAccount,
     IgAccountStatus,
@@ -292,6 +292,7 @@ class PassResult:
     published: list[int] = field(default_factory=list)
     failed: list[int] = field(default_factory=list)
     postponed: list[int] = field(default_factory=list)
+    busy: list[int] = field(default_factory=list)  # задача пересобирается: возьмём позже
     paused: bool = False
 
 
@@ -561,17 +562,28 @@ class Publisher:
     def _publish(self, pub: Publication, now: datetime) -> None:
         try:
             job, asset = self._job_asset(pub)
-            reel = job.job_dir / asset.file
-            if not reel.exists():
-                raise FileNotFoundError(reel)
-            problems = publish_problems(self.probe(reel), reel.stat().st_size, asset.caption)
-            if problems:
-                raise _Unfit("; ".join(problems))
             used, total = self.ig().publishing_limit()
             if used >= total:
                 self._postpone(pub, now)
                 return
-            pub = self._set(pub, status=S.UPLOADING, started_at=now, container_id=None, error=None)
+            # Замок задачи: обрезка, баннеры и пересборка Reel не меняют файл, пока он
+            # уходит в Instagram. Правка проверяет статус под этим же замком, поэтому после
+            # перехода в UPLOADING она уже откажет; замок нужен только на сам переход.
+            with job_lock(job.job_dir) as got:
+                if not got:
+                    self.log.info("publish.job_busy", pub=pub.id, job=pub.job_id)
+                    self._result.busy.append(pub.id)
+                    return  # строка остаётся в очереди, следующий проход возьмёт её
+                job, asset = self._job_asset(pub)
+                reel = job.job_dir / asset.file
+                if not reel.exists():
+                    raise FileNotFoundError(reel)
+                problems = publish_problems(self.probe(reel), reel.stat().st_size, asset.caption)
+                if problems:
+                    raise _Unfit("; ".join(problems))
+                pub = self._set(
+                    pub, status=S.UPLOADING, started_at=now, container_id=None, error=None
+                )
             self.log.info("publish.start", pub=pub.id, job=pub.job_id, clip=pub.clip_index)
             container_id = self.ig().create_reel_container(asset.caption, asset.thumb_offset_ms)
             pub = self._set(pub, container_id=container_id)
