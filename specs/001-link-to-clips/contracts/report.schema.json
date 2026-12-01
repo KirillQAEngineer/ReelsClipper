@@ -42,6 +42,7 @@
           "text": {"type": "string"},
           "confidence": {"enum": ["high", "medium", "low"]},
           "reframe": {"enum": ["speaker", "motion", "center", "letterbox"]},
+          "edited": {"type": "boolean", "description": "Фича 005: отрезок задан владельцем"},
           "new_metadata": {
             "type": "object",
             "required": ["creation_time", "uid"],

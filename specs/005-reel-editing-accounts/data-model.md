@@ -11,13 +11,13 @@
 | ig_user_id | str | UNIQUE, из `/me` |
 | username | str | |
 | account_type | BUSINESS / MEDIA_CREATOR | |
-| api_host | instagram / facebook | вход Instagram Login или Facebook Login (фича 002) |
 | token_issued_at, token_expires_at | UTC | expires > issued |
 | status | active / expired / revoked | |
 | is_default | bool | ровно один основной, если аккаунты есть |
 | last_warned_at | UTC? | |
 
-Токен: keyring `reelsclipper` / `instagram:<ig_user_id>`. В базе, логах, окне его нет.
+Хост API (Instagram Login или Facebook Login) определяется по самому токену, как в 002,
+и в базе не хранится. Токен: keyring `reelsclipper` / `instagram:<ig_user_id>`. В базе, логах, окне его нет.
 `account_key` шаблонов и задач = `ig:<ig_user_id>` (как в 004); шаблоны под `default`
 переходят к основному аккаунту, как при первом входе в 004.
 

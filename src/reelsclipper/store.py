@@ -59,15 +59,27 @@ CREATE TABLE IF NOT EXISTS stages (
     error       TEXT,
     PRIMARY KEY (job_id, stage)
 );
-CREATE TABLE IF NOT EXISTS ig_account (
-    id               INTEGER PRIMARY KEY CHECK (id = 1),
-    ig_user_id       TEXT NOT NULL,
+CREATE TABLE IF NOT EXISTS ig_accounts (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    ig_user_id       TEXT NOT NULL UNIQUE,
     username         TEXT NOT NULL,
     account_type     TEXT NOT NULL,
     token_issued_at  TEXT NOT NULL,
     token_expires_at TEXT NOT NULL,
     status           TEXT NOT NULL,
+    is_default       INTEGER NOT NULL DEFAULT 0,
     last_warned_at   TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ig_accounts_one_default
+    ON ig_accounts(is_default) WHERE is_default = 1;
+CREATE TABLE IF NOT EXISTS banners (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    name        TEXT NOT NULL UNIQUE,
+    kind        TEXT NOT NULL,
+    image       TEXT,
+    text        TEXT,
+    style       TEXT NOT NULL,
+    created_at  TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS publications (
     id              INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -107,11 +119,17 @@ JOB_COLUMNS_V3 = (
     ("account_key", f"TEXT NOT NULL DEFAULT '{DEFAULT_ACCOUNT}'"),
     ("template_id", "INTEGER"),
     ("content_type", "TEXT NOT NULL DEFAULT 'other'"),
+    ("kind", "TEXT NOT NULL DEFAULT 'link'"),
+)
+PUBLICATION_COLUMNS_V4 = (
+    ("account_id", "INTEGER REFERENCES ig_accounts(id) ON DELETE SET NULL"),
+    ("fixed", "INTEGER NOT NULL DEFAULT 0"),
 )
 
 # Версия схемы (PRAGMA user_version): 1 = фича 001, 2 = фича 002 (этап prepare, публикации),
-# 3 = фича 004 (шаблоны, аккаунт и шаблон задачи).
-SCHEMA_VERSION = 3
+# 3 = фича 004 (шаблоны, аккаунт и шаблон задачи), 4 = фича 005 (несколько аккаунтов,
+# баннеры, аккаунт и точное время у публикации, вид задачи).
+SCHEMA_VERSION = 4
 INFLIGHT = (
     PublicationStatus.UPLOADING,
     PublicationStatus.PROCESSING,
@@ -129,6 +147,8 @@ _PUB_FIELDS = (
     "published_at",
     "caught_up",
     "error",
+    "account_id",
+    "fixed",
 )
 
 # Разрешённые переходы статуса задачи (data-model.md › Job, «Переходы статуса»).
@@ -172,6 +192,10 @@ class BrokenTemplate(StoreError):
     pass
 
 
+class AccountNotFound(StoreError):
+    pass
+
+
 def new_job_id(now: datetime | None = None) -> str:
     """``YYYYMMDD-HHMMSS-<6 hex>``: без названия и ID ролика (FR-018)."""
     ts = (now or utcnow()).strftime("%Y%m%d-%H%M%S")
@@ -195,11 +219,27 @@ class Store:
         self._migrate()
 
     def _add_columns(self) -> None:
-        """Колонки фичи 004 в ``jobs`` (ALTER TABLE, если базы создана раньше)."""
-        have = {r["name"] for r in self._conn.execute("PRAGMA table_info(jobs)")}
-        for name, decl in JOB_COLUMNS_V3:
-            if name not in have:
-                self._conn.execute(f"ALTER TABLE jobs ADD COLUMN {name} {decl}")
+        """Колонки фич 004–005 (ALTER TABLE, если база создана раньше)."""
+        for table, columns in (("jobs", JOB_COLUMNS_V3), ("publications", PUBLICATION_COLUMNS_V4)):
+            have = {r["name"] for r in self._conn.execute(f"PRAGMA table_info({table})")}
+            for name, decl in columns:
+                if name not in have:
+                    self._conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {decl}")
+        self._move_single_account()
+
+    def _move_single_account(self) -> None:
+        """Фича 005: строка ``ig_account`` (один аккаунт) становится основным в ``ig_accounts``."""
+        old = self._row("SELECT name FROM sqlite_master WHERE type='table' AND name='ig_account'")
+        if old is None:
+            return
+        with self._tx() as c:
+            c.execute(
+                "INSERT OR IGNORE INTO ig_accounts (ig_user_id, username, account_type,"
+                " token_issued_at, token_expires_at, status, is_default, last_warned_at)"
+                " SELECT ig_user_id, username, account_type, token_issued_at,"
+                " token_expires_at, status, 1, last_warned_at FROM ig_account"
+            )
+            c.execute("DROP TABLE ig_account")
 
     def _migrate(self) -> None:
         """Догоняет базу старой версии: у задач появляются строки новых этапов.
@@ -216,8 +256,9 @@ class Store:
                     "INSERT OR IGNORE INTO stages (job_id, stage, status) VALUES (?, ?, ?)",
                     [(job_id, st.value, StageStatus.PENDING.value) for st in STAGES],
                 )
-            # Фича 004: задачи до шаблонов принадлежат текущему аккаунту.
-            c.execute("UPDATE jobs SET account_key = ?", (self.current_account_key(),))
+            if version < 3:
+                # Фича 004: задачи до шаблонов принадлежат текущему аккаунту.
+                c.execute("UPDATE jobs SET account_key = ?", (self.current_account_key(),))
             c.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
     def close(self) -> None:
@@ -444,23 +485,58 @@ class Store:
                 return stage
         return None
 
-    # --- аккаунт Instagram -----------------------------------------------------------
+    # --- аккаунты Instagram (фича 002, несколько с фичи 005) ------------------------------
 
-    def get_account(self) -> IgAccount | None:
-        row = self._row("SELECT * FROM ig_account WHERE id = 1")
-        if row is None:
-            return None
-        return IgAccount.model_validate({k: v for k, v in dict(row).items() if k != "id"})
+    @staticmethod
+    def _account(row: sqlite3.Row) -> IgAccount:
+        data = dict(row)
+        data["is_default"] = bool(data["is_default"])
+        return IgAccount.model_validate(data)
+
+    def list_accounts(self) -> list[IgAccount]:
+        rows = self._conn.execute("SELECT * FROM ig_accounts ORDER BY is_default DESC, id")
+        return [self._account(r) for r in rows]
+
+    def get_account(self, account_id: int | None = None) -> IgAccount | None:
+        """Аккаунт по id; без id основной (как единственный аккаунт фичи 002)."""
+        if account_id is None:
+            row = self._row("SELECT * FROM ig_accounts WHERE is_default = 1")
+        else:
+            row = self._row("SELECT * FROM ig_accounts WHERE id = ?", account_id)
+        return self._account(row) if row is not None else None
+
+    def find_account(self, ref: str) -> IgAccount | None:
+        """По id, ``@username``, ``username`` или ID Instagram."""
+        ref = ref.strip()
+        if ref.isdigit():
+            found = self.get_account(int(ref))
+            if found is not None:
+                return found
+        row = self._row(
+            "SELECT * FROM ig_accounts WHERE lower(username) = lower(?) OR ig_user_id = ?",
+            ref.removeprefix("@"),
+            ref,
+        )
+        return self._account(row) if row is not None else None
 
     def upsert_account(self, account: IgAccount) -> IgAccount:
+        """Добавляет аккаунт или обновляет его по ID Instagram; первый становится основным."""
         account = IgAccount.model_validate(account.model_dump())
         with self._tx() as c:
+            has_default = c.execute(
+                "SELECT 1 FROM ig_accounts WHERE is_default = 1 AND ig_user_id != ?",
+                (account.ig_user_id,),
+            ).fetchone()
+            existing = c.execute(
+                "SELECT is_default FROM ig_accounts WHERE ig_user_id = ?", (account.ig_user_id,)
+            ).fetchone()
+            is_default = bool(existing["is_default"]) if existing else not has_default
             c.execute(
-                "INSERT INTO ig_account (id, ig_user_id, username, account_type,"
-                " token_issued_at, token_expires_at, status, last_warned_at)"
-                " VALUES (1, ?, ?, ?, ?, ?, ?, ?)"
-                " ON CONFLICT(id) DO UPDATE SET ig_user_id=excluded.ig_user_id,"
-                " username=excluded.username, account_type=excluded.account_type,"
+                "INSERT INTO ig_accounts (ig_user_id, username, account_type,"
+                " token_issued_at, token_expires_at, status, is_default, last_warned_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+                " ON CONFLICT(ig_user_id) DO UPDATE SET username=excluded.username,"
+                " account_type=excluded.account_type,"
                 " token_issued_at=excluded.token_issued_at,"
                 " token_expires_at=excluded.token_expires_at, status=excluded.status,"
                 " last_warned_at=excluded.last_warned_at",
@@ -471,29 +547,55 @@ class Store:
                     _dt(account.token_issued_at),
                     _dt(account.token_expires_at),
                     account.status.value,
+                    int(is_default),
                     _dt(account.last_warned_at),
                 ),
             )
-        return account
+        found = self._row("SELECT * FROM ig_accounts WHERE ig_user_id = ?", account.ig_user_id)
+        assert found is not None
+        return self._account(found)
 
-    def update_account(self, **fields: Any) -> IgAccount:
-        current = self.get_account()
+    def update_account(self, account_id: int | None = None, **fields: Any) -> IgAccount:
+        current = self.get_account(account_id)
         if current is None:
             raise StoreError("Instagram не подключён: reelsclipper ig login")
+        fields.pop("id", None)
+        fields.pop("is_default", None)
         return self.upsert_account(current.model_copy(update=fields))
 
-    def delete_account(self) -> None:
+    def set_default_account(self, account_id: int) -> IgAccount:
+        if self.get_account(account_id) is None:
+            raise AccountNotFound(f"Нет аккаунта {account_id}")
         with self._tx() as c:
-            c.execute("DELETE FROM ig_account")
+            c.execute("UPDATE ig_accounts SET is_default = 0 WHERE is_default = 1")
+            c.execute("UPDATE ig_accounts SET is_default = 1 WHERE id = ?", (account_id,))
+        account = self.get_account(account_id)
+        assert account is not None
+        return account
 
-    def set_account_status(self, status: IgAccountStatus) -> IgAccount:
-        return self.update_account(status=status)
+    def delete_account(self, account_id: int | None = None) -> None:
+        """Удаляет аккаунт (без id основной); основным становится самый старый из оставшихся."""
+        target = self.get_account(account_id)
+        if target is None:
+            return
+        with self._tx() as c:
+            c.execute("DELETE FROM ig_accounts WHERE id = ?", (target.id,))
+            if target.is_default:
+                c.execute(
+                    "UPDATE ig_accounts SET is_default = 1"
+                    " WHERE id = (SELECT MIN(id) FROM ig_accounts)"
+                )
+
+    def set_account_status(
+        self, status: IgAccountStatus, account_id: int | None = None
+    ) -> IgAccount:
+        return self.update_account(account_id, status=status)
 
     # --- шаблоны (фича 004) -----------------------------------------------------------
 
     def current_account_key(self) -> str:
         """``ig:<id>`` подключённого аккаунта, иначе ``default`` (data-model.md › AccountKey)."""
-        row = self._row("SELECT ig_user_id FROM ig_account WHERE id = 1")
+        row = self._row("SELECT ig_user_id FROM ig_accounts WHERE is_default = 1")
         return f"ig:{row['ig_user_id']}" if row is not None else DEFAULT_ACCOUNT
 
     def account_keys(self) -> list[str]:
@@ -726,6 +828,7 @@ class Store:
     def _pub(row: sqlite3.Row) -> Publication:
         data = dict(row)
         data["caught_up"] = bool(data["caught_up"])
+        data["fixed"] = bool(data["fixed"])
         return Publication.model_validate(data)
 
     def _row(self, sql: str, *params: object) -> sqlite3.Row | None:

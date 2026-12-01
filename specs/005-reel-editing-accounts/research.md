@@ -84,8 +84,7 @@ Python через cv2 (медленно, дублирует ffmpeg).
 ## R7. Несколько аккаунтов
 
 **Решение**: схема версии 4: таблица `ig_accounts` (id, ig_user_id UNIQUE, username,
-account_type, token_issued_at, token_expires_at, status, is_default, last_warned_at,
-api_host), миграция переносит строку `ig_account` (id=1) как основной аккаунт. Токены в
+account_type, token_issued_at, token_expires_at, status, is_default, last_warned_at), миграция переносит строку `ig_account` (id=1) как основной аккаунт. Токены в
 keyring под ключом `instagram:<ig_user_id>`; старый ключ `instagram` переносится при
 миграции и удаляется после успешной записи (FR-025). У `publications` новая колонка
 `account_id` (NULL = основной на момент публикации). `IgClient` создаётся на аккаунт;
