@@ -350,7 +350,7 @@ class Publisher:
         if age > REFRESH_AFTER and left < REFRESH_BEFORE and can_store():
             try:
                 token, expires_in = self.ig().refresh_token()
-                if set_token(token):
+                if set_token(token, account.ig_user_id):
                     account = self.store.update_account(
                         token_issued_at=now,
                         token_expires_at=now + timedelta(seconds=expires_in or 60 * 86400),

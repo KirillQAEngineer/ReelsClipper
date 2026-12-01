@@ -38,7 +38,7 @@ from reelsclipper.models import (
 )
 from reelsclipper.publisher import ACTIVE as ACTIVE_STATUSES
 from reelsclipper.publisher import QueueError, next_free_slot, pause_queue, queue_job, resume_queue
-from reelsclipper.secrets import delete_token, get_token, remember, set_token
+from reelsclipper.secrets import delete_token, get_account_token, remember, set_token
 from reelsclipper.stages import Adapters, atomic_write_json
 from reelsclipper.store import INFLIGHT, JobNotFound, Store, StoreError
 
@@ -199,7 +199,8 @@ def ig_login(
             EXIT_ARGS,
             "token",
         )
-    stored = set_token(token)
+    ig_user_id = str(me.get("user_id") or me.get("id") or "")
+    stored = set_token(token, ig_user_id or None)
     env_token = settings.ig_access_token.get_secret_value() if settings.ig_access_token else ""
     if not stored and env_token != token:
         raise ServiceError(
@@ -208,7 +209,7 @@ def ig_login(
             EXIT_ARGS,
         )
     account = IgAccount(
-        ig_user_id=str(me.get("user_id") or me.get("id") or ""),
+        ig_user_id=ig_user_id,
         username=username,
         account_type=IgAccountType(kind),
         token_issued_at=now,
@@ -222,7 +223,7 @@ def ig_login(
         ),
     )
     with Store(settings.db_path) as store:
-        store.upsert_account(account)
+        account = store.upsert_account(account)
         # Фича 004, R6: шаблоны, созданные до подключения, переходят к первому аккаунту.
         store.move_account_templates(DEFAULT_ACCOUNT, f"ig:{account.ig_user_id}")
         resumed = resume_queue(store)
@@ -246,12 +247,21 @@ def never_expires(account: IgAccount) -> bool:
 
 
 def ig_logout(settings: Settings) -> int:
-    """Удаляет токен и ставит очередь на паузу. Возвращает число приостановленных."""
-    delete_token()
+    """Выход из основного аккаунта: токен удаляется, очередь на паузе. Число приостановленных."""
     with Store(settings.db_path) as store:
-        if store.get_account() is not None:
+        account = store.get_account()
+        delete_token(account.ig_user_id if account else None)
+        if account is not None:
+            delete_token()
             store.set_account_status(IgAccountStatus.REVOKED)
         return pause_queue(store)
+
+
+def account_token(settings: Settings, account: IgAccount | None) -> str | None:
+    """Токен аккаунта (фича 005): свой ключ в хранилище; основной наследует ключ 002."""
+    if account is None:
+        return None
+    return get_account_token(settings, account.ig_user_id, account.is_default)
 
 
 def get_account(settings: Settings) -> IgAccount | None:
@@ -268,7 +278,7 @@ def ig_check(
     account = get_account(settings)
     if account is None:
         raise ServiceError("Instagram не подключён: reelsclipper ig login", EXIT_PUBLISH)
-    token = get_token(settings)
+    token = account_token(settings, account)
     if account.status != IgAccountStatus.ACTIVE or not token:
         raise ServiceError("Доступа нет: reelsclipper ig login", EXIT_PUBLISH)
     if account.token_expires_at <= now:

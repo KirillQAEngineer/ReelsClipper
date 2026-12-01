@@ -128,6 +128,13 @@ class ContentType(StrEnum):
     FILM = "film"
 
 
+class JobKind(StrEnum):
+    """Откуда задача (фича 005, R10): нарезка по ссылке или свой загруженный ролик."""
+
+    LINK = "link"
+    UPLOAD = "upload"
+
+
 class JobMode(StrEnum):
     AUTO = "auto"
     PICK = "pick"
@@ -191,6 +198,8 @@ class Job(_Model):
     account_key: str = "default"
     template_id: int | None = None
     content_type: ContentType = ContentType.OTHER
+    # Фича 005: нарезка по ссылке или свой ролик (data-model.md › Job.kind).
+    kind: JobKind = JobKind.LINK
 
     @field_validator("id")
     @classmethod
@@ -390,6 +399,8 @@ class Clip(_Model):
     reframe: Reframe
     new_metadata: NewMetadata
     metadata_check: MetadataCheck
+    # Фича 005: отрезок задан владельцем, длина проверяется по лимитам Reels (R3).
+    edited: bool = False
 
     @field_validator("file")
     @classmethod
@@ -405,6 +416,10 @@ class Clip(_Model):
         if self.end_s <= self.start_s:
             raise ValueError("конец клипа раньше начала")
         lim = _limits(info)
+        if self.edited:
+            if not REEL_MIN_S - 0.1 <= self.duration_s <= REEL_MAX_S + 0.1:
+                raise ValueError(f"длина клипа {self.duration_s:.3f} с вне 3 с–15 мин")
+            return self
         # Фактическая длина по ffprobe может отличаться на кадр.
         if not lim.clip_min_s - 0.1 <= self.duration_s <= lim.clip_max_s + 0.1:
             raise ValueError(
@@ -529,6 +544,8 @@ class CaptionEntry(_Model):
     cover_at_s: float | None = Field(default=None, ge=0)
     template_id: int | None = None
     template_version: int | None = None
+    # Фича 005: целевой аккаунт до постановки в очередь (None = основной).
+    account_id: int | None = Field(default=None, ge=1)
 
 
 class Captions(_Model):
@@ -600,8 +617,13 @@ class IgAccountStatus(StrEnum):
 
 
 class IgAccount(_Model):
-    """Подключённый аккаунт; сам токен хранится вне базы (research.md R11)."""
+    """Подключённый аккаунт; сам токен хранится вне базы (research.md R11).
 
+    Фича 005: аккаунтов несколько (таблица ``ig_accounts``), ровно один основной.
+    """
+
+    id: int | None = Field(default=None, ge=1)
+    is_default: bool = False
     ig_user_id: str = Field(min_length=1)
     username: str = Field(min_length=1)
     account_type: IgAccountType
@@ -615,6 +637,11 @@ class IgAccount(_Model):
         if self.token_expires_at <= self.token_issued_at:
             raise ValueError("срок токена раньше времени выдачи")
         return self
+
+    @property
+    def account_key(self) -> str:
+        """Ключ шаблонов и задач аккаунта (фича 004): ``ig:<id>``."""
+        return f"ig:{self.ig_user_id}"
 
 
 class PublicationStatus(StrEnum):
@@ -645,6 +672,9 @@ class Publication(_Model):
     published_at: UtcDatetime | None = None
     caught_up: bool = False
     error: str | None = None
+    # Фича 005: целевой аккаунт (None = основной) и точное время владельца.
+    account_id: int | None = Field(default=None, ge=1)
+    fixed: bool = False
     queued_at: UtcDatetime = Field(default_factory=utcnow)
     updated_at: UtcDatetime = Field(default_factory=utcnow)
 
@@ -805,3 +835,132 @@ class PosterOption(_Model):
     width: int = 0
     height: int = 0
     vote: float = 0.0
+
+
+# --- Фича 005: правки Reel, баннеры, слоты расписания (specs/005-.../data-model.md) ---
+
+MAX_BANNERS_PER_REEL = 5
+BANNER_NAME_MAX = 60
+BANNER_TEXT_MAX = 80
+BANNER_IMAGE_MAX_BYTES = 5 * 1024 * 1024
+BANNER_IMAGE_MAX_SIDE = 4096
+MAX_SCHEDULE_SLOTS = 20
+_HHMM_RE = r"^([01][0-9]|2[0-3]):[0-5][0-9]$"
+
+
+class BannerKind(StrEnum):
+    IMAGE = "image"
+    TEXT = "text"
+
+
+class BannerSize(StrEnum):
+    S = "S"
+    M = "M"
+    L = "L"
+
+
+class BannerStyle(_Model):
+    text_color: str = Field(default="#FFFFFF", pattern=COLOR_RE)
+    backdrop_color: str = Field(default="#000000", pattern=COLOR_RE)
+    backdrop_opacity: int = Field(default=60, ge=0, le=100)
+    size: BannerSize = BannerSize.M
+
+
+class Banner(_Model):
+    """Баннер в библиотеке (data-model.md › Banner)."""
+
+    id: int | None = Field(default=None, ge=1)
+    name: str = Field(min_length=1, max_length=BANNER_NAME_MAX)
+    kind: BannerKind
+    image: str | None = None  # banners/<sha256>.png относительно data_dir
+    text: str | None = Field(default=None, min_length=1, max_length=BANNER_TEXT_MAX)
+    style: BannerStyle = Field(default_factory=BannerStyle)
+    created_at: UtcDatetime = Field(default_factory=utcnow)
+
+    @field_validator("name", "text")
+    @classmethod
+    def _strip(cls, value: str | None) -> str | None:
+        return " ".join(value.split()) if value is not None else None
+
+    @model_validator(mode="after")
+    def _kind(self) -> Banner:
+        if self.kind == BannerKind.IMAGE and not self.image:
+            raise ValueError("у баннера-картинки нужен файл")
+        if self.kind == BannerKind.TEXT and not self.text:
+            raise ValueError("у текстового баннера нужен текст")
+        return self
+
+
+class BannerPlacement(_Model):
+    """Баннер на конкретном Reel: копия параметров и место (data-model.md › BannerPlacement)."""
+
+    banner_id: int | None = Field(default=None, ge=1)
+    kind: BannerKind
+    image: str | None = None
+    text: str | None = Field(default=None, min_length=1, max_length=BANNER_TEXT_MAX)
+    style: BannerStyle = Field(default_factory=BannerStyle)
+    x: float = Field(default=0.5, ge=0, le=1)
+    y: float = Field(default=0.85, ge=0, le=1)
+    width: float = Field(default=0.4, ge=0.05, le=1)
+    start_s: float | None = Field(default=None, ge=0)
+    end_s: float | None = Field(default=None, ge=0)
+
+    @model_validator(mode="after")
+    def _check(self) -> BannerPlacement:
+        if self.kind == BannerKind.IMAGE and not self.image:
+            raise ValueError("у баннера-картинки нужен файл")
+        if self.kind == BannerKind.TEXT and not self.text:
+            raise ValueError("у текстового баннера нужен текст")
+        if (self.start_s is None) != (self.end_s is None):
+            raise ValueError("отрезок баннера задаётся началом и концом вместе")
+        if self.start_s is not None and self.end_s is not None and self.end_s <= self.start_s:
+            raise ValueError("конец показа баннера раньше начала")
+        return self
+
+
+class ClipEdit(_Model):
+    """``publish/edits/clip_NN.json``: правка Reel владельцем (data-model.md › ClipEdit)."""
+
+    index: int = Field(ge=1, le=MAX_CLIPS)
+    start_s: Seconds
+    end_s: Seconds
+    snap: bool = True
+    banners: list[BannerPlacement] = Field(default_factory=list, max_length=MAX_BANNERS_PER_REEL)
+    updated_at: UtcDatetime = Field(default_factory=utcnow)
+
+    @model_validator(mode="after")
+    def _check(self) -> ClipEdit:
+        length = self.end_s - self.start_s
+        if not REEL_MIN_S <= length <= REEL_MAX_S:
+            raise ValueError(f"длина Reel {length:.1f} с вне 3 с–15 мин")
+        return self
+
+    @property
+    def duration_s(self) -> float:
+        return self.end_s - self.start_s
+
+
+class SlotKind(StrEnum):
+    DAILY = "daily"
+    WEEKDAYS = "weekdays"
+    MONTHDAYS = "monthdays"
+
+
+class ScheduleSlot(_Model):
+    """Слот расписания: время и правило дней (data-model.md › ScheduleSlot)."""
+
+    time: str = Field(pattern=_HHMM_RE)
+    kind: SlotKind = SlotKind.DAILY
+    days: list[int] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _days(self) -> ScheduleSlot:
+        if self.kind == SlotKind.DAILY:
+            if self.days:
+                raise ValueError("у слота «каждый день» дни не задаются")
+            return self
+        top = 7 if self.kind == SlotKind.WEEKDAYS else 31
+        if not self.days or any(not 1 <= d <= top for d in self.days):
+            raise ValueError(f"дни слота: от 1 до {top}, хотя бы один")
+        self.__dict__["days"] = sorted(set(self.days))
+        return self

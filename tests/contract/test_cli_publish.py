@@ -69,9 +69,10 @@ def test_ig_login_hidden_prompt_stores_token(
     assert result.exit_code == 0, result.output
     assert "Подключён @kirill_reels (Creator), доступ до 30.01.2027" in result.output
     assert SECRET_TOKEN not in result.output
-    assert memory_keyring.data[("reelsclipper", "instagram")] == SECRET_TOKEN
     account = db.get_account()
     assert account is not None and account.ig_user_id == ig.user_id
+    # Фича 005: у каждого аккаунта свой ключ в хранилище.
+    assert memory_keyring.data[("reelsclipper", f"instagram:{ig.user_id}")] == SECRET_TOKEN
 
 
 def test_ig_login_rejects_personal_account(runner: CliRunner, ig: FakeInstagram) -> None:

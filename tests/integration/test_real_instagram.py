@@ -16,11 +16,11 @@ import time
 
 import pytest
 
+from reelsclipper import services
 from reelsclipper.adapters.ffmpeg import FFmpeg
 from reelsclipper.adapters.instagram import InstagramClient
 from reelsclipper.config import load_settings
 from reelsclipper.core.reels_limits import publish_problems
-from reelsclipper.secrets import get_token
 from reelsclipper.stages.prepare import load_assets
 from reelsclipper.store import Store
 
@@ -31,11 +31,12 @@ def test_real_publish_one_reel() -> None:
     if os.environ.get("REELSCLIPPER_IG_REAL") != "1":
         pytest.skip("боевая публикация только с REELSCLIPPER_IG_REAL=1")
     settings = load_settings()
-    token = get_token(settings)
+    with Store(settings.db_path) as store:
+        account = store.get_account()
+    token = services.account_token(settings, account)
     if not token:
         pytest.skip("нет токена: reelsclipper ig login")
     with Store(settings.db_path) as store:
-        account = store.get_account()
         job_id = os.environ.get("REELSCLIPPER_IG_TEST_JOB")
         job = store.get_job(job_id) if job_id else store.last_job()
     if account is None or job is None:

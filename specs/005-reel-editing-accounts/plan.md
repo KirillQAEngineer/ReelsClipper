@@ -117,7 +117,7 @@ specs/005-reel-editing-accounts/
 ```text
 src/reelsclipper/
 ├── models.py            # + ClipEdit, Banner, BannerPlacement, BannerStyle, ScheduleSlot,
-│                        #   JobKind; IgAccount + id/is_default/api_host; Publication +
+│                        #   JobKind; IgAccount + id/is_default; Publication +
 │                        #   account_id/fixed; CaptionEntry + account_id; Clip + edited
 ├── config.py            # schedule (REELSCLIPPER_SCHEDULE), slots из publish_times,
 │                        #   timezone только переопределение

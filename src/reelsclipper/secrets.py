@@ -62,34 +62,75 @@ def can_store() -> bool:
         return False
 
 
-def set_token(token: str) -> bool:
+def _key(ig_user_id: str | None) -> str:
+    """Ключ токена в хранилище: свой у каждого аккаунта (фича 005, R7)."""
+    return f"{ACCOUNT}:{ig_user_id}" if ig_user_id else ACCOUNT
+
+
+def set_token(token: str, ig_user_id: str | None = None) -> bool:
     """Сохраняет токен в хранилище секретов; ``False``, если хранилища нет."""
     remember(token)
     if not can_store():
         return False
     try:
-        _keyring().set_password(SERVICE, ACCOUNT, token)
+        _keyring().set_password(SERVICE, _key(ig_user_id), token)
     except Exception:
         return False
     return True
 
 
-def get_token(settings: Settings | None = None) -> str | None:
-    """Токен из хранилища секретов, иначе из настройки ``ig_access_token``."""
-    token: str | None = None
+def _read(key: str) -> str | None:
     try:
-        token = _keyring().get_password(SERVICE, ACCOUNT)
+        value: str | None = _keyring().get_password(SERVICE, key)
     except Exception:
-        token = None
+        return None
+    return value or None
+
+
+def get_token(settings: Settings | None = None, ig_user_id: str | None = None) -> str | None:
+    """Токен аккаунта из хранилища секретов.
+
+    Без ``ig_user_id`` или если ключа аккаунта ещё нет: общий ключ фичи 002, затем
+    настройка ``ig_access_token``. Общий ключ принадлежит основному аккаунту, поэтому для
+    других аккаунтов его не читают (см. :func:`get_account_token`).
+    """
+    token = _read(_key(ig_user_id)) if ig_user_id else None
+    if not token:
+        token = _read(ACCOUNT)
     if not token and settings is not None and settings.ig_access_token is not None:
         token = settings.ig_access_token.get_secret_value() or None
     remember(token)
     return token
 
 
-def delete_token() -> None:
+def get_account_token(settings: Settings | None, ig_user_id: str, is_default: bool) -> str | None:
+    """Токен конкретного аккаунта; общий ключ 002 переносится основному аккаунту."""
+    token = _read(_key(ig_user_id))
+    if token:
+        remember(token)
+        return token
+    if not is_default:
+        return None
+    return migrate_legacy_token(ig_user_id) or get_token(settings)
+
+
+def migrate_legacy_token(ig_user_id: str) -> str | None:
+    """Переносит общий ключ ``instagram`` под ключ аккаунта; старый удаляется после проверки."""
+    legacy = _read(ACCOUNT)
+    if not legacy:
+        return None
+    remember(legacy)
+    if not set_token(legacy, ig_user_id) or _read(_key(ig_user_id)) != legacy:
+        return legacy
     with contextlib.suppress(Exception):
         _keyring().delete_password(SERVICE, ACCOUNT)
+    return legacy
+
+
+def delete_token(ig_user_id: str | None = None) -> None:
+    for key in {_key(ig_user_id), ACCOUNT} if ig_user_id is None else {_key(ig_user_id)}:
+        with contextlib.suppress(Exception):
+            _keyring().delete_password(SERVICE, key)
 
 
 # --- ключ TMDB (фича 004, research.md R12) --------------------------------------------

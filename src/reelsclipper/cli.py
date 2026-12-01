@@ -51,7 +51,7 @@ from reelsclipper.publisher import (
     Publisher,
     publish_lock,
 )
-from reelsclipper.secrets import get_token, mask
+from reelsclipper.secrets import mask
 from reelsclipper.services import KIND_LABELS, QUEUE_LABELS, TYPE_LABELS, ServiceError
 from reelsclipper.stages import Adapters, AwaitingSelection, read_json
 from reelsclipper.stages.download import check_probe
@@ -638,10 +638,10 @@ def _notifier(settings: Settings, log: JobLog | None = None) -> Callable[[str], 
 
 def _publisher(store: Store, settings: Settings, log: JobLog) -> Publisher:
     def factory() -> Any:
-        token = get_token(settings)
+        account = store.get_account()
+        token = services.account_token(settings, account)
         if not token:
             raise IgAuthError("токен Instagram не найден", 190)
-        account = store.get_account()
         return make_instagram(settings, token, account.ig_user_id if account else None)
 
     def probe(path: Path) -> dict[str, Any]:

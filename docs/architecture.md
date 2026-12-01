@@ -120,7 +120,8 @@ src/reelsclipper/
                       и тёмная тема
   publisher.py    [002] очередь (queue_job, пауза), проход publish --due: блокировка
                       publish.lock, продление токена, восстановление, шаги R2, повторы
-  secrets.py      [002] токен в keyring с фолбэком на .env, маскирование в логах
+  secrets.py      [002] токен в keyring с фолбэком на .env, маскирование в логах;
+                  [005] свой ключ у каждого аккаунта, перенос общего ключа
   osscheduler.py  [002] автозапуск publish --due: plist launchd, systemd timer, schtasks;
                       отметка последнего прохода publish.last
   config.py       [+] настройки REELSCLIPPER_* и .env, пороги длительности, только локальный Ollama
@@ -237,6 +238,14 @@ scripts/
 превью `clip_NN_k.jpg`. Ключ TMDB только в Keychain (`reelsclipper`/`tmdb`) или
 `REELSCLIPPER_TMDB_TOKEN`.
 Модель: [`data-model.md`](../specs/004-publication-templates/data-model.md).
+
+Фича 005 (схема v4): таблица `ig_accounts` вместо `ig_account` (несколько аккаунтов,
+ровно один основной `is_default`; миграция переносит подключённый аккаунт основным),
+таблица `banners` (библиотека баннеров), колонки `publications.account_id` (целевой
+аккаунт, пусто = основной) и `publications.fixed` (точное время владельца), `jobs.kind`
+(`link` или `upload`). Токен каждого аккаунта лежит в keyring под ключом
+`instagram:<ig_user_id>`; общий ключ `instagram` фичи 002 при первом обращении
+переносится основному аккаунту и удаляется.
 
 ## Способы взаимодействия
 
