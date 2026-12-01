@@ -315,3 +315,10 @@ details.dl .menu { position: absolute; right: 0; top: calc(100% + 4px); z-index:
 .mgrid button { border: 1px solid var(--line); background: var(--panel); border-radius: 6px; padding: 4px 0; cursor: pointer; }
 .mgrid button.on { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
 .tag-fixed { display: inline-block; font-size: 11px; padding: 1px 6px; border-radius: 6px; background: var(--accent); color: var(--accent-text); }
+/* Фича 005, US3: аккаунты */
+.acc-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; vertical-align: middle; }
+.acc-dot.ok { background: var(--ok); }
+.acc-dot.warn { background: var(--warn); }
+.acc-dot.bad { background: var(--bad); }
+.acc-select { font: inherit; font-size: 12px; padding: 2px 4px; max-width: 160px; }
+.acc-pick { display: flex; align-items: center; gap: 6px; }

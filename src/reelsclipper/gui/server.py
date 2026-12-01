@@ -27,7 +27,7 @@ from urllib.parse import urlparse
 import bottle
 from bottle import Bottle, HTTPResponse, request, response, static_file
 
-from reelsclipper import envfile, films, metadata_view, services, templates, worker
+from reelsclipper import accounts, envfile, films, metadata_view, services, templates, worker
 from reelsclipper.assets import ICON_PNG
 from reelsclipper.config import Settings, load_settings
 from reelsclipper.locks import is_locked, job_lock_path
@@ -37,6 +37,7 @@ from reelsclipper.models import (
     MIN_CLIPS,
     STAGES,
     ContentType,
+    IgAccount,
     Job,
     JobStatus,
     PosterOption,
@@ -131,6 +132,11 @@ def _error(status: int, message: str, field: str | None = None, code: int = 2) -
 
 
 _SERVICE_STATUS = {1: 502, 2: 422, 5: 409}
+
+
+def _is_int(value: Any) -> bool:
+    """Целое из JSON; ``true``/``false`` в Python тоже int, их отсекаем."""
+    return isinstance(value, int) and not isinstance(value, bool)
 
 
 def _service_status(exc: ServiceError) -> int:
@@ -387,16 +393,30 @@ def make_app(ctx: GuiContext) -> Bottle:
                     "has_subtitles": a.has_subtitles,
                     "duration_s": a.duration_s,
                     "publish": entry.publish if entry else True,
-                    "publication": pub_view(ctx.settings(), pub, job) if pub else None,
+                    # Фича 005: выбранный аккаунт Reel (None = основной).
+                    "account_id": entry.account_id if entry else None,
+                    "publication": pub_view(ctx.settings(), pub, job, account=acc_of(s, pub))
+                    if pub
+                    else None,
                 }
             )
         return out
 
+    def acc_of(s: Store, p: Publication) -> IgAccount | None:
+        """Куда уйдёт Reel строки плана: свой аккаунт или (``NULL``) основной."""
+        return s.get_account(p.account_id) if p.account_id else s.get_account()
+
     def pub_view(
-        settings: Settings, p: Publication, job: Job | None, hook: str = "", caption: str = ""
+        settings: Settings,
+        p: Publication,
+        job: Job | None,
+        hook: str = "",
+        caption: str = "",
+        account: IgAccount | None = None,
     ) -> dict[str, Any]:
         when = p.published_at if p.status == PublicationStatus.PUBLISHED else p.slot_at
         return {
+            "account": {"id": account.id, "username": account.username} if account else None,
             "id": p.id,
             "job_id": p.job_id,
             "clip": p.clip_index,
@@ -525,11 +545,28 @@ def make_app(ctx: GuiContext) -> Bottle:
         warnings = []
         if account and (account["status"] != "active" or account["expired"]):
             warnings.append("Доступ к Instagram истёк или отключён: переподключи аккаунт")
+        # Фича 005: короткий список аккаунтов для выбора у Reel и в плане (без токенов).
+        accs: list[dict[str, Any]] = []
+        if settings.db_path.exists():
+            with store() as s:
+                accs = [
+                    {
+                        "id": a.id,
+                        "username": a.username,
+                        "is_default": a.is_default,
+                        "status": a.status.value,
+                    }
+                    for a in s.list_accounts()
+                ]
+        for a in accs:
+            if not a["is_default"] and a["status"] != "active":
+                warnings.append(f"Доступ к @{a['username']} истёк: его Reels на паузе")
         return {
             "busy": bool(active) or any(j["status"] == "running" for j in jobs),
             "workers": [worker_view(r) for r in active + [r for r in runs if r not in active][:10]],
             "jobs": jobs,
             "account": account,
+            "accounts": accs,
             "scheduler": scheduler_view(settings),
             "warnings": warnings,
             "tz": services.tz_view(settings, ctx.now()),
@@ -647,9 +684,10 @@ def make_app(ctx: GuiContext) -> Bottle:
             tid = data.get("template_id")
             if tid is not None:
                 tpl = templates.get(s, int(tid))
-                if tpl.account_key != job.account_key:
+                # Фича 005: «Собрать по шаблону @имя» переводит задачу на аккаунт шаблона.
+                if tpl.account_key != job.account_key and not data.get("switch_account"):
                     raise ApiError(409, "Шаблон другого аккаунта")
-                job = s.update_job(job.id, template_id=tpl.id)
+                job = s.update_job(job.id, template_id=tpl.id, account_key=tpl.account_key)
             if not data.get("apply"):
                 return {"template": templates.job_state(s, settings, job).as_dict()}
             if busy_with(job.id):
@@ -1196,20 +1234,26 @@ def make_app(ctx: GuiContext) -> Bottle:
     @api
     def job_queue(job_id: str) -> dict[str, Any]:
         settings = ctx.settings()
-        raw = body().get("clips")
+        data = body()
+        raw = data.get("clips")
         if raw is not None and (
             not isinstance(raw, list) or not all(isinstance(i, int) for i in raw)
         ):
             raise ApiError(400, "Номера Reels списком", "clips")
+        account_id = data.get("account_id")
+        if account_id is not None and (
+            not isinstance(account_id, int) or isinstance(account_id, bool)
+        ):
+            raise ApiError(400, "Номер аккаунта числом", "account_id")
         with store() as s:
             job = get_job(s, job_id)
             try:
-                added = services.queue_add(s, settings, job, ctx.now(), raw)
+                added = services.queue_add(s, settings, job, ctx.now(), raw, account_id)
             except ServiceError as exc:
                 raise ApiError(409, exc.message) from None
             if not added:
                 raise ApiError(409, "Задача уже в очереди")
-            return {"added": [pub_view(settings, p, job) for p in added]}
+            return {"added": [pub_view(settings, p, job, account=acc_of(s, p)) for p in added]}
 
     @app.get("/api/queue")
     @api
@@ -1220,7 +1264,14 @@ def make_app(ctx: GuiContext) -> Bottle:
         with store() as s:
             pubs = services.list_plan(s, str(request.query.get("all") or "0") == "1")
             return [
-                pub_view(settings, r["pub"], r["job"], str(r["hook"] or ""), str(r["caption"]))
+                pub_view(
+                    settings,
+                    r["pub"],
+                    r["job"],
+                    str(r["hook"] or ""),
+                    str(r["caption"]),
+                    account=r["account"],
+                )
                 for r in services.plan_rows(s, pubs)
             ]
 
@@ -1231,7 +1282,7 @@ def make_app(ctx: GuiContext) -> Bottle:
             job = None
             with contextlib.suppress(JobNotFound):
                 job = s.get_job(pub.job_id)
-            return pub_view(settings, pub, job)
+            return pub_view(settings, pub, job, account=acc_of(s, pub))
 
     @app.post("/api/queue/<pub_id:int>/move")
     @api
@@ -1247,6 +1298,24 @@ def make_app(ctx: GuiContext) -> Bottle:
         if when == "":
             raise ApiError(400, "Нужно at или slot", "at")
         return _pub_action(lambda s, st: services.queue_at(s, st, pub_id, when, ctx.now()))
+
+    @app.post("/api/queue/<pub_id:int>/account")
+    @api
+    def queue_account(pub_id: int) -> dict[str, Any]:
+        """Сменить аккаунт строки плана (фича 005, US3); после начала публикации 409."""
+        account_id = body().get("account_id")
+        if not isinstance(account_id, int) or isinstance(account_id, bool):
+            raise ApiError(400, "Номер аккаунта числом", "account_id")
+
+        def change(s: Store, st: Settings) -> Publication:
+            pub = services.get_pub(s, pub_id)
+            try:
+                services.ensure_editable(pub)
+            except ServiceError as exc:
+                raise ApiError(409, exc.message) from None
+            return services.queue_account(s, st, pub_id, account_id, ctx.now())
+
+        return _pub_action(change)
 
     @app.post("/api/queue/<pub_id:int>/remove")
     @api
@@ -1284,9 +1353,10 @@ def make_app(ctx: GuiContext) -> Bottle:
             )
             if not waiting_retry:
                 services.ensure_editable(pub)
-            acc = s.get_account()
+            acc = acc_of(s, pub)
             if acc is None or acc.status.value != "active":
-                raise ApiError(409, "Instagram не подключён: раздел Instagram", code=5)
+                name = f" @{acc.username}" if acc else ""
+                raise ApiError(409, f"Instagram{name} не подключён: раздел Instagram", code=5)
         response.status = 202
         return spawn("publish_now", {"pub": pub_id}, pub.job_id)
 
@@ -1324,11 +1394,16 @@ def make_app(ctx: GuiContext) -> Bottle:
                 problem = exc.message.replace(
                     ": reelsclipper ig login", ". Подключи Instagram заново"
                 )
+        listing: dict[str, Any] = {"accounts": [], "default_id": None}
+        if settings.db_path.exists():
+            with store() as s:
+                listing = accounts.list_view(s, settings, ctx.now())
         return {
             "account": account,
             "quota": quota,
             "problem": problem,
             "can_store_secret": can_store(),
+            **listing,
         }
 
     @app.post("/api/ig/login")
@@ -1347,6 +1422,71 @@ def make_app(ctx: GuiContext) -> Bottle:
             raise ApiError(status, exc.message, exc.field, exc.code) from None
         del token, data
         return {"account": account_view(settings), "resumed": resumed, "username": account.username}
+
+    @app.post("/api/ig/<aid:int>/default")
+    @api
+    def ig_default(aid: int) -> dict[str, Any]:
+        settings = ctx.settings()
+        with store() as s:
+            account = accounts.set_default(s, aid)
+            return accounts.view(s, settings, account, ctx.now())
+
+    @app.get("/api/ig/<aid:int>/status")
+    @api
+    def ig_account_status(aid: int) -> dict[str, Any]:
+        """Квота и доступ одного аккаунта (кнопка «Проверить» в списке)."""
+        settings = ctx.settings()
+        try:
+            _, used, total = services.ig_check(settings, ctx.client_factory, ctx.now(), aid)
+        except ServiceError as exc:
+            problem = mask(exc.message.replace(": reelsclipper ig login", ""))
+            return {"quota": None, "problem": problem}
+        return {"quota": {"used": used, "total": total}, "problem": None}
+
+    @app.delete("/api/ig/<aid:int>")
+    @api
+    def ig_delete(aid: int) -> Any:
+        """Удалить аккаунт; с Reels в плане нужен ``move_to`` или ``unqueue`` (FR-024)."""
+        data = body()
+        move_to = data.get("move_to")
+        if move_to is not None and not _is_int(move_to):
+            raise ApiError(400, "Номер аккаунта числом", "move_to")
+        settings = ctx.settings()
+        with store() as s:
+            try:
+                accounts.remove(
+                    settings,
+                    s,
+                    aid,
+                    ctx.now(),
+                    move_to=move_to,
+                    unqueue=bool(data.get("unqueue")),
+                )
+            except accounts.AccountInUse as exc:
+                return _json(
+                    {
+                        "error": exc.message,
+                        "field": exc.field,
+                        "code": exc.code,
+                        "queued": exc.queued,
+                    },
+                    409,
+                )
+        response.status = 204
+        return None
+
+    @app.put("/api/jobs/<job_id>/clips/<n:int>/account")
+    @api
+    def clip_account(job_id: str, n: int) -> dict[str, Any]:
+        """Аккаунт Reel до постановки в очередь; ``template_hint``, если шаблон чужой."""
+        account_id = body().get("account_id")
+        if account_id is not None and (
+            not isinstance(account_id, int) or isinstance(account_id, bool)
+        ):
+            raise ApiError(400, "Номер аккаунта числом", "account_id")
+        with store() as s:
+            job = get_job(s, job_id)
+            return services.set_clip_account(s, job, n, account_id)
 
     @app.post("/api/ig/logout")
     @api

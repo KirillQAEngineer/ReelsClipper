@@ -81,15 +81,15 @@ US1 → US4 → US3 → поправка конституции → US2 → US6 
 
 **Independent Test**: quickstart.md › 3.
 
-- [ ] T024 [P] [US3] Тесты сервиса аккаунтов в `tests/unit/test_accounts.py`: добавление второго, повторный вход обновляет токен без дубля, смена основного, удаление с Reels в плане без решения → `AccountInUse`, с `move_to` и `unqueue`, удаление убирает токен, новый аккаунт получает «Стандартный» шаблон
-- [ ] T025 [P] [US3] Тесты публикатора в `tests/integration/test_publisher_accounts.py`: два Reel в один слот на разные аккаунты публикуются оба, каждый своим токеном; истёкший токен одного аккаунта ставит на паузу только его строки; суточный лимит считается на аккаунт
-- [ ] T026 [P] [US3] Контрактные тесты `ig accounts/default/logout`, `queue add --account`, `queue account` в `tests/contract/test_cli_accounts.py` и `GET /api/ig`, `POST /api/ig/<aid>/default`, `DELETE /api/ig/<aid>`, `PUT .../clips/<n>/account`, `POST /api/queue/<pub>/account` в `tests/contract/test_gui_api.py`; токен не встречается ни в одном ответе и логе
-- [ ] T027 [US3] `src/reelsclipper/accounts.py`: `add(settings, token, ig_user_id?)` через `/me`, `set_default`, `remove(id, move_to?, unqueue?)`, `view` без токена (research.md R7; data-model.md › IgAccount.ig_user_id, IgAccount.status, IgAccount.is_default)
-- [ ] T028 [US3] `src/reelsclipper/publisher.py`: `IgClient` и токен по `Publication.account_id` (data-model.md › Publication.account_id; NULL = основной), ёмкость слота один Reel на аккаунт, пауза и лимиты на аккаунт
-- [ ] T029 [US3] Выбор аккаунта у Reel: `CaptionEntry.account_id` (data-model.md › CaptionEntry.account_id) в `src/reelsclipper/services.py`, перенос в строку плана при `queue_add`, подсказка о шаблоне другого аккаунта (`template_hint`)
-- [ ] T030 [US3] CLI `ig login` (добавляет или обновляет), `ig accounts`, `ig default`, `ig logout <acc> [--move-to|--unqueue]`, `ig status [acc]`, `queue add --account`, `queue account` в `src/reelsclipper/cli.py`
-- [ ] T031 [US3] API аккаунтов и выбора аккаунта в `src/reelsclipper/gui/server.py` (contracts/gui-api.md › Аккаунты)
-- [ ] T032 [US3] Окно: список аккаунтов, «Добавить аккаунт», «Сделать основным», «Удалить» с выбором перевода; выбор аккаунта в карточке Reel и в строке плана в `src/reelsclipper/gui/static/app.js`
+- [X] T024 [P] [US3] Тесты сервиса аккаунтов в `tests/unit/test_accounts.py`: добавление второго, повторный вход обновляет токен без дубля, смена основного, удаление с Reels в плане без решения → `AccountInUse`, с `move_to` и `unqueue`, удаление убирает токен, новый аккаунт получает «Стандартный» шаблон
+- [X] T025 [P] [US3] Тесты публикатора в `tests/integration/test_publisher_accounts.py`: два Reel в один слот на разные аккаунты публикуются оба, каждый своим токеном; истёкший токен одного аккаунта ставит на паузу только его строки; суточный лимит считается на аккаунт
+- [X] T026 [P] [US3] Контрактные тесты `ig accounts/default/logout`, `queue add --account`, `queue account` в `tests/contract/test_cli_accounts.py` и `GET /api/ig`, `POST /api/ig/<aid>/default`, `DELETE /api/ig/<aid>`, `PUT .../clips/<n>/account`, `POST /api/queue/<pub>/account` в `tests/contract/test_gui_api.py`; токен не встречается ни в одном ответе и логе
+- [X] T027 [US3] `src/reelsclipper/accounts.py`: `add(settings, token, ig_user_id?)` через `/me`, `set_default`, `remove(id, move_to?, unqueue?)`, `view` без токена (research.md R7; data-model.md › IgAccount.ig_user_id, IgAccount.status, IgAccount.is_default)
+- [X] T028 [US3] `src/reelsclipper/publisher.py`: `IgClient` и токен по `Publication.account_id` (data-model.md › Publication.account_id; NULL = основной), ёмкость слота один Reel на аккаунт, пауза и лимиты на аккаунт
+- [X] T029 [US3] Выбор аккаунта у Reel: `CaptionEntry.account_id` (data-model.md › CaptionEntry.account_id) в `src/reelsclipper/services.py`, перенос в строку плана при `queue_add`, подсказка о шаблоне другого аккаунта (`template_hint`)
+- [X] T030 [US3] CLI `ig login` (добавляет или обновляет), `ig accounts`, `ig default`, `ig logout <acc> [--move-to|--unqueue]`, `ig status [acc]`, `queue add --account`, `queue account` в `src/reelsclipper/cli.py`
+- [X] T031 [US3] API аккаунтов и выбора аккаунта в `src/reelsclipper/gui/server.py` (contracts/gui-api.md › Аккаунты)
+- [X] T032 [US3] Окно: список аккаунтов, «Добавить аккаунт», «Сделать основным», «Удалить» с выбором перевода; выбор аккаунта в карточке Reel и в строке плана в `src/reelsclipper/gui/static/app.js`
 
 **Checkpoint**: SC-004 на подменённом API.
 

@@ -743,16 +743,29 @@ class Store:
 
     # --- публикации -------------------------------------------------------------------
 
-    def add_publications(self, job_id: str, slots: list[tuple[int, datetime]]) -> list[Publication]:
-        """Ставит клипы задачи в очередь; уже стоящие клипы не добавляются (FR-019)."""
+    def add_publications(
+        self, job_id: str, slots: list[tuple[int, datetime]], account_id: int | None = None
+    ) -> list[Publication]:
+        """Ставит клипы задачи в очередь; уже стоящие клипы не добавляются (FR-019).
+
+        ``account_id`` целевой аккаунт строк (фича 005); ``None`` = основной.
+        """
         now = _dt(utcnow())
         added: list[Publication] = []
         with self._tx() as c:
             for clip_index, slot_at in slots:
                 cur = c.execute(
                     "INSERT OR IGNORE INTO publications (job_id, clip_index, slot_at, status,"
-                    " queued_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
-                    (job_id, clip_index, _dt(slot_at), PublicationStatus.QUEUED.value, now, now),
+                    " queued_at, updated_at, account_id) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        job_id,
+                        clip_index,
+                        _dt(slot_at),
+                        PublicationStatus.QUEUED.value,
+                        now,
+                        now,
+                        account_id,
+                    ),
                 )
                 if cur.rowcount:
                     added.append(self._pub(self._one_pub(c, cur.lastrowid)))
@@ -814,6 +827,35 @@ class Store:
         with self._tx() as c:
             c.execute(f"UPDATE publications SET {sets} WHERE id=?", (*values, pub_id))
         return updated
+
+    def update_publication_if(
+        self, pub_id: int, statuses: tuple[PublicationStatus, ...], **fields: Any
+    ) -> Publication | None:
+        """Меняет поля строки, только пока она в одном из ``statuses`` (фича 005).
+
+        Проверка и запись идут одной транзакцией: строку, которую планировщик успел взять
+        в работу, не трогаем и возвращаем ``None``.
+        """
+        unknown = set(fields) - set(_PUB_FIELDS)
+        if unknown:
+            raise StoreError(f"Нельзя менять поля публикации: {sorted(unknown)}")
+        current = self.get_publication(pub_id)
+        updated = Publication.model_validate(
+            current.model_copy(update=fields | {"updated_at": utcnow()}).model_dump()
+        )
+        names = (*fields, "updated_at")
+        values = [
+            _dt(v) if isinstance(v, datetime) else v.value if hasattr(v, "value") else v
+            for v in (getattr(updated, f) for f in names)
+        ]
+        sets = ", ".join(f"{f}=?" for f in names)
+        marks = ", ".join("?" for _ in statuses)
+        with self._tx() as c:
+            cur = c.execute(
+                f"UPDATE publications SET {sets} WHERE id=? AND status IN ({marks})",
+                (*values, pub_id, *(st.value for st in statuses)),
+            )
+        return self.get_publication(pub_id) if cur.rowcount else None
 
     def move_publication(
         self, pub_id: int, slot_at: datetime, statuses: tuple[PublicationStatus, ...]

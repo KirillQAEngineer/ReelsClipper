@@ -225,11 +225,15 @@ def ig_login(
             else timedelta(days=TOKEN_DAYS)
         ),
     )
+    from reelsclipper.templates import ensure_templates
+
     with Store(settings.db_path) as store:
         account = store.upsert_account(account)
         # Фича 004, R6: шаблоны, созданные до подключения, переходят к первому аккаунту.
-        store.move_account_templates(DEFAULT_ACCOUNT, f"ig:{account.ig_user_id}")
-        resumed = resume_queue(store)
+        store.move_account_templates(DEFAULT_ACCOUNT, account.account_key)
+        # Фича 005: второй и следующие аккаунты получают свой «Стандартный».
+        ensure_templates(store, settings, account.account_key)
+        resumed = resume_queue(store, account)
     return account, resumed
 
 
@@ -250,14 +254,17 @@ def never_expires(account: IgAccount) -> bool:
 
 
 def ig_logout(settings: Settings) -> int:
-    """Выход из основного аккаунта: токен удаляется, очередь на паузе. Число приостановленных."""
+    """Выход из основного аккаунта: токен удаляется, его Reels на паузе. Число приостановленных.
+
+    Аккаунт остаётся в списке («войдите заново»); убрать его совсем: ``accounts.remove``.
+    """
     with Store(settings.db_path) as store:
         account = store.get_account()
         delete_token(account.ig_user_id if account else None)
         if account is not None:
             delete_token()
-            store.set_account_status(IgAccountStatus.REVOKED)
-        return pause_queue(store)
+            store.set_account_status(IgAccountStatus.REVOKED, account.id)
+        return pause_queue(store, account)
 
 
 def account_token(settings: Settings, account: IgAccount | None) -> str | None:
@@ -267,18 +274,24 @@ def account_token(settings: Settings, account: IgAccount | None) -> str | None:
     return get_account_token(settings, account.ig_user_id, account.is_default)
 
 
-def get_account(settings: Settings) -> IgAccount | None:
+def get_account(settings: Settings, account_id: int | None = None) -> IgAccount | None:
+    """Аккаунт по id; без id основной."""
     if not settings.db_path.exists():
         return None
     with Store(settings.db_path) as store:
-        return store.get_account()
+        return store.get_account(account_id)
 
 
 def ig_check(
-    settings: Settings, client_factory: ClientFactory, now: datetime
+    settings: Settings,
+    client_factory: ClientFactory,
+    now: datetime,
+    account_id: int | None = None,
 ) -> tuple[IgAccount, int, int]:
-    """Аккаунт активен и может публиковать: аккаунт, использовано и всего за сутки."""
-    account = get_account(settings)
+    """Аккаунт (без id основной) активен и может публиковать: аккаунт, использовано и всего
+    за сутки.
+    """
+    account = get_account(settings, account_id)
     if account is None:
         raise ServiceError("Instagram не подключён: reelsclipper ig login", EXIT_PUBLISH)
     token = account_token(settings, account)
@@ -400,6 +413,8 @@ def plan_rows(store: Store, pubs: list[Publication]) -> list[dict[str, Any]]:
     from reelsclipper.stages.prepare import load_asset
 
     jobs: dict[str, Job | None] = {}
+    accounts = {a.id: a for a in store.list_accounts()}
+    default = next((a for a in accounts.values() if a.is_default), None)
     rows = []
     for p in pubs:
         if p.job_id not in jobs:
@@ -416,6 +431,8 @@ def plan_rows(store: Store, pubs: list[Publication]) -> list[dict[str, Any]]:
                 "caption": asset.caption if asset else "",
                 "asset": asset,
                 "job": job,
+                # Фича 005: куда уйдёт Reel; ``NULL`` = основной аккаунт.
+                "account": accounts.get(p.account_id) if p.account_id else default,
             }
         )
     return rows
@@ -428,12 +445,89 @@ def list_plan(store: Store, show_all: bool = False) -> list[Publication]:
 
 
 def queue_add(
-    store: Store, settings: Settings, job: Job, now: datetime, clips: list[int] | None = None
+    store: Store,
+    settings: Settings,
+    job: Job,
+    now: datetime,
+    clips: list[int] | None = None,
+    account_id: int | None = None,
 ) -> list[Publication]:
     try:
-        return queue_job(store, settings, job, now, clips)
+        return queue_job(store, settings, job, now, clips, account_id)
     except QueueError as exc:
         raise ServiceError(str(exc)) from None
+
+
+def queue_account(
+    store: Store, settings: Settings, pub_id: int, account_id: int, now: datetime
+) -> Publication:
+    """Сменить аккаунт строки плана до начала публикации (фича 005, US3).
+
+    Слот остаётся, если он свободен у нового аккаунта; иначе строка встаёт в его ближайший
+    свободный слот после прежнего времени, а точное время снимается.
+    """
+    from reelsclipper.core.schedule import next_slots
+    from reelsclipper.publisher import account_of, taken_slots
+
+    pub = get_pub(store, pub_id)
+    ensure_editable(pub)
+    target = store.get_account(account_id)
+    if target is None:
+        raise ServiceError(f"Нет аккаунта {account_id}", EXIT_ARGS, "account_id")
+    fields: dict[str, Any] = {"account_id": target.id}
+    # Reel на паузе (у прежнего аккаунта истёк ключ) у рабочего аккаунта снова ждёт слот.
+    if pub.status == PublicationStatus.PAUSED and target.status == IgAccountStatus.ACTIVE:
+        fields |= {"status": PublicationStatus.QUEUED, "next_attempt_at": None}
+    taken = taken_slots(store, exclude=pub.id, account_id=target.id)
+    if account_of(store)(pub.account_id) != target.id and pub.slot_at in taken:
+        (slot,) = next_slots(
+            1,
+            after=max(now, pub.slot_at),
+            times=settings.slot_rules,
+            tz=settings.tz,
+            taken=taken,
+        )
+        fields |= {"slot_at": slot, "fixed": False, "next_attempt_at": None}
+    changed = store.update_publication_if(pub.id, EDITABLE, **fields)
+    if changed is None:
+        raise ServiceError(f"Публикация {pub.id} уже загружается, аккаунт не сменить.")
+    return changed
+
+
+def set_clip_account(store: Store, job: Job, index: int, account_id: int | None) -> dict[str, Any]:
+    """Аккаунт Reel до постановки в очередь (``CaptionEntry.account_id``, фича 005, US3).
+
+    Если шаблон задачи принадлежит другому аккаунту, ответ несёт ``template_hint``: окно
+    предлагает собрать описание по основному шаблону выбранного аккаунта, но само не
+    пересобирает.
+    """
+    from reelsclipper.stages.prepare import captions_path, load_captions
+
+    if not captions_path(job).exists():
+        raise ServiceError(f"Сначала подготовь задачу: reelsclipper stage prepare {job.id}")
+    account = store.get_account(account_id)
+    if account is None:
+        raise ServiceError(f"Нет аккаунта {account_id}", EXIT_ARGS, "account_id")
+    captions = load_captions(job)
+    entry = captions.get(index)
+    if entry is None:
+        raise ServiceError(f"Клипа {index} нет в задаче {job.id}")
+    stored = None if account.is_default and account_id is None else account.id
+    clips = [
+        c.model_copy(update={"account_id": stored}) if c.index == index else c
+        for c in captions.clips
+    ]
+    atomic_write_json(captions_path(job), Captions(clips=clips))
+    out: dict[str, Any] = {"account_id": account.id}
+    if account.account_key != job.account_key:
+        tpl = store.default_template(account.account_key)
+        out["template_hint"] = {
+            "account_id": account.id,
+            "username": account.username,
+            "template_id": tpl.id if tpl else None,
+            "template": tpl.name if tpl else None,
+        }
+    return out
 
 
 def get_pub(store: Store, pub_id: int) -> Publication:
@@ -441,6 +535,10 @@ def get_pub(store: Store, pub_id: int) -> Publication:
         return store.get_publication(pub_id)
     except StoreError:
         raise ServiceError(f"Публикация не найдена: {pub_id}") from None
+
+
+# Строки, которые можно менять: ещё не начали публиковаться.
+EDITABLE = (PublicationStatus.QUEUED, PublicationStatus.PAUSED, PublicationStatus.FAILED)
 
 
 def ensure_editable(pub: Publication) -> None:

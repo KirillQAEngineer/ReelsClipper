@@ -47,7 +47,7 @@ class World:
         return Publisher(
             store=self.store,
             settings=self.settings,
-            ig_factory=lambda: self.ig,
+            ig_factory=lambda *_: self.ig,
             probe=good_probe,
             notify=self.notes.append,
             log=self.log,
