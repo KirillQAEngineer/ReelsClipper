@@ -61,6 +61,8 @@ class StageContext:
     log: JobLog
     adapters: Adapters = field(default_factory=Adapters)
     notify: Callable[[str], None] | None = None
+    # Фича 004: клипы, выложенные или выкладываемые сейчас; подготовка их не трогает.
+    locked_clips: frozenset[int] = frozenset()
 
 
 class StageFn(Protocol):

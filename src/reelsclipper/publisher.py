@@ -101,15 +101,35 @@ def clip_order(job: Job, assets: list[PublishAsset]) -> list[int]:
     return sorted((a.clip_index for a in assets), key=lambda i: (-scores.get(i, 0), i))
 
 
-def queue_job(store: Store, settings: Settings, job: Job, now: datetime) -> list[Publication]:
-    """Ставит Reels задачи в свободные слоты. Пустой список: задача уже в очереди."""
-    from reelsclipper.stages.prepare import load_assets
+def queue_job(
+    store: Store,
+    settings: Settings,
+    job: Job,
+    now: datetime,
+    clips: list[int] | None = None,
+) -> list[Publication]:
+    """Ставит Reels задачи в свободные слоты. Пустой список: выбранное уже в очереди.
+
+    ``clips`` это номера Reels; без него берутся отмеченные «Публиковать» (фича 004, FR-027).
+    """
+    from reelsclipper.stages.prepare import load_assets, load_captions
 
     assets = load_assets(job)
     if not assets:
         raise QueueError(f"Сначала подготовь задачу: reelsclipper stage prepare {job.id}")
+    have = {a.clip_index for a in assets}
+    if clips is not None:
+        unknown = sorted(set(clips) - have)
+        if unknown:
+            raise QueueError(f"Нет таких Reels в задаче {job.id}: {', '.join(map(str, unknown))}")
+        chosen = set(clips)
+    else:
+        off = {c.index for c in load_captions(job).clips if not c.publish}
+        chosen = have - off
+    if not chosen:
+        raise QueueError("Не отмечено ни одного Reel для публикации")
     known = {p.clip_index for p in store.job_publications(job.id)}
-    order = [i for i in clip_order(job, assets) if i not in known]
+    order = [i for i in clip_order(job, assets) if i in chosen and i not in known]
     if not order:
         return []
     slots = assign_slots(

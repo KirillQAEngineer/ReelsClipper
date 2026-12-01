@@ -227,7 +227,12 @@ def build(root: Path) -> Settings:
         log("готовая задача с очередью")
         job = store.create_job("https://youtu.be/demoReady01", settings.jobs_dir, JobMode.AUTO)
         job = Pipeline(store, settings, adapters("Как начать бегать и не бросить")).run(job)
-        pubs = queue_job(store, settings, job, now)
+        # Фича 004, US6: два Reels не в очереди, один из них снят с публикации.
+        from reelsclipper import services
+
+        pubs = queue_job(store, settings, job, now, clips=[1, 2, 3])
+        with contextlib.suppress(services.ServiceError):
+            services.update_caption(store, job, 5, publish=False)
         if pubs:
             store.update_publication(
                 pubs[0].id,

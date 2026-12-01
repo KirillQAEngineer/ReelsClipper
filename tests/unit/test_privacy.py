@@ -145,10 +145,12 @@ NETWORK_LIBS = {"requests", "httpx", "aiohttp", "urllib3", "socket", "http"}
 # Сеть разрешена только загрузчику ролика, разовой загрузке модели лиц и официальному
 # Instagram Graph API для публикации (фича 002, конституция, принцип V).
 # Окно (фича 003): gui/single.py говорит только через локальный unix-сокет (один экземпляр).
+# Фича 004: TMDB для постеров фильмов, только по выбору владельца и с его ключом.
 NETWORK_ALLOWED = {
     "adapters/downloader.py",
     "adapters/faces.py",
     "adapters/instagram.py",
+    "adapters/tmdb.py",
     "gui/single.py",
 }
 

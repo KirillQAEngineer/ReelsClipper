@@ -26,7 +26,7 @@ from reelsclipper.locks import wait_lock
 from reelsclipper.models import UtcDatetime, utcnow
 from reelsclipper.secrets import mask
 
-Op = Literal["run", "resume", "stage", "pick", "prepare", "caption", "publish_now"]
+Op = Literal["run", "resume", "stage", "pick", "prepare", "caption", "publish_now", "template"]
 Status = Literal["waiting", "running", "done", "failed", "interrupted"]
 ACTIVE: tuple[Status, ...] = ("waiting", "running")
 LIGHT_OPS: tuple[str, ...] = ("publish_now",)
@@ -35,6 +35,7 @@ EXIT_WAITING = 3
 
 LABELS = {
     "run": "Нарезка",
+    "template": "Применение шаблона",
     "resume": "Продолжение",
     "stage": "Этап",
     "pick": "Нарезка выбранных",
@@ -166,6 +167,10 @@ def cli_args(op: str, args: dict[str, Any], job_id: str | None) -> list[str]:
             out.append("--pick")
         if args.get("new"):
             out.append("--new")
+        if args.get("template") is not None:
+            out += ["--template", str(int(args["template"]))]
+        if args.get("content") == "film":
+            out += ["--content", "film"]
         return out
     if job_id is None:
         raise ValueError(f"операции {op} нужна задача")
@@ -185,6 +190,11 @@ def cli_args(op: str, args: dict[str, Any], job_id: str | None) -> list[str]:
     if op == "caption":
         # Текст уже сохранён окном; этап prepare перекодирует только изменённый клип.
         return ["stage", "prepare", job_id, "--force"]
+    if op == "template":
+        out = ["templates", "apply", job_id]
+        if args.get("template") is not None:
+            out += ["--template", str(int(args["template"]))]
+        return out
     if op == "publish_now":
         return ["queue", "now", str(int(args["pub"]))]
     raise ValueError(f"неизвестная операция: {op}")

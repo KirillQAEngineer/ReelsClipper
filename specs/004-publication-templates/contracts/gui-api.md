@@ -44,8 +44,8 @@
 | `PUT /api/jobs/<id>/content` | `{"content_type"}` | `JobView` |
 | `GET /api/jobs/<id>/film/search?q=` | | `[{"tmdb_id", "title", "original_title", "year", "thumb"}]`; `412`, если нет ключа |
 | `PUT /api/jobs/<id>/film` | `{"tmdb_id"}` или `{"title", "year", "genres"}` | `FilmInfo` |
-| `GET /api/jobs/<id>/posters` | | `[PosterOption]` (скачивает при первом вызове, `202 {"worker"}`) |
-| `POST /api/jobs/<id>/posters/file` | multipart `file` | `PosterOption`; `422` для не картинки или < 600 px |
-| `POST /api/jobs/<id>/poster` | `{"k", "clip"?}` | `202 {"worker"}` (пересборка) |
+| `GET /api/jobs/<id>/posters` | | `{"selected", "posters": [PosterOption + "url", "cover"]}` (скачивает при первом вызове) |
+| `POST /api/jobs/<id>/posters/file` | `{"name", "data": base64}` (JSON, до 15 МБ) | `201 PosterOption`; `422` для не картинки или < 600 px |
+| `POST /api/jobs/<id>/poster` | `{"k"}` (один постер на все Reels задачи) | `202 {"worker"}` (пересборка) или `{"worker": null}`, если Reels ещё не готовы |
 | `GET /api/tmdb` | | `{"configured": bool}` (ключ не возвращается) |
 | `PUT /api/tmdb` / `DELETE /api/tmdb` | `{"key"}` | `{"configured"}`; ключ проверяется запросом к TMDB |

@@ -25,6 +25,7 @@ from reelsclipper.core.publish_state import error_phrase
 from reelsclipper.core.schedule import ScheduleError, parse_when
 from reelsclipper.errors import IgAuthError, IgError
 from reelsclipper.models import (
+    DEFAULT_ACCOUNT,
     JOB_ID_RE,
     CaptionEntry,
     Captions,
@@ -168,6 +169,8 @@ def ig_login(
     )
     with Store(settings.db_path) as store:
         store.upsert_account(account)
+        # Фича 004, R6: шаблоны, созданные до подключения, переходят к первому аккаунту.
+        store.move_account_templates(DEFAULT_ACCOUNT, f"ig:{account.ig_user_id}")
         resumed = resume_queue(store)
     return account, resumed
 
@@ -260,9 +263,11 @@ def list_plan(store: Store, show_all: bool = False) -> list[Publication]:
     )
 
 
-def queue_add(store: Store, settings: Settings, job: Job, now: datetime) -> list[Publication]:
+def queue_add(
+    store: Store, settings: Settings, job: Job, now: datetime, clips: list[int] | None = None
+) -> list[Publication]:
     try:
-        return queue_job(store, settings, job, now)
+        return queue_job(store, settings, job, now, clips)
     except QueueError as exc:
         raise ServiceError(str(exc)) from None
 
@@ -371,8 +376,13 @@ def update_caption(
     hook: str | None = None,
     text: str | None = None,
     tags: list[str] | None = None,
+    publish: bool | None = None,
 ) -> CaptionEntry:
-    """Проверяет и сохраняет правку текста клипа. Пересборку делает этап ``prepare``."""
+    """Проверяет и сохраняет правку текста клипа. Пересборку делает этап ``prepare``.
+
+    ``publish`` только отметка «Публиковать» (фича 004): правкой текста не считается и
+    пересборки не требует.
+    """
     from reelsclipper.core.caption import normalize_hashtags
     from reelsclipper.stages.prepare import captions_path, load_captions
 
@@ -389,7 +399,11 @@ def update_caption(
     ]
     if published:
         raise ServiceError(f"Клип {index} уже опубликован, правка не применится.")
-    update: dict[str, object] = {"edited": True}
+    update: dict[str, object] = {}
+    if hook is not None or text is not None or tags is not None:
+        update["edited"] = True
+    if publish is not None:
+        update["publish"] = publish
     if hook is not None:
         update["hook"] = hook
     if text is not None:
@@ -404,6 +418,61 @@ def update_caption(
         loc = err.get("loc") or ()
         field = {"hashtags": "tags"}.get(str(loc[0]), str(loc[0])) if loc else None
         raise ServiceError(f"Не подходит: {msg}", EXIT_ARGS, field) from None
+    clips = [new_entry if c.index == index else c for c in captions.clips]
+    atomic_write_json(captions_path(job), Captions(clips=clips))
+    return new_entry
+
+
+def cover_options(job: Job, index: int) -> dict[str, Any]:
+    """Варианты обложки Reel и текущий выбор (фича 004, US7, contracts/gui-api.md)."""
+    from reelsclipper.stages.prepare import load_captions, load_cover_index
+
+    entry = load_captions(job).get(index)
+    if entry is None:
+        raise ServiceError(f"Клипа {index} нет в задаче {job.id}")
+    data = load_cover_index(job).get(str(index)) or {}
+    options = list(data.get("options") or [])
+    return {
+        "selected_at_s": entry.cover_at_s,
+        "duration_s": data.get("duration_s"),
+        "options": options,
+    }
+
+
+def set_cover(
+    store: Store, job: Job, index: int, *, option: int | None = None, at_s: float | None = None
+) -> CaptionEntry:
+    """Выбор обложки: вариант ``option`` (0 = момент шаблона) или свой момент ``at_s``.
+
+    Сохраняет ``CaptionEntry.cover_at_s``; пересборку Reel делает этап ``prepare``.
+    """
+    from reelsclipper.stages.prepare import captions_path, load_captions
+
+    if (option is None) == (at_s is None):
+        raise ServiceError("Укажи вариант обложки или свой момент", EXIT_ARGS, "option")
+    info = cover_options(job, index)
+    if option is not None:
+        found = next((o for o in info["options"] if o.get("k") == option), None)
+        if found is None:
+            raise ServiceError(f"Нет варианта обложки {option}", EXIT_ARGS, "option")
+        value = None if found.get("source") == "template" else float(found["at_s"])
+    else:
+        assert at_s is not None
+        limit = info["duration_s"]
+        if at_s < 0 or (limit is not None and at_s >= float(limit)):
+            raise ServiceError("Момент обложки вне клипа", EXIT_ARGS, "at_s")
+        value = round(at_s, 3)
+    published = [
+        p
+        for p in store.job_publications(job.id)
+        if p.clip_index == index and p.status in (PublicationStatus.PUBLISHED, *INFLIGHT)
+    ]
+    if published:
+        raise ServiceError(f"Клип {index} уже опубликован, обложку не поменять.")
+    captions = load_captions(job)
+    entry = captions.get(index)
+    assert entry is not None
+    new_entry = entry.model_copy(update={"cover_at_s": value})
     clips = [new_entry if c.index == index else c for c in captions.clips]
     atomic_write_json(captions_path(job), Captions(clips=clips))
     return new_entry
@@ -555,6 +624,17 @@ def doctor_checks(settings: Settings, adapters: Adapters) -> list[Check]:
             "exiftool",
             "ok" if has_exif else "warn",
             "exiftool: " + ("есть" if has_exif else "не установлен (необязательно)"),
+        )
+    )
+    from reelsclipper.secrets import get_tmdb_key
+
+    has_tmdb = bool(get_tmdb_key(settings))
+    out.append(
+        Check(
+            "tmdb",
+            "ok" if has_tmdb else "warn",
+            "TMDB (постеры фильмов): "
+            + ("ключ задан" if has_tmdb else "ключа нет, только свой файл (необязательно)"),
         )
     )
     target = settings.jobs_dir

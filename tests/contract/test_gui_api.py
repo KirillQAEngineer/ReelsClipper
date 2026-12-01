@@ -402,6 +402,238 @@ def test_ig_login_with_facebook_token_and_account_id(
     assert SECRET_TOKEN.encode() not in ok.body
 
 
+# --- шаблоны (фича 004) ------------------------------------------------------------------
+
+
+def test_templates_crud(gui: dict[str, Any]) -> None:
+    app = gui["app"]
+    lst = call(app, "GET", "/api/templates").json
+    assert lst["account_key"] == "default"
+    std = lst["accounts"][0]["templates"][0]
+    assert std["name"] == "Стандартный" and std["is_default"] and std["warnings"] == []
+
+    bad = call(app, "POST", "/api/templates", {"name": "X", "caption_formula": "{txt}"})
+    assert bad.status == 422 and bad.json["field"] == "caption_formula"
+    dup = call(app, "POST", "/api/templates", {"name": "Стандартный"})
+    assert dup.status == 409 and dup.json["field"] == "name"
+
+    r = call(
+        app,
+        "POST",
+        "/api/templates",
+        {"name": "Подкаст", "caption_formula": "Только свой текст", "hashtags": ["подкаст"]},
+    )
+    assert r.status == 201
+    tid = r.json["id"]
+    assert {w["field"] for w in r.json["warnings"]} == {"caption_formula", "hashtags"}
+
+    up = call(app, "PUT", f"/api/templates/{tid}", {"caption_formula": "{text}\n\n{hashtags}"})
+    assert up.status == 200 and up.json["version"] == 2 and up.json["warnings"] == []
+    assert call(app, "PUT", f"/api/templates/{tid}", {"cover": {"size": "XXL"}}).status == 422
+
+    cp = call(app, "POST", f"/api/templates/{tid}/copy", {})
+    assert cp.status == 201 and cp.json["name"] == "Подкаст (копия)"
+    assert call(app, "POST", f"/api/templates/{tid}/default").json["is_default"] is True
+    assert call(app, "DELETE", f"/api/templates/{tid}").status == 409
+    assert call(app, "DELETE", f"/api/templates/{cp.json['id']}").status == 204
+    assert call(app, "GET", f"/api/templates/{cp.json['id']}").status == 404
+
+
+def test_job_template_choice_and_apply(gui: dict[str, Any]) -> None:
+    app = gui["app"]
+    tid = call(app, "POST", "/api/templates", {"name": "CTA"}).json["id"]
+    r = call(app, "POST", "/api/jobs", {"url": "https://youtu.be/abc", "template_id": tid})
+    assert r.status == 202
+    from reelsclipper import worker
+
+    def last_args() -> list[str]:
+        run = worker.list_runs(gui["settings"].data_dir)[0]
+        return worker.cli_args(run.op, run.args, run.job_id)
+
+    assert last_args()[-2:] == ["--template", str(tid)]
+
+    with _store(gui) as s:
+        job = prepared_job(s, gui["settings"])
+        from reelsclipper.models import Stage, StageStatus
+
+        (job.job_dir / "clips").mkdir(exist_ok=True)
+        s.set_stage(job.id, Stage.METADATA, StageStatus.DONE, outputs=["clips"])
+    d = call(app, "GET", f"/api/jobs/{job.id}").json
+    assert d["template"]["name"] == "Стандартный"
+    assert {c["name"] for c in d["template"]["choices"]} == {"Стандартный", "CTA"}
+
+    r = call(app, "POST", f"/api/jobs/{job.id}/template", {"template_id": tid})
+    assert r.status == 200 and r.json["template"]["name"] == "CTA"
+    r = call(app, "POST", f"/api/jobs/{job.id}/template", {"apply": True})
+    assert r.status == 202 and r.json["worker"]["op"] == "template"
+    assert last_args() == ["templates", "apply", job.id, "--template", str(tid)]
+
+
+def test_templates_preview_renders_cover(gui: dict[str, Any]) -> None:
+    import shutil
+
+    if shutil.which("ffmpeg") is None:
+        pytest.skip("ffmpeg не установлен")
+    app = gui["app"]
+    draft = {
+        "caption_formula": "Смотри: {text}\n\n{hashtags}",
+        "hashtags": ["demo"],
+        "hook_formula": "{hook}",
+        "cover": {"size": "XL", "backdrop": "outline", "position": "center"},
+    }
+    r = call(app, "POST", "/api/templates/preview", {"template": draft})
+    assert r.status == 200, r.body
+    assert r.json["caption"].startswith("Смотри: ") and "#demo" in r.json["caption"]
+    assert r.json["counts"]["chars"] == len(r.json["caption"]) and r.json["problems"] == []
+    url = r.json["cover"]
+    assert url.startswith("/preview/cover_") and f"t={TOKEN}" in url
+    name = url.split("?")[0].rsplit("/", 1)[1]
+    img = call(app, "GET", f"/preview/{name}?t={TOKEN}")
+    assert img.status == 200 and img.body[:2] == b"\xff\xd8"
+    assert call(app, "GET", f"/preview/{name}?t=wrong").status == 403
+    assert call(app, "GET", f"/preview/..%2Fsettings.toml?t={TOKEN}").status == 404
+
+    bad = call(app, "POST", "/api/templates/preview", {"template": {"caption_formula": "{txt}"}})
+    assert bad.status == 200 and bad.json["cover"] is None
+    assert bad.json["problems"][0]["field"] == "caption_formula"
+
+
+def test_queue_only_checked_reels(gui: dict[str, Any]) -> None:
+    """Фича 004, US6: отметка «Публиковать» без пересборки, в очередь только выбранные."""
+    app = gui["app"]
+    with _store(gui) as s:
+        job = prepared_job(s, gui["settings"])
+        connect(s, NOW)
+    _captions(job.job_dir)
+    off = call(app, "PUT", f"/api/jobs/{job.id}/clips/2/caption", {"publish": False})
+    assert off.status == 200 and off.json["caption"]["publish"] is False
+    assert off.json["caption"]["edited"] is False and gui["spawned"] == []
+    reels = call(app, "GET", f"/api/jobs/{job.id}").json["reels"]
+    assert [r["publish"] for r in reels] == [True, False, True]
+
+    bad = call(app, "POST", f"/api/jobs/{job.id}/queue", {"clips": ["1"]})
+    assert bad.status == 400 and bad.json["field"] == "clips"
+    assert call(app, "POST", f"/api/jobs/{job.id}/queue", {"clips": [9]}).status == 409
+    added = call(app, "POST", f"/api/jobs/{job.id}/queue", {"clips": [3]})
+    assert [p["clip"] for p in added.json["added"]] == [3]
+    rest = call(app, "POST", f"/api/jobs/{job.id}/queue")  # отмеченные: 1 (3 уже в очереди)
+    assert [p["clip"] for p in rest.json["added"]] == [1]
+    assert call(app, "POST", f"/api/jobs/{job.id}/queue").status == 409
+
+
+def test_empty_hook_is_accepted(gui: dict[str, Any]) -> None:
+    app = gui["app"]
+    with _store(gui) as s:
+        job = prepared_job(s, gui["settings"])
+    _captions(job.job_dir)
+    r = call(app, "PUT", f"/api/jobs/{job.id}/clips/1/caption", {"hook": ""})
+    assert r.status == 202 and r.json["caption"]["hook"] == ""
+
+
+def test_cover_options_and_choice(gui: dict[str, Any]) -> None:
+    """Фича 004, US7: варианты обложки, выбор варианта или своего момента."""
+    app = gui["app"]
+    with _store(gui) as s:
+        job = prepared_job(s, gui["settings"])
+    _captions(job.job_dir)
+    covers = job.job_dir / "publish" / "covers"
+    covers.mkdir()
+    opts = [
+        {"k": 0, "at_s": 1.0, "source": "template", "preview": "publish/covers/clip_01_0.jpg"},
+        {"k": 1, "at_s": 12.5, "source": "auto", "preview": "publish/covers/clip_01_1.jpg"},
+    ]
+    (covers / "index.json").write_text(
+        json.dumps({"1": {"key": "x", "duration_s": 30.0, "options": opts}}), "utf-8"
+    )
+    got = call(app, "GET", f"/api/jobs/{job.id}/clips/1/covers").json
+    assert got["selected_at_s"] is None and len(got["options"]) == 2
+    assert got["options"][1]["preview"].startswith(f"/media/{job.id}/publish/covers/")
+    assert call(app, "GET", f"/api/jobs/{job.id}/clips/9/covers").status == 404
+
+    r = call(app, "POST", f"/api/jobs/{job.id}/clips/1/cover", {"option": 1})
+    assert r.status == 202 and r.json["caption"]["cover_at_s"] == 12.5
+    assert r.json["worker"]["op"] == "caption"
+    bad = call(app, "POST", f"/api/jobs/{job.id}/clips/1/cover", {"option": 7})
+    assert bad.status in (409, 422)
+    out = call(app, "POST", f"/api/jobs/{job.id}/clips/1/cover", {"at_s": 99})
+    assert out.status in (409, 422)
+    assert call(app, "POST", f"/api/jobs/{job.id}/clips/1/cover", {"at_s": "x"}).status == 400
+    assert call(app, "POST", f"/api/jobs/{job.id}/clips/1/cover/preview", {}).status == 400
+
+
+def test_film_flow_and_tmdb_key(gui: dict[str, Any], tmp_path: Path) -> None:
+    """Фича 004, US8: тип контента, фильм вручную, свой постер, ключ TMDB без вывода."""
+    import base64
+
+    import cv2
+    import numpy as np
+
+    from reelsclipper.secrets import get_tmdb_key
+
+    app, ctx = gui["app"], gui["ctx"]
+    bad = call(app, "POST", "/api/jobs", {"url": "https://youtu.be/abc", "content_type": "series"})
+    assert bad.status == 400
+    r = call(app, "POST", "/api/jobs", {"url": "https://youtu.be/abc", "content_type": "film"})
+    assert r.status == 202
+    assert "--content" in gui["spawned"][-1] or r.json["worker"]["op"] == "run"
+
+    with _store(gui) as s:
+        job = s.create_job("https://youtu.be/f", gui["settings"].jobs_dir)
+    assert call(app, "PUT", f"/api/jobs/{job.id}/content", {"content_type": "x"}).status == 400
+    ct = call(app, "PUT", f"/api/jobs/{job.id}/content", {"content_type": "film"})
+    assert ct.json == {"content_type": "film"}
+    assert call(app, "GET", f"/api/jobs/{job.id}").json["content_type"] == "film"
+
+    no_key = call(app, "GET", f"/api/jobs/{job.id}/film/search?q=Брат")
+    assert no_key.status == 412 and no_key.json["field"] == "tmdb"
+    film = call(app, "PUT", f"/api/jobs/{job.id}/film", {"title": "Брат", "year": 1997})
+    assert film.status == 200 and film.json["source"] == "manual"
+    assert call(app, "PUT", f"/api/jobs/{job.id}/film", {"title": " "}).status == 422
+
+    ok_img = cv2.imencode(".png", np.full((900, 600, 3), 80, np.uint8))[1].tobytes()
+    up = call(
+        app,
+        "POST",
+        f"/api/jobs/{job.id}/posters/file",
+        {"name": "p.png", "data": base64.b64encode(ok_img).decode()},
+    )
+    assert up.status == 201 and up.json["source"] == "own" and up.json["url"]
+    assert up.json["cover"]  # обложка с названием поверх постера
+    small = cv2.imencode(".png", np.zeros((100, 100, 3), np.uint8))[1].tobytes()
+    tiny = call(
+        app,
+        "POST",
+        f"/api/jobs/{job.id}/posters/file",
+        {"name": "s.png", "data": base64.b64encode(small).decode()},
+    )
+    assert tiny.status == 422
+    lst = call(app, "GET", f"/api/jobs/{job.id}/posters").json
+    assert [p["k"] for p in lst["posters"]] == [0] and lst["selected"] is None
+    chosen = call(app, "POST", f"/api/jobs/{job.id}/poster", {"k": 0})
+    assert chosen.status == 200 and chosen.json["worker"] is None  # ещё не подготовлена
+    assert call(app, "POST", f"/api/jobs/{job.id}/poster", {"k": 5}).status == 422
+
+    class Client:
+        def __init__(self, key: str) -> None:
+            self.key = key
+
+        def check(self) -> None:
+            if self.key.startswith("bad"):
+                raise RuntimeError("Ключ TMDB не подошёл")
+
+        def close(self) -> None:
+            pass
+
+    ctx.tmdb_factory = Client
+    assert call(app, "GET", "/api/tmdb").json == {"configured": False}
+    nope = call(app, "PUT", "/api/tmdb", {"key": "bad-key-0123456789"})
+    assert nope.status == 422 and "bad-key" not in nope.body.decode()
+    good = call(app, "PUT", "/api/tmdb", {"key": "0123456789abcdef0123456789abcdef"})
+    assert good.json == {"configured": True} and get_tmdb_key() is not None
+    assert "0123456789abcdef" not in call(app, "GET", "/api/tmdb").body.decode()
+    assert call(app, "DELETE", "/api/tmdb").json == {"configured": False}
+
+
 def test_publication_progress_error_text_and_cancel(gui: dict[str, Any]) -> None:
     from datetime import timedelta
 

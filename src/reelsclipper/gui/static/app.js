@@ -155,6 +155,7 @@ function route() {
   if (name === "jobs" && parts[1]) return viewJob(parts[1]);
   if (name === "queue") return viewQueue();
   if (name === "ig") return viewIg();
+  if (name === "templates") return viewTemplates(parts[1]);
   if (name === "settings") return viewSettings();
   return viewJobs();
 }
@@ -173,11 +174,25 @@ function viewJobs() {
       <button class="btn primary" type="submit">Нарезать</button>
       <div class="opts row">
         <label class="switch"><input type="checkbox" id="pick"><span>Выбрать моменты вручную</span></label>
+        <span class="small muted" style="display:flex;align-items:center;gap:6px">Контент <span class="seg" id="content"><button type="button" class="on" data-v="other">Другое</button><button type="button" data-v="film">Фильм</button></span></span>
+        <label class="small muted" style="display:flex;flex-direction:row;align-items:center;gap:6px;margin:0">Шаблон <select id="tpl" class="small-select"></select></label>
         <span class="muted small" id="url-error"></span>
       </div>
     </form>
     <div class="list" id="jobs"></div>`);
   const form = document.getElementById("new-job");
+  api("/api/templates").then((lst) => {
+    const mine = (lst.accounts.find((a) => a.key === lst.account_key) || { templates: [] }).templates.filter((t) => !t.broken);
+    document.getElementById("tpl").innerHTML = mine.map((t) =>
+      `<option value="${t.id}" ${t.is_default ? "selected" : ""}>${h(t.name)}${t.is_default ? " (основной)" : ""}</option>`).join("");
+  }).catch(() => {});
+  let content = "other";
+  document.querySelectorAll("#content button").forEach((b) => {
+    b.onclick = () => {
+      content = b.dataset.v;
+      document.querySelectorAll("#content button").forEach((x) => x.classList.toggle("on", x === b));
+    };
+  });
   form.onsubmit = async (ev) => {
     ev.preventDefault();
     const input = document.getElementById("url");
@@ -186,7 +201,8 @@ function viewJobs() {
     document.getElementById("url-error").textContent = "";
     btn.disabled = true;
     try {
-      await api("/api/jobs", { method: "POST", body: { url: input.value.trim(), pick: document.getElementById("pick").checked } });
+      const tpl = document.getElementById("tpl").value;
+      await api("/api/jobs", { method: "POST", body: { url: input.value.trim(), pick: document.getElementById("pick").checked, template_id: tpl ? Number(tpl) : null, content_type: content } });
       input.value = "";
       toast("Задача запущена");
       poll();
@@ -333,24 +349,62 @@ function publishBlock(job, running) {
     const reels = job.reels.map((r) => {
       const src = { llm: "текст LLM", template: "шаблон", owner: "твой текст" }[r.source] || r.source;
       const pub = r.publication;
-      return `<div class="reel">
+      const pick = pub ? "" : `<label class="pub-pick" title="Публиковать"><input type="checkbox" data-pub="${h(r.index)}" ${r.publish ? "checked" : ""} ${running ? "disabled" : ""}><span>Публиковать</span></label>`;
+      return `<div class="reel ${!pub && !r.publish ? "off" : ""}">
         <div class="thumb" style="background-image:url('${h(r.cover)}')" data-play="${h(r.url)}"><span class="num">${h(r.index)}</span><span class="play"></span></div>
         <div style="min-width:0;display:flex;flex-direction:column;gap:4px">
-          <div class="hook">${h(r.hook)}</div>
+          ${pick}
+          <div class="hook">${r.hook ? h(r.hook) : `<span class="muted">без заголовка</span>`}</div>
           <div class="small clamp">${h(r.text)}</div>
           <div class="tags">${r.hashtags.map((t) => "#" + h(t)).join(" ")}</div>
           <div class="row small muted"><span>${h(src)}${r.has_subtitles ? " · субтитры" : ""}</span><span class="spacer"></span>
             ${pub ? badge(pub.status, pub.status_label) : ""}
-            ${!pub || pub.status !== "published" ? `<button class="btn small" data-act="edit" data-index="${h(r.index)}" ${running ? "disabled" : ""}>Изменить</button>` : (pub.permalink ? `<a href="${h(pub.permalink)}" target="_blank" rel="noreferrer">Reel</a>` : "")}
+            ${!pub || pub.status !== "published" ? `<button class="btn small" data-act="cover" data-index="${h(r.index)}" ${running ? "disabled" : ""}>Обложка</button><button class="btn small" data-act="edit" data-index="${h(r.index)}" ${running ? "disabled" : ""}>Изменить</button>` : (pub.permalink ? `<a href="${h(pub.permalink)}" target="_blank" rel="noreferrer">Reel</a>` : "")}
           </div>
         </div></div>`;
     }).join("");
-    const queueBtn = job.in_queue
-      ? `<a class="btn small" href="#/queue">Открыть план</a>`
-      : `<button class="btn primary" data-act="queue" ${running ? "disabled" : ""}>В очередь</button>`;
-    body = `<div class="reels">${reels}</div><div class="row" style="margin-top:12px"><span class="spacer"></span>${queueBtn}</div>`;
+    const free = job.reels.filter((r) => !r.publication);
+    const count = free.filter((r) => r.publish).length;
+    const queueBtn = count
+      ? `<button class="btn primary" data-act="queue" ${running ? "disabled" : ""}>В очередь: ${count}</button>`
+      : job.in_queue ? `<a class="btn small" href="#/queue">Открыть план</a>`
+      : `<button class="btn primary" disabled>Отметь Reels для очереди</button>`;
+    const bulk = free.length > 1
+      ? `<button class="btn small link" data-act="pick-all" data-on="1">Выбрать все</button><button class="btn small link" data-act="pick-all" data-on="0">Снять все</button>`
+      : "";
+    body = `<div class="reels">${reels}</div><div class="row" style="margin-top:12px">${bulk}<span class="spacer"></span>${queueBtn}</div>`;
   }
-  return `<h2>Публикация</h2>${body}`;
+  return `<h2>Публикация</h2>${filmLine(job, running)}${templateLine(job, running)}${body}`;
+}
+
+function filmLine(job, running) {
+  if (job.content_type !== "film") {
+    return `<div class="row small muted" style="margin:-4px 0 8px"><span class="spacer"></span><button class="btn small link" data-act="content" data-v="film" ${running ? "disabled" : ""}>Это фильм</button></div>`;
+  }
+  const f = job.film;
+  const meta = f ? [f.genres.slice(0, 2).join(" / "), f.year].filter(Boolean).join(" · ") : "";
+  return `<div class="card row tpl-line">
+    <span>Фильм: ${f ? `<b>${h(f.title)}</b> <span class="muted">${h(meta)}</span>` : `<span class="muted">не выбран</span>`}</span>
+    ${f && f.poster === null ? `<span class="badge waiting">постер не выбран</span>` : ""}
+    <span class="spacer"></span>
+    <button class="btn small link" data-act="content" data-v="other" ${running ? "disabled" : ""}>Не фильм</button>
+    <button class="btn small" data-act="film" ${running ? "disabled" : ""}>${f ? "Сменить" : "Найти фильм"}</button>
+    ${f ? `<button class="btn small primary" data-act="posters" ${running ? "disabled" : ""}>Постер</button>` : ""}</div>`;
+}
+
+function templateLine(job, running) {
+  const t = job.template;
+  if (!t) return "";
+  const note = t.deleted
+    ? `<span class="badge waiting">шаблон удалён</span>`
+    : t.outdated ? `<span class="badge waiting">есть версия ${h(t.current_version)}</span>` : "";
+  const options = t.choices.map((c) => `<option value="${c.id}" ${c.id === t.id ? "selected" : ""}>${h(c.name)}</option>`).join("");
+  const canApply = job.prepared && !running;
+  return `<div class="card row tpl-line">
+    <span>Шаблон: <b>${h(t.name)}</b> <span class="muted">v${h(t.version)}</span></span>${note}
+    <span class="spacer"></span>
+    <select id="job-tpl" class="small-select" ${running ? "disabled" : ""}>${options}</select>
+    <button class="btn small" data-act="tpl-apply" ${running ? "disabled" : ""}>${canApply ? "Применить" : "Выбрать"}</button></div>`;
 }
 
 function bindJob(job) {
@@ -360,15 +414,50 @@ function bindJob(job) {
   act("resume", () => action(`/api/jobs/${job.id}/resume`, "Продолжаю задачу"));
   act("reveal", () => api(`/api/jobs/${job.id}/reveal`, { method: "POST" }).catch(fail));
   act("prepare", () => action(`/api/jobs/${job.id}/prepare`, "Готовлю к публикации"));
-  act("queue", async () => {
+  const setPublish = (index, on) => api(`/api/jobs/${job.id}/clips/${index}/caption`, { method: "PUT", body: { publish: on } });
+  main.querySelectorAll("[data-pub]").forEach((el) => {
+    el.onchange = async () => {
+      try { await setPublish(Number(el.dataset.pub), el.checked); } catch (e) { el.checked = !el.checked; fail(e); }
+      refreshJob(job.id, true);
+    };
+  });
+  act("pick-all", async (ev) => {
+    const on = ev.currentTarget.dataset.on === "1";
     try {
-      const res = await api(`/api/jobs/${job.id}/queue`, { method: "POST" });
+      for (const r of job.reels.filter((x) => !x.publication && x.publish !== on)) await setPublish(r.index, on);
+    } catch (e) { fail(e); }
+    refreshJob(job.id, true);
+  });
+  act("queue", async () => {
+    const clips = job.reels.filter((r) => !r.publication && r.publish).map((r) => r.index);
+    try {
+      const res = await api(`/api/jobs/${job.id}/queue`, { method: "POST", body: { clips } });
       toast(`В очереди: ${res.added.length}. Первая публикация ${res.added[0]?.when_local || ""}`);
       refreshJob(job.id, true);
     } catch (e) { fail(e); }
   });
   main.querySelectorAll('[data-act="edit"]').forEach((el) => {
     el.onclick = () => editCaption(job, Number(el.dataset.index));
+  });
+  main.querySelectorAll('[data-act="cover"]').forEach((el) => {
+    el.onclick = () => chooseCover(job, Number(el.dataset.index));
+  });
+  act("content", async (ev) => {
+    try {
+      await api(`/api/jobs/${job.id}/content`, { method: "PUT", body: { content_type: ev.currentTarget.dataset.v } });
+      refreshJob(job.id, true);
+    } catch (e) { fail(e); }
+  });
+  act("film", () => chooseFilm(job));
+  act("posters", () => choosePoster(job));
+  act("tpl-apply", async () => {
+    const tid = Number(document.getElementById("job-tpl").value);
+    const apply = Boolean(job.prepared);
+    try {
+      await api(`/api/jobs/${job.id}/template`, { method: "POST", body: { template_id: tid, apply } });
+      toast(apply ? "Пересобираю Reels по шаблону. Твои правки и выложенные Reels не трогаю" : "Шаблон выбран");
+      if (apply) await poll(); else refreshJob(job.id, true);
+    } catch (e) { fail(e); }
   });
 }
 
@@ -388,7 +477,7 @@ function editCaption(job, index) {
   editing = true;
   openModal(`<h2 style="margin-top:0">Клип ${index}</h2>
     <form id="cap" autocomplete="off">
-      <label class="field"><span>Заголовок на обложке (до 6 слов)</span><input type="text" name="hook" value="${h(r.hook)}"><div class="field-error" data-for="hook"></div></label>
+      <label class="field"><span>Заголовок на обложке (необязательно, до 6 слов)</span><input type="text" name="hook" value="${h(r.hook)}"><div class="field-error" data-for="hook"></div></label>
       <label class="field"><span>Описание</span><textarea name="text" rows="4">${h(r.text)}</textarea><div class="field-error" data-for="text"></div></label>
       <label class="field"><span>Хэштеги через пробел или запятую</span><input type="text" name="tags" value="${h(r.hashtags.map((t) => "#" + t).join(" "))}"><div class="field-error" data-for="tags"></div></label>
       <div class="row"><span class="muted small">Пересоберётся только этот клип.</span><span class="spacer"></span>
@@ -419,6 +508,174 @@ function editCaption(job, index) {
       if (e.field) setErr(e.field === "hashtags" ? "tags" : e.field, e.message); else fail(e);
     }
   };
+}
+
+// --- Обложка Reel (фича 004, US7) ----------------------------------------------------
+
+async function chooseCover(job, index) {
+  let data;
+  try { data = await api(`/api/jobs/${job.id}/clips/${index}/covers`); } catch (e) { fail(e); return; }
+  const r = job.reels.find((x) => x.index === index);
+  const dur = data.duration_s || r.duration_s || 30;
+  const sel = data.selected_at_s;
+  const isSel = (o) => (o.source === "template" ? sel === null : sel !== null && Math.abs(o.at_s - sel) < 0.05);
+  const manual = sel !== null && !data.options.some(isSel);
+  editing = true;
+  openModal(`<h2 style="margin-top:0">Обложка клипа ${index}</h2>
+    ${data.options.length ? "" : `<div class="muted">Вариантов пока нет: подготовь задачу ещё раз.</div>`}
+    <div class="cover-grid">${data.options.map((o) => `
+      <button type="button" class="cover-opt ${isSel(o) ? "on" : ""}" data-k="${o.k}">
+        <img src="${h(o.preview)}" alt="">
+        <span>${o.source === "template" ? "Из шаблона" : "Вариант " + o.k} · ${o.at_s.toFixed(1)} с</span>
+      </button>`).join("")}
+    </div>
+    <h3>Свой момент</h3>
+    <div class="row cover-own">
+      <div class="phone small-phone"><img id="own-img" alt=""></div>
+      <div style="flex:1;min-width:0">
+        <input type="range" id="own-at" min="0" max="${Math.max(0, dur - 0.1).toFixed(1)}" step="0.1" value="${manual ? sel : 0}" style="width:100%">
+        <div class="row small"><b id="own-val">${(manual ? sel : 0).toFixed(1)} с</b><span class="spacer"></span><button class="btn small primary" data-act="own">Взять этот кадр</button></div>
+        <div class="muted small" style="margin-top:8px">Кадр позже заголовка встанет стоп-кадром на 0,5 с в начало Reel.</div>
+      </div>
+    </div>
+    <div class="row" style="margin-top:14px"><span class="spacer"></span><button class="btn" data-act="close">Закрыть</button></div>`, "wide");
+  const done = async (payload) => {
+    try {
+      await api(`/api/jobs/${job.id}/clips/${index}/cover`, { method: "POST", body: payload });
+      editing = false;
+      closeModal();
+      toast("Обложка выбрана, клип пересобирается");
+      await poll();
+      refreshJob(job.id, true);
+    } catch (e) { fail(e); }
+  };
+  modal.querySelectorAll(".cover-opt").forEach((el) => { el.onclick = () => done({ option: Number(el.dataset.k) }); });
+  modal.querySelector('[data-act="close"]').onclick = () => { editing = false; closeModal(); };
+  const range = modal.querySelector("#own-at");
+  const img = modal.querySelector("#own-img");
+  let timer = null;
+  const load = async () => {
+    try {
+      const res = await api(`/api/jobs/${job.id}/clips/${index}/cover/preview`, { method: "POST", body: { at_s: Number(range.value) } });
+      img.src = res.cover;
+    } catch (e) { /* кадр не обязателен */ }
+  };
+  range.oninput = () => {
+    modal.querySelector("#own-val").textContent = `${Number(range.value).toFixed(1)} с`;
+    clearTimeout(timer);
+    timer = setTimeout(load, 250);
+  };
+  modal.querySelector('[data-act="own"]').onclick = () => done({ at_s: Number(range.value) });
+  load();
+}
+
+// --- Фильм и постер (фича 004, US8) --------------------------------------------------
+
+function chooseFilm(job) {
+  editing = true;
+  openModal(`<h2 style="margin-top:0">Какой это фильм?</h2>
+    <form class="row" id="film-q" autocomplete="off" style="gap:8px">
+      <input type="text" name="q" placeholder="Название фильма" style="flex:1"><button class="btn">Найти</button></form>
+    <div id="film-hits" style="margin-top:12px"><span class="muted">Ищу по названию ролика…</span></div>
+    <details style="margin-top:14px"><summary>Ввести вручную</summary>
+      <form id="film-manual" autocomplete="off" style="margin-top:10px">
+        <label class="field"><span>Название</span><input type="text" name="title" value="${h(job.film ? job.film.title : "")}"><div class="field-error" data-for="title"></div></label>
+        <div class="row" style="gap:10px">
+          <label class="field" style="width:120px"><span>Год</span><input type="number" name="year" min="1888" max="2100" value="${h(job.film && job.film.year ? job.film.year : "")}"><div class="field-error" data-for="year"></div></label>
+          <label class="field" style="flex:1"><span>Жанры через запятую</span><input type="text" name="genres" value="${h(job.film ? job.film.genres.join(", ") : "")}"></label>
+        </div>
+        <div class="row"><span class="spacer"></span><button class="btn primary">Сохранить</button></div>
+      </form></details>
+    <div class="row" style="margin-top:12px"><span class="spacer"></span><button class="btn" data-act="close">Закрыть</button></div>`, "wide");
+  const done = () => { editing = false; closeModal(); refreshJob(job.id, true); };
+  modal.querySelector('[data-act="close"]').onclick = () => { editing = false; closeModal(); };
+  const hits = modal.querySelector("#film-hits");
+  const search = async (q) => {
+    hits.innerHTML = `<span class="muted">Ищу…</span>`;
+    try {
+      const res = await api(`/api/jobs/${job.id}/film/search?q=${encodeURIComponent(q || "")}`);
+      if (!q && res.query) modal.querySelector('#film-q [name="q"]').value = res.query;
+      hits.innerHTML = res.results.length ? `<div class="film-hits">${res.results.map((r) => `
+        <div class="film-hit">${r.thumb ? `<img src="${h(r.thumb)}" alt="">` : `<div class="noimg"></div>`}
+          <div style="min-width:0;flex:1"><b>${h(r.title)}</b>${r.original_title && r.original_title !== r.title ? `<div class="muted small">${h(r.original_title)}</div>` : ""}<div class="muted small">${h(r.year || "")}</div></div>
+          <button class="btn small primary" data-id="${r.tmdb_id}">Это он</button></div>`).join("")}</div>`
+        : `<span class="muted">Ничего не нашлось. Уточни название или введи вручную.</span>`;
+      hits.querySelectorAll("[data-id]").forEach((b) => {
+        b.onclick = async () => {
+          try { await api(`/api/jobs/${job.id}/film`, { method: "PUT", body: { tmdb_id: Number(b.dataset.id) } }); toast("Фильм выбран"); done(); } catch (e) { fail(e); }
+        };
+      });
+    } catch (e) {
+      hits.innerHTML = e.field === "tmdb"
+        ? `<div class="alert warn"><span class="msg">${h(e.message)}</span><a class="btn small" href="#/settings">Настройки</a></div>`
+        : `<span style="color:var(--bad)">${h(e.message)}</span>`;
+      if (e.field === "tmdb") modal.querySelector("details").open = true;
+    }
+  };
+  modal.querySelector("#film-q").onsubmit = (ev) => { ev.preventDefault(); search(ev.target.elements.q.value.trim()); };
+  const manual = modal.querySelector("#film-manual");
+  manual.onsubmit = async (ev) => {
+    ev.preventDefault();
+    manual.querySelectorAll(".field-error").forEach((el) => { el.textContent = ""; });
+    const year = manual.elements.year.value.trim();
+    try {
+      await api(`/api/jobs/${job.id}/film`, { method: "PUT", body: {
+        title: manual.elements.title.value.trim(), year: year ? Number(year) : null,
+        genres: manual.elements.genres.value.split(",").map((g) => g.trim()).filter(Boolean) } });
+      toast("Фильм сохранён");
+      done();
+    } catch (e) {
+      const el = manual.querySelector(`.field-error[data-for="${e.field}"]`);
+      if (el) el.textContent = e.message; else fail(e);
+    }
+  };
+  search("");
+}
+
+async function choosePoster(job) {
+  editing = true;
+  openModal(`<h2 style="margin-top:0">Постер для обложки</h2><div id="posters"><span class="muted">Загружаю постеры без надписей…</span></div>
+    <div class="row" style="margin-top:14px"><label class="btn small">Свой файл<input type="file" id="own-file" accept="image/jpeg,image/png,image/webp" hidden></label>
+      <span class="muted small">Постер встанет первым кадром (0,5 с) всех Reels задачи.</span><span class="spacer"></span><button class="btn" data-act="close">Закрыть</button></div>`, "wide");
+  modal.querySelector('[data-act="close"]').onclick = () => { editing = false; closeModal(); };
+  const box = modal.querySelector("#posters");
+  const show = (data) => {
+    box.innerHTML = data.posters.length ? `<div class="cover-grid">${data.posters.map((p) => `
+      <button type="button" class="cover-opt ${data.selected === p.k ? "on" : ""}" data-k="${p.k}">
+        <img src="${h(p.cover || p.url)}" alt=""><span>${p.source === "tmdb" ? "TMDB" : "Свой файл"}</span></button>`).join("")}</div>`
+      : `<span class="muted">Постеров без надписей не нашлось. Добавь свой файл.</span>`;
+    box.querySelectorAll("[data-k]").forEach((b) => {
+      b.onclick = async () => {
+        try {
+          const res = await api(`/api/jobs/${job.id}/poster`, { method: "POST", body: { k: Number(b.dataset.k) } });
+          editing = false;
+          closeModal();
+          toast(res.worker ? "Постер выбран, Reels пересобираются" : "Постер выбран");
+          await poll();
+          refreshJob(job.id, true);
+        } catch (e) { fail(e); }
+      };
+    });
+  };
+  const load = async () => {
+    try { show(await api(`/api/jobs/${job.id}/posters`)); } catch (e) {
+      box.innerHTML = `<div class="alert warn"><span class="msg">${h(e.message)}</span>${e.field === "tmdb" ? `<a class="btn small" href="#/settings">Настройки</a>` : ""}</div>`;
+    }
+  };
+  modal.querySelector("#own-file").onchange = async (ev) => {
+    const file = ev.target.files[0];
+    if (!file) return;
+    const data = await new Promise((resolve) => {
+      const r = new FileReader();
+      r.onload = () => resolve(String(r.result).split(",")[1] || "");
+      r.readAsDataURL(file);
+    });
+    try {
+      await api(`/api/jobs/${job.id}/posters/file`, { method: "POST", body: { name: file.name, data } });
+      await load();
+    } catch (e) { fail(e); }
+  };
+  load();
 }
 
 // --- Ручной выбор (US3) --------------------------------------------------------------
@@ -716,7 +973,7 @@ async function viewSettings() {
       <h2 style="margin-top:0">Публикация</h2>
       <label class="field"><span>Время публикаций (1–3 в день)</span><div class="row" id="times"></div><div class="field-error" data-for="publish_times"></div></label>
       <label class="field"><span>Часовой пояс</span><input type="text" name="timezone" value="${h(v.timezone)}"><div class="field-error" data-for="timezone"></div></label>
-      <label class="field"><span>Постоянные хэштеги</span><input type="text" name="hashtags" value="${h(v.hashtags.map((t) => "#" + t).join(" "))}"><div class="field-error" data-for="hashtags"></div></label>
+      <div class="field"><span>Постоянные хэштеги</span><div class="muted small">Теперь задаются в шаблоне публикаций: <a href="#/templates">Шаблоны</a>.</div></div>
       <label class="switch" style="margin-bottom:10px"><input type="checkbox" name="auto_queue" ${v.auto_queue ? "checked" : ""}><span>Сразу ставить готовые задачи в очередь</span></label>
       <h2>Нарезка</h2>
       <label class="field"><span>Папка задач</span><input type="text" name="jobs_dir" value="${h(v.jobs_dir)}"><div class="field-error" data-for="jobs_dir"></div></label>
@@ -724,7 +981,32 @@ async function viewSettings() {
       <label class="switch"><input type="checkbox" name="notify" ${v.notify ? "checked" : ""}><span>Уведомления на Маке</span></label>
       <div class="row" style="margin-top:16px"><span class="muted small">Хранится в ${h(data.env_path)}</span><span class="spacer"></span><button class="btn primary">Сохранить</button></div>
     </form>
+    <h2>Постеры фильмов</h2>
+    <form id="tmdb" class="card" autocomplete="off">
+      <label class="field"><span>Ключ TMDB (API Key или Read Access Token)</span><input type="password" name="key" placeholder="Ключ не показывается после сохранения"><div class="field-error" data-for="key"></div></label>
+      <div class="row"><span class="muted small" id="tmdb-state">…</span><a class="small" href="https://www.themoviedb.org/settings/api" target="_blank" rel="noreferrer">Как получить ключ</a><span class="spacer"></span>
+        <button type="button" class="btn small link danger" id="tmdb-del" hidden>Удалить</button><button class="btn primary">Проверить и сохранить</button></div>
+    </form>
     <h2>Проверка окружения</h2><div class="card" id="doctor"><span class="muted">Проверяю…</span></div>`);
+  const tmdb = document.getElementById("tmdb");
+  const tmdbState = (on) => {
+    document.getElementById("tmdb-state").textContent = on ? "Ключ сохранён в Связке ключей" : "Ключа нет: постеры только из своих файлов";
+    document.getElementById("tmdb-del").hidden = !on;
+  };
+  api("/api/tmdb").then((r) => tmdbState(r.configured)).catch(() => {});
+  tmdb.onsubmit = async (ev) => {
+    ev.preventDefault();
+    tmdb.querySelector(".field-error").textContent = "";
+    try {
+      const r = await api("/api/tmdb", { method: "PUT", body: { key: tmdb.elements.key.value.trim() } });
+      tmdb.elements.key.value = "";
+      tmdbState(r.configured);
+      toast("Ключ TMDB проверен и сохранён");
+    } catch (e) { tmdb.querySelector(".field-error").textContent = e.message; }
+  };
+  document.getElementById("tmdb-del").onclick = async () => {
+    try { const r = await api("/api/tmdb", { method: "DELETE" }); tmdbState(r.configured); } catch (e) { fail(e); }
+  };
   const form = document.getElementById("settings");
   const renderTimes = () => {
     const box = document.getElementById("times");
@@ -744,7 +1026,7 @@ async function viewSettings() {
     const body = {
       publish_times: times.filter(Boolean),
       timezone: form.elements.timezone.value.trim(),
-      hashtags: form.elements.hashtags.value.split(/[\s,]+/).map((t) => t.replace(/^#/, "")).filter(Boolean),
+      hashtags: v.hashtags,
       auto_queue: form.elements.auto_queue.checked,
       jobs_dir: form.elements.jobs_dir.value.trim(),
       whisper_model: form.elements.whisper_model.value,
@@ -764,6 +1046,195 @@ async function viewSettings() {
   } catch (e) {
     document.getElementById("doctor").innerHTML = `<span style="color:var(--bad)">${h(e.message)}</span>`;
   }
+}
+
+// --- Шаблоны (фича 004, contracts/screens.md) ------------------------------------------
+
+const SIZES = [["S", "S"], ["M", "M"], ["L", "L"], ["XL", "XL"]];
+const BACKDROPS = [["none", "нет"], ["box", "плашка"], ["outline", "обводка"]];
+const POSITIONS = [["top", "верх"], ["center", "центр"], ["above_subs", "над субтитрами"]];
+let TPL = { list: null, current: null, draft: null, samples: [], sample: 0, timer: null, seq: 0 };
+
+function seg(name, options, value) {
+  return `<div class="seg" data-seg="${name}">${options.map(([v, label]) =>
+    `<button type="button" data-v="${h(v)}" class="${String(v) === String(value) ? "on" : ""}">${h(label)}</button>`).join("")}</div>`;
+}
+
+function tagsText(tags) { return (tags || []).map((t) => "#" + t).join(" "); }
+
+async function viewTemplates(selected) {
+  render(`<h1>Шаблоны</h1><div class="muted">Загрузка…</div>`);
+  try {
+    TPL.list = await api("/api/templates");
+    TPL.samples = await api("/api/templates/samples");
+  } catch (e) { return fail(e); }
+  const acc = TPL.list.accounts.find((a) => a.current) || TPL.list.accounts[0];
+  const items = acc.templates;
+  const pick = items.find((t) => String(t.id) === String(selected)) || items.find((t) => t.is_default) || items[0];
+  TPL.current = pick && !pick.broken ? pick : null;
+  TPL.draft = TPL.current ? JSON.parse(JSON.stringify(TPL.current)) : null;
+  const title = acc.key === "default" ? "Аккаунт не подключён" : (STATE?.account?.username ? "@" + STATE.account.username : acc.key);
+  const others = TPL.list.accounts.filter((a) => !a.current && a.templates.length);
+  render(`<div class="row"><h1 style="flex:1">Шаблоны</h1></div>
+    <div class="tpl-grid">
+      <aside class="card tpl-list">
+        <div class="muted small" style="margin-bottom:6px">${h(title)}</div>
+        ${items.map((t) => `<a class="tpl-item ${TPL.current && t.id === TPL.current.id ? "active" : ""}" href="#/templates/${t.id}">
+          <span>${h(t.name)}</span>${t.is_default ? `<span class="badge done chip">основной</span>` : ""}${t.broken ? `<span class="badge failed">повреждён</span>` : ""}</a>`).join("")}
+        <button class="btn small" id="tpl-new" style="margin-top:8px">+ Новый шаблон</button>
+        ${others.map((a) => `<div class="muted small" style="margin-top:14px">Другие аккаунты: ${h(a.key)}</div>
+          ${a.templates.map((t) => `<div class="tpl-item muted">${h(t.name)}</div>`).join("")}`).join("")}
+      </aside>
+      <section class="card tpl-edit" id="tpl-edit"></section>
+      <section class="tpl-preview" id="tpl-preview"></section>
+    </div>`);
+  document.getElementById("tpl-new").onclick = () => newTemplate();
+  if (!TPL.current) {
+    document.getElementById("tpl-edit").innerHTML = `<div class="empty"><b>Шаблон повреждён</b>Выбери другой или создай новый.</div>`;
+    return;
+  }
+  renderEditor();
+  renderPreviewShell();
+  schedulePreview(0);
+}
+
+async function newTemplate() {
+  try {
+    const t = await api("/api/templates", { method: "POST", body: { name: `Шаблон ${Date.now() % 10000}`, from: TPL.current?.id } });
+    toast("Шаблон создан");
+    location.hash = `#/templates/${t.id}`;
+  } catch (e) { fail(e); }
+}
+
+function renderEditor() {
+  const d = TPL.draft;
+  const c = d.cover;
+  const box = document.getElementById("tpl-edit");
+  box.innerHTML = `<form id="tpl-form" autocomplete="off">
+    <label class="field"><span>Название</span><input type="text" name="name" value="${h(d.name)}"><div class="field-error" data-for="name"></div></label>
+    <label class="field"><span>Описание</span><textarea name="caption_formula" rows="6">${h(d.caption_formula)}</textarea>
+      <div class="row small" style="gap:6px;margin-top:4px">
+        <button type="button" class="btn small" data-ins="{text}">{text}</button>
+        <button type="button" class="btn small" data-ins="{hook}">{hook}</button>
+        <button type="button" class="btn small" data-ins="{hashtags}">{hashtags}</button>
+        <span class="muted">текст клипа · заголовок · хэштеги</span></div>
+      <div class="field-error" data-for="caption_formula"></div></label>
+    <label class="field"><span>Постоянные хэштеги</span><input type="text" name="hashtags" value="${h(tagsText(d.hashtags))}"><div class="field-error" data-for="hashtags"></div></label>
+    <label class="field"><span>Заголовок на обложке (пусто = без заголовка)</span><input type="text" name="hook_formula" value="${h(d.hook_formula)}" placeholder="{hook}"><div class="field-error" data-for="hook_formula"></div></label>
+    <h2>Обложка</h2>
+    <div class="tpl-cover">
+      <div class="cf"><span>Размер</span>${seg("size", SIZES, c.size)}</div>
+      <div class="cf"><span>Положение</span>${seg("position", POSITIONS, c.position)}</div>
+      <div class="cf"><span>Подложка</span>${seg("backdrop", BACKDROPS, c.backdrop)}</div>
+      <label class="cf"><span>Цвет текста</span><input type="color" name="text_color" value="${h(c.text_color)}"></label>
+      <label class="cf"><span>Цвет подложки</span><input type="color" name="backdrop_color" value="${h(c.backdrop_color)}"></label>
+      <label class="cf"><span>Непрозрачность подложки</span><input type="range" name="backdrop_opacity" min="0" max="100" value="${c.backdrop_opacity}"><b data-out="backdrop_opacity">${c.backdrop_opacity}%</b></label>
+      <label class="cf"><span>Заголовок держится</span><input type="range" name="duration_s" min="1" max="5" step="0.5" value="${c.duration_s}"><b data-out="duration_s">${c.duration_s} с</b></label>
+      <label class="cf"><span>Кадр обложки</span><input type="range" name="cover_at" min="0.1" max="0.9" step="0.1" value="${c.cover_at}"><b data-out="cover_at">${(c.duration_s * c.cover_at).toFixed(1)} с</b></label>
+      <label class="switch"><input type="checkbox" name="uppercase" ${c.uppercase ? "checked" : ""}><span>Заголовок прописными</span></label>
+    </div>
+    <div class="field-error" data-for="cover"></div>
+    <div id="tpl-warn"></div>
+    <div class="row" style="margin-top:14px;gap:8px">
+      ${TPL.current.is_default ? `<span class="muted small">Основной шаблон</span>` : `<button type="button" class="btn small" data-act="default">Сделать основным</button>`}
+      <button type="button" class="btn small" data-act="copy">Копировать</button>
+      ${TPL.current.is_default ? "" : `<button type="button" class="btn small link danger" data-act="delete">Удалить</button>`}
+      <span class="spacer"></span><button class="btn primary">Сохранить</button>
+    </div></form>`;
+  const form = document.getElementById("tpl-form");
+  const sync = () => {
+    editing = true;
+    const f = form.elements;
+    d.name = f.name.value;
+    d.caption_formula = f.caption_formula.value;
+    d.hashtags = f.hashtags.value.split(/[\s,]+/).map((t) => t.replace(/^#/, "").toLowerCase()).filter(Boolean);
+    d.hook_formula = f.hook_formula.value;
+    c.text_color = f.text_color.value.toUpperCase();
+    c.backdrop_color = f.backdrop_color.value.toUpperCase();
+    c.uppercase = f.uppercase.checked;
+    c.backdrop_opacity = Number(f.backdrop_opacity.value);
+    c.duration_s = Number(f.duration_s.value);
+    c.cover_at = Number(f.cover_at.value);
+    form.querySelector('[data-out="duration_s"]').textContent = `${c.duration_s} с`;
+    form.querySelector('[data-out="backdrop_opacity"]').textContent = `${c.backdrop_opacity}%`;
+    form.querySelector('[data-out="cover_at"]').textContent = `${(c.duration_s * c.cover_at).toFixed(1)} с`;
+    schedulePreview();
+  };
+  form.querySelectorAll("input,textarea").forEach((el) => { el.oninput = sync; });
+  form.querySelectorAll("[data-seg]").forEach((g) => g.querySelectorAll("button").forEach((b) => {
+    b.onclick = () => {
+      g.querySelectorAll("button").forEach((x) => x.classList.toggle("on", x === b));
+      c[g.dataset.seg] = b.dataset.v;
+      sync();
+    };
+  }));
+  form.querySelectorAll("[data-ins]").forEach((b) => {
+    b.onclick = () => {
+      const ta = form.elements.caption_formula;
+      const at = ta.selectionStart ?? ta.value.length;
+      ta.value = ta.value.slice(0, at) + b.dataset.ins + ta.value.slice(ta.selectionEnd ?? at);
+      ta.focus();
+      sync();
+    };
+  });
+  const act = (name, fn) => { const el = form.querySelector(`[data-act="${name}"]`); if (el) el.onclick = fn; };
+  act("default", async () => {
+    try { await api(`/api/templates/${TPL.current.id}/default`, { method: "POST" }); toast("Теперь это основной шаблон"); viewTemplates(TPL.current.id); } catch (e) { fail(e); }
+  });
+  act("copy", async () => {
+    try { const t = await api(`/api/templates/${TPL.current.id}/copy`, { method: "POST" }); location.hash = `#/templates/${t.id}`; } catch (e) { fail(e); }
+  });
+  act("delete", () => confirmBox(`Удалить шаблон «${TPL.current.name}»? Задачи с ним перейдут на основной.`, "Удалить", async () => {
+    try { await api(`/api/templates/${TPL.current.id}`, { method: "DELETE" }); toast("Шаблон удалён"); location.hash = "#/templates"; } catch (e) { fail(e); }
+  }));
+  form.onsubmit = async (ev) => {
+    ev.preventDefault();
+    form.querySelectorAll(".field-error").forEach((el) => { el.textContent = ""; });
+    try {
+      const t = await api(`/api/templates/${TPL.current.id}`, { method: "PUT", body: d });
+      editing = false;
+      toast(`Сохранено, версия ${t.version}`);
+      viewTemplates(t.id);
+    } catch (e) {
+      const key = (e.field || "").split(".")[0];
+      const el = form.querySelector(`.field-error[data-for="${key}"]`);
+      if (el) el.textContent = e.message; else fail(e);
+    }
+  };
+}
+
+function renderPreviewShell() {
+  const opts = TPL.samples.map((s, i) => `<option value="${i}" ${i === TPL.sample ? "selected" : ""}>${s.sample ? "Образец" : `Клип ${s.clip}: ${h(s.hook || "без заголовка")}`}</option>`).join("");
+  document.getElementById("tpl-preview").innerHTML = `
+    <label class="field"><span>Пример</span><select id="tpl-sample">${opts}</select></label>
+    <div class="phone"><img id="pv-cover" alt="Обложка"><div class="pv-wait" id="pv-wait">…</div></div>
+    <div class="card pv-caption"><div class="small"><b>${h(STATE?.account?.username || "your_account")}</b> <span id="pv-text"></span></div>
+      <div class="row small muted" style="margin-top:8px"><span id="pv-count"></span></div><div id="pv-problems"></div></div>`;
+  document.getElementById("tpl-sample").onchange = (ev) => { TPL.sample = Number(ev.target.value); schedulePreview(0); };
+}
+
+function schedulePreview(delay = 300) {
+  clearTimeout(TPL.timer);
+  TPL.timer = setTimeout(loadPreview, delay);
+}
+
+async function loadPreview() {
+  const seq = ++TPL.seq;
+  const s = TPL.samples[TPL.sample] || { sample: true };
+  const body = { template: TPL.draft, ...(s.sample ? { sample: true } : { job_id: s.job_id, clip: s.clip }) };
+  const wait = document.getElementById("pv-wait");
+  if (wait) wait.hidden = false;
+  let r;
+  try { r = await api("/api/templates/preview", { method: "POST", body }); } catch (e) { if (wait) wait.hidden = true; return fail(e); }
+  if (seq !== TPL.seq || !document.getElementById("pv-text")) return;
+  wait.hidden = true;
+  if (r.cover) document.getElementById("pv-cover").src = r.cover;
+  const html = h(r.caption).replace(/(^|\s)(#[\wа-яё]+)/giu, '$1<span class="tag">$2</span>').replace(/\n/g, "<br>");
+  document.getElementById("pv-text").innerHTML = html;
+  const over = r.counts.chars > 2200 || r.counts.hashtags > 30;
+  document.getElementById("pv-count").innerHTML = `<span style="${over ? "color:var(--bad)" : ""}">${r.counts.chars} / 2200 · ${r.counts.hashtags} / 30 #</span>`;
+  const notes = [...r.problems.map((p) => `<div class="field-error">${h(p.message)}</div>`), ...r.warnings.map((w) => `<div class="warn small">${h(w.message)}</div>`)];
+  document.getElementById("pv-problems").innerHTML = notes.join("");
 }
 
 // --- старт ---------------------------------------------------------------------------

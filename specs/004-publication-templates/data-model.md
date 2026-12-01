@@ -85,12 +85,12 @@
   `jobs.content_type TEXT NOT NULL DEFAULT 'other'`.
 - **FilmInfo** (`<job>/publish/film.json`): `{"source": "tmdb|manual", "tmdb_id": int?,
   "title": str 1–120, "original_title": str?, "year": int 1888–2100?, "genres":
-  list[str] ≤ 3}`. Нет файла у задачи `film`: фильм ещё не подтверждён, обложка как для
+  list[str] ≤ 3, "poster": int?}`. Нет файла у задачи `film`: фильм ещё не подтверждён, обложка как для
   `other`.
 - **PosterOption** (`<job>/publish/posters/index.json`): `[{"k", "file", "source":
-  "tmdb|own", "width", "height", "vote"}]`; выбор в `CaptionEntry.poster: int | None`
-  (один постер на все клипы задачи по умолчанию, переопределяется у клипа). Для `film`
-  с выбранным постером обложка = постер со стоп-кадром, `cover_at_s` игнорируется.
+  "tmdb|own", "width", "height", "vote"}]`; выбор в `FilmInfo.poster: int | None`
+  (один постер на все клипы задачи). Для `film` с выбранным постером обложка = постер
+  стоп-кадром, `cover_at_s` игнорируется.
 - **JobView** (окно): `content_type`, `film: FilmInfo | null`, `template: {"id", "name", "version", "current_version",
   "outdated": bool, "deleted": bool}`.
 

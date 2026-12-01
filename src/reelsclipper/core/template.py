@@ -1,0 +1,256 @@
+"""Шаблон публикации: формулы описания и заголовка, проверки (фича 004, R1, R8).
+
+Чистая логика без ввода-вывода. Формула это текст с местами подстановки ``{text}``,
+``{hook}``, ``{hashtags}``; ``{{`` и ``}}`` дают буквальные скобки. Ничего, кроме простой
+замены, формула не умеет: так её безопасно писать руками в окне.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Iterable
+from dataclasses import dataclass, field
+
+from reelsclipper.core.caption import fit_text, normalize_hashtags
+from reelsclipper.models import (
+    CAPTION_MAX_CHARS,
+    HASHTAGS_MAX,
+    HOOK_MAX_CHARS,
+    HOOK_MAX_WORDS,
+    MENTIONS_MAX,
+    Backdrop,
+    CoverStyle,
+    TemplateBody,
+)
+
+PLACEHOLDERS = ("text", "hook", "hashtags")
+STANDARD_NAME = "Стандартный"
+MIN_CONTRAST = 3.0
+_TOKEN = re.compile(r"\{\{|\}\}|\{([^{}]*)\}|[{}]")
+_HASHTAG = re.compile(r"(?<!\w)#\w+")
+_MENTION = re.compile(r"(?<!\w)@\w+")
+_EDGE = " \t\n.,;:!?…-—«»\"'()"
+
+
+class TemplateError(ValueError):
+    """Ошибка формулы или шаблона; ``field`` это поле формы, к которому она относится."""
+
+    def __init__(self, message: str, field: str | None = None) -> None:
+        super().__init__(message)
+        self.message = message
+        self.field = field
+
+
+@dataclass(frozen=True)
+class Issue:
+    field: str
+    message: str
+
+
+@dataclass
+class Check:
+    errors: list[Issue] = field(default_factory=list)
+    warnings: list[Issue] = field(default_factory=list)
+
+    @property
+    def ok(self) -> bool:
+        return not self.errors
+
+
+Part = tuple[str, bool]  # (текст, это место подстановки)
+
+
+def parse_formula(formula: str, allowed: Iterable[str] = PLACEHOLDERS, fld: str = "") -> list[Part]:
+    """Разбор формулы на куски; неизвестное место подстановки или одинокая скобка → ошибка."""
+    allowed = tuple(allowed)
+    parts: list[Part] = []
+    pos = 0
+    for m in _TOKEN.finditer(formula):
+        if m.start() > pos:
+            parts.append((formula[pos : m.start()], False))
+        tok = m.group(0)
+        if tok in ("{{", "}}"):
+            parts.append((tok[0], False))
+        elif tok in ("{", "}"):
+            raise TemplateError("Одинокая фигурная скобка: для буквальной пиши {{ или }}", fld)
+        else:
+            name = (m.group(1) or "").strip()
+            if name not in allowed:
+                known = ", ".join("{" + a + "}" for a in allowed)
+                raise TemplateError(f"Неизвестное место подстановки {tok}, можно: {known}", fld)
+            parts.append((name, True))
+        pos = m.end()
+    if pos < len(formula):
+        parts.append((formula[pos:], False))
+    return parts
+
+
+def _literal(parts: list[Part]) -> str:
+    return "".join(p for p, is_ph in parts if not is_ph)
+
+
+def _uses(parts: list[Part], name: str) -> int:
+    return sum(1 for p, is_ph in parts if is_ph and p == name)
+
+
+def _fill(parts: list[Part], values: dict[str, str]) -> str:
+    return "".join(values.get(p, "") if is_ph else p for p, is_ph in parts)
+
+
+def _tidy(text: str) -> str:
+    """Убирает следы пустых подстановок: двойные пробелы, хвосты строк, лишние пустые строки."""
+    lines = [re.sub(r"[ \t]{2,}", " ", line).rstrip() for line in text.split("\n")]
+    out = re.sub(r"\n{3,}", "\n\n", "\n".join(lines))
+    return out.strip()
+
+
+def combine_tags(topic: Iterable[str], fixed: Iterable[str]) -> list[str]:
+    """Темы клипа + постоянные хэштеги шаблона; сверх 30 первыми уходят темы с конца."""
+    fixed_n = normalize_hashtags(fixed)[:HASHTAGS_MAX]
+    tags = normalize_hashtags([*topic, *fixed_n])
+    keep = set(fixed_n)
+    while len(tags) > HASHTAGS_MAX:
+        drop = next(i for i in range(len(tags) - 1, -1, -1) if tags[i] not in keep)
+        del tags[drop]
+    return tags
+
+
+def render_caption(
+    body: TemplateBody, text: str, hook: str, topic_tags: Iterable[str]
+) -> tuple[str, list[str]]:
+    """Описание по формуле в лимитах Instagram. Укорачивается только ``{text}``."""
+    parts = parse_formula(body.caption_formula, fld="caption_formula")
+    tags = combine_tags(topic_tags, body.hashtags)
+    tail = " ".join(f"#{t}" for t in tags)
+    values = {"hook": hook, "hashtags": tail, "text": "x"}
+    uses_text = _uses(parts, "text")
+    if uses_text:
+        overhead = len(_tidy(_fill(parts, values))) - uses_text
+        room = (CAPTION_MAX_CHARS - overhead) // uses_text
+        values["text"] = fit_text(text, max(room, 1))
+    caption = _tidy(_fill(parts, values))
+    if len(caption) > CAPTION_MAX_CHARS:  # постоянные части сами не влезают
+        caption = caption[: CAPTION_MAX_CHARS - 1].rstrip() + "…"
+    return caption, tags
+
+
+def _fit_words(text: str, max_words: int, max_chars: int) -> str:
+    words: list[str] = []
+    for w in text.split():
+        candidate = " ".join([*words, w])
+        if len(words) >= max_words or len(candidate.strip(_EDGE)) > max_chars:
+            break
+        words.append(w)
+    return " ".join(words).strip(_EDGE)
+
+
+def render_hook(body: TemplateBody, hook: str) -> str:
+    """Заголовок по формуле: постоянный текст + укороченный хук в лимитах 6 слов / 40 символов.
+
+    Пустой хук клипа (владелец стёр) и пустая формула дают пустой заголовок (FR-004a).
+    """
+    hook = " ".join(hook.split())
+    formula = body.hook_formula.strip()
+    if not formula or not hook:
+        return ""
+    parts = parse_formula(formula, ("hook",), "hook_formula")
+    literal = " ".join(_literal(parts).split())
+    if not _uses(parts, "hook"):
+        return literal
+    budget_words = HOOK_MAX_WORDS - len(literal.split())
+    budget_chars = HOOK_MAX_CHARS - len(literal) - (1 if literal else 0)
+    short = _fit_words(hook, budget_words, budget_chars) if budget_words > 0 else ""
+    return " ".join(_fill(parts, {"hook": short}).split()).strip()
+
+
+# --- проверки ---------------------------------------------------------------------
+
+
+def _luminance(color: str) -> float:
+    def ch(v: int) -> float:
+        c = v / 255
+        return c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4
+
+    r, g, b = (int(color[i : i + 2], 16) for i in (1, 3, 5))
+    return 0.2126 * ch(r) + 0.7152 * ch(g) + 0.0722 * ch(b)
+
+
+def contrast(a: str, b: str) -> float:
+    la, lb = sorted((_luminance(a), _luminance(b)), reverse=True)
+    return (la + 0.05) / (lb + 0.05)
+
+
+def validate_template(body: TemplateBody) -> Check:
+    """Ошибки (шаблон не сохраняется) и предупреждения (сохранить можно), FR-005."""
+    check = Check()
+    try:
+        cparts = parse_formula(body.caption_formula, fld="caption_formula")
+    except TemplateError as exc:
+        check.errors.append(Issue("caption_formula", exc.message))
+        cparts = []
+    try:
+        hparts = parse_formula(body.hook_formula, ("hook",), "hook_formula")
+    except TemplateError as exc:
+        check.errors.append(Issue("hook_formula", exc.message))
+        hparts = []
+    if cparts:
+        literal = _literal(cparts)
+        tail = " ".join(f"#{t}" for t in body.hashtags) if _uses(cparts, "hashtags") else ""
+        if len(_tidy(literal)) + len(tail) > CAPTION_MAX_CHARS:
+            check.errors.append(
+                Issue(
+                    "caption_formula",
+                    f"Постоянный текст с хэштегами длиннее {CAPTION_MAX_CHARS} символов",
+                )
+            )
+        if len(_HASHTAG.findall(literal)) + len(body.hashtags) > HASHTAGS_MAX:
+            check.errors.append(Issue("hashtags", f"Больше {HASHTAGS_MAX} постоянных хэштегов"))
+        if len(_MENTION.findall(literal)) > MENTIONS_MAX:
+            check.errors.append(
+                Issue("caption_formula", f"Больше {MENTIONS_MAX} упоминаний в постоянном тексте")
+            )
+        if not _uses(cparts, "text"):
+            check.warnings.append(
+                Issue("caption_formula", "Нет {text}: описания у всех клипов будут одинаковые")
+            )
+        if body.hashtags and not _uses(cparts, "hashtags"):
+            check.warnings.append(
+                Issue("hashtags", "Хэштеги заданы, но в формуле описания нет {hashtags}")
+            )
+    if hparts:
+        if _uses(hparts, "hook") > 1:
+            check.errors.append(Issue("hook_formula", "{hook} в заголовке можно один раз"))
+        literal = " ".join(_literal(hparts).split())
+        if len(literal) > HOOK_MAX_CHARS or len(literal.split()) > HOOK_MAX_WORDS:
+            check.errors.append(
+                Issue(
+                    "hook_formula",
+                    f"Постоянная часть заголовка длиннее {HOOK_MAX_WORDS} слов "
+                    f"или {HOOK_MAX_CHARS} символов",
+                )
+            )
+    cover = body.cover
+    if cover.backdrop != Backdrop.NONE and contrast(cover.text_color, cover.backdrop_color) < (
+        MIN_CONTRAST
+    ):
+        check.warnings.append(Issue("cover", "Текст плохо читается на подложке: мало контраста"))
+    return check
+
+
+def ensure_valid(body: TemplateBody) -> list[Issue]:
+    """Бросает ``TemplateError`` по первой ошибке, иначе возвращает предупреждения."""
+    check = validate_template(body)
+    if check.errors:
+        first = check.errors[0]
+        raise TemplateError(first.message, first.field)
+    return check.warnings
+
+
+def standard_template(hashtags: Iterable[str] = ()) -> TemplateBody:
+    """«Стандартный»: тот же результат, что подготовка фичи 002 (R8)."""
+    return TemplateBody(
+        caption_formula="{text}\n\n{hashtags}",
+        hashtags=normalize_hashtags(hashtags)[:HASHTAGS_MAX],
+        hook_formula="{hook}",
+        cover=CoverStyle(),
+    )

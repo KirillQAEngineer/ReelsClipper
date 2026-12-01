@@ -15,7 +15,7 @@ from pydantic import ValidationError
 from rich.console import Console
 from rich.table import Table
 
-from reelsclipper import __version__, osscheduler, services
+from reelsclipper import __version__, osscheduler, services, templates
 from reelsclipper.adapters.downloader import source_key
 from reelsclipper.config import Settings, load_settings
 from reelsclipper.core.selection import SelectionError, parse_selection
@@ -25,6 +25,7 @@ from reelsclipper.models import (
     STAGES,
     CandidateList,
     CaptionEntry,
+    ContentType,
     Job,
     JobMode,
     JobStatus,
@@ -238,8 +239,16 @@ def run(
     pick: bool = typer.Option(False, "--pick", help="Выбрать моменты из кандидатов вручную."),
     new: bool = typer.Option(False, "--new", help="Всегда новая задача для той же ссылки."),
     jobs_dir: Path | None = typer.Option(None, "--jobs-dir", help="Папка для задач."),
+    template: str | None = typer.Option(
+        None, "--template", help="Шаблон публикаций (id или имя), по умолчанию основной."
+    ),
+    content: str = typer.Option(
+        "other", "--content", help="Что нарезается: film (обложка из постера) или other."
+    ),
 ) -> None:
     """Создать задачу и пройти все этапы: от ссылки до готовых клипов."""
+    if content not in ("film", "other"):
+        _fail("--content: film или other", EXIT_ARGS)
     settings = _settings(jobs_dir=jobs_dir)
     adapters = make_adapters(settings)
     if adapters.ffmpeg is not None and not adapters.ffmpeg.available():
@@ -272,7 +281,21 @@ def run(
             console.print(f"Продолжаю задачу {existing.id} с этапа «{label}»")
             job = existing
         else:
-            job = store.create_job(url, settings.jobs_dir, mode, source_key=key)
+            template_id = None
+            if template is not None:
+                try:
+                    templates.ensure_templates(store, settings)
+                    template_id = templates.get(store, template).id
+                except templates.TemplatesError as exc:
+                    _fail(exc.message, EXIT_ARGS)
+            job = store.create_job(
+                url,
+                settings.jobs_dir,
+                mode,
+                source_key=key,
+                template_id=template_id,
+                content_type=content,
+            )
         job = _drive(store, settings, adapters, job, console, interactive=_is_interactive())
     _finish(console, job, started)
 
@@ -447,12 +470,17 @@ def _fmt_entry(entry: CaptionEntry, asset: PublishAsset | None) -> str:
     ]
     lines = [
         f"Клип {entry.index} (текст: {source})",
-        f"Хук: {entry.hook}",
+        f"Хук: {entry.hook or 'без заголовка'}",
         f"Описание: {entry.text}",
         f"Хэштеги: {' '.join('#' + t for t in entry.hashtags) or '—'}",
+        f"Публиковать: {'да' if entry.publish else 'нет'}",
+        "Обложка: "
+        + ("момент шаблона" if entry.cover_at_s is None else f"{entry.cover_at_s:.1f} с"),
     ]
     if asset is not None:
-        lines.append(f"Reel: {asset.file}")
+        lines.append(
+            f"Reel: {asset.file}" + (" (стоп-кадр обложки в начале)" if asset.has_still else "")
+        )
     return "\n".join(lines)
 
 
@@ -463,8 +491,20 @@ def caption(
     hook: str | None = typer.Option(None, "--hook", help="Заголовок на обложке, до 6 слов."),
     text: str | None = typer.Option(None, "--text", help="Описание без хэштегов."),
     tags: str | None = typer.Option(None, "--tags", help="Хэштеги через запятую, без #."),
+    publish: bool | None = typer.Option(
+        None, "--publish/--no-publish", help="Отметка «Публиковать»: попадёт ли Reel в очередь."
+    ),
+    cover_at: float | None = typer.Option(
+        None, "--cover-at", help="Свой момент обложки, секунды клипа."
+    ),
+    cover_option: int | None = typer.Option(
+        None, "--cover-option", help="Вариант обложки (0 = момент шаблона, 1–3 подобранные)."
+    ),
 ) -> None:
-    """Показать или поправить хук, описание и хэштеги клипа перед публикацией."""
+    """Показать или поправить хук, описание и хэштеги клипа перед публикацией.
+
+    Пустой ``--hook ""`` убирает заголовок с обложки.
+    """
     from reelsclipper.stages.prepare import captions_path, load_asset, load_captions
 
     settings = _settings()
@@ -472,7 +512,8 @@ def caption(
     with Store(settings.db_path) as store:
         store.fail_stale_running(INTERRUPTED)
         job = resolve_job(store, job_ref)
-        if hook is None and text is None and tags is None:
+        cover = cover_at is not None or cover_option is not None
+        if hook is None and text is None and tags is None and publish is None and not cover:
             if not captions_path(job).exists():
                 _fail(f"Сначала подготовь задачу: reelsclipper stage prepare {job.id}", EXIT_ARGS)
             entry = load_captions(job).get(index)
@@ -488,9 +529,19 @@ def caption(
                 hook=hook,
                 text=text,
                 tags=tags.split(",") if tags is not None else None,
+                publish=publish,
             )
+            if cover:
+                new_entry = services.set_cover(
+                    store, job, index, option=cover_option, at_s=cover_at
+                )
         except ServiceError as exc:
             _fail(exc.message, exc.code)
+        if hook is None and text is None and tags is None and not cover:
+            console.print(
+                f"Reel {index}: {'публикуется' if new_entry.publish else 'не публикуется'}"
+            )
+            return
         pipeline = Pipeline(store, settings, make_adapters(settings), progress=console.print)
         try:
             pipeline.run(job, only=Stage.PREPARE)
@@ -653,13 +704,22 @@ def queue_list(
 @queue_app.command("add")
 def queue_add(
     job_ref: str = typer.Argument(..., metavar="JOB", help="id, путь к папке или last."),
+    clips: str | None = typer.Option(
+        None, "--clips", help="Только эти Reels: 1,3,5-6. Без флага отмеченные «Публиковать»."
+    ),
 ) -> None:
     """Поставить подготовленную задачу в очередь: клипы по убыванию оценки."""
     settings = _settings()
+    chosen: list[int] | None = None
+    if clips is not None:
+        try:
+            chosen = parse_selection(clips, 99)
+        except SelectionError as exc:
+            _fail(str(exc), EXIT_ARGS)
     with Store(settings.db_path) as store:
         job = resolve_job(store, job_ref)
         try:
-            added = services.queue_add(store, settings, job, _now())
+            added = services.queue_add(store, settings, job, _now(), chosen)
         except ServiceError as exc:
             _fail(exc.message, exc.code)
         if not added:
@@ -923,3 +983,474 @@ def app_uninstall(
 
     removed = bundle.uninstall(dest=dest)
     typer.echo(f"Удалено: {removed}" if removed else "Приложение не установлено.")
+
+
+# --- шаблоны публикаций (фича 004, contracts/cli.md) ---------------------------------
+
+templates_app = typer.Typer(help="Шаблоны публикаций аккаунта.", no_args_is_help=True)
+app.add_typer(templates_app, name="templates")
+
+
+def _tpl_fail(exc: templates.TemplatesError) -> NoReturn:
+    where = f" (поле {exc.field})" if exc.field else ""
+    _fail(exc.message + where, exc.code)
+
+
+def _print_warnings(items: list[Any]) -> None:
+    for w in items:
+        _err(f"Внимание: {w.message}")
+
+
+def _tpl_data(
+    file: Path | None,
+    caption: str | None,
+    hashtags: str | None,
+    hook: str | None,
+    cover: dict[str, Any],
+) -> dict[str, Any]:
+    data: dict[str, Any] = {}
+    if file is not None:
+        try:
+            data = json.loads(file.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            _fail(f"Не читается файл шаблона {file}: {exc}", EXIT_ARGS)
+        if not isinstance(data, dict):
+            _fail("Файл шаблона должен содержать JSON-объект", EXIT_ARGS)
+    if caption is not None:
+        data["caption_formula"] = caption.replace("\\n", "\n")
+    if hashtags is not None:
+        data["hashtags"] = hashtags
+    if hook is not None:
+        data["hook_formula"] = hook
+    style = {k: v for k, v in cover.items() if v is not None}
+    if style:
+        data["cover"] = (data.get("cover") or {}) | style
+    return data
+
+
+_CAPTION_OPT = typer.Option(None, "--caption", help="Формула описания: {text} {hook} {hashtags}.")
+_TAGS_OPT = typer.Option(None, "--hashtags", help="Постоянные хэштеги через пробел или запятую.")
+_HOOK_OPT = typer.Option(None, "--hook", help="Формула заголовка с {hook}; пусто = без заголовка.")
+_FILE_OPT = typer.Option(None, "--file", help="Тело шаблона JSON (как в show --json).")
+
+
+def _cover_opts(
+    color: str | None,
+    size: str | None,
+    backdrop: str | None,
+    backdrop_color: str | None,
+    opacity: int | None,
+    position: str | None,
+    uppercase: bool | None,
+    duration: float | None,
+    cover_at: float | None,
+) -> dict[str, Any]:
+    return {
+        "text_color": color,
+        "size": size,
+        "backdrop": backdrop,
+        "backdrop_color": backdrop_color,
+        "backdrop_opacity": opacity,
+        "position": position,
+        "uppercase": uppercase,
+        "duration_s": duration,
+        "cover_at": cover_at,
+    }
+
+
+@templates_app.command("list")
+def templates_list(
+    as_json: bool = typer.Option(False, "--json", help="Вывести JSON."),
+) -> None:
+    """Шаблоны аккаунта; основной помечен звёздочкой."""
+    settings = _settings()
+    with Store(settings.db_path) as store:
+        views = templates.list_views(store, settings)
+    if as_json:
+        typer.echo(json.dumps(views, ensure_ascii=False, indent=2))
+        return
+    for acc in views["accounts"]:
+        title = "Аккаунт не подключён" if acc["key"] == "default" else acc["key"]
+        typer.echo(title if acc["current"] else f"{title} (другой аккаунт)")
+        for t in acc["templates"]:
+            mark = "*" if t["is_default"] else " "
+            if t.get("broken"):
+                typer.echo(f" {mark} {t['id']:>3}  {t['name']}  ПОВРЕЖДЁН")
+                continue
+            typer.echo(f" {mark} {t['id']:>3}  {t['name']}  v{t['version']}  задач: {t['jobs']}")
+
+
+@templates_app.command("show")
+def templates_show(
+    ref: str = typer.Argument(..., metavar="TEMPLATE", help="id или имя."),
+    as_json: bool = typer.Option(False, "--json", help="Вывести JSON."),
+) -> None:
+    """Показать шаблон целиком."""
+    settings = _settings()
+    with Store(settings.db_path) as store:
+        templates.ensure_templates(store, settings)
+        try:
+            tpl = templates.get(store, ref)
+        except templates.TemplatesError as exc:
+            _tpl_fail(exc)
+        data = templates.view(tpl)
+    if as_json:
+        typer.echo(json.dumps(data, ensure_ascii=False, indent=2))
+        return
+    typer.echo(f"{data['name']} (id {data['id']}, v{data['version']})")
+    typer.echo("Описание:\n" + data["caption_formula"])
+    typer.echo("Хэштеги: " + " ".join("#" + t for t in data["hashtags"]))
+    typer.echo("Заголовок: " + (data["hook_formula"] or "без заголовка"))
+    typer.echo("Обложка: " + ", ".join(f"{k}={v}" for k, v in data["cover"].items()))
+    for w in data["warnings"]:
+        typer.echo(f"Внимание: {w['message']}")
+
+
+def _save_cmd(
+    ref: str | None,
+    name: str | None,
+    src: str | None,
+    data: dict[str, Any],
+) -> None:
+    settings = _settings()
+    with Store(settings.db_path) as store:
+        templates.ensure_templates(store, settings)
+        try:
+            if name is not None:
+                data["name"] = name
+            if src is not None:
+                data["from"] = templates.get(store, src).id
+            tid = templates.get(store, ref).id if ref is not None else None
+            tpl, warnings = templates.save(store, settings, data, tid)
+        except templates.TemplatesError as exc:
+            _tpl_fail(exc)
+    _print_warnings(warnings)
+    typer.echo(f"Сохранён шаблон «{tpl.name}» (id {tpl.id}, v{tpl.version})")
+
+
+@templates_app.command("new")
+def templates_new(
+    name: str = typer.Argument(..., help="Название шаблона."),
+    src: str | None = typer.Option(None, "--from", help="Взять за основу шаблон (id или имя)."),
+    file: Path | None = _FILE_OPT,
+    caption: str | None = _CAPTION_OPT,
+    hashtags: str | None = _TAGS_OPT,
+    hook: str | None = _HOOK_OPT,
+    color: str | None = typer.Option(None, "--color", help="Цвет заголовка #RRGGBB."),
+    size: str | None = typer.Option(None, "--size", help="S, M, L или XL."),
+    backdrop: str | None = typer.Option(None, "--backdrop", help="none, box или outline."),
+    backdrop_color: str | None = typer.Option(None, "--backdrop-color", help="#RRGGBB."),
+    opacity: int | None = typer.Option(None, "--opacity", help="Непрозрачность подложки 0–100."),
+    position: str | None = typer.Option(None, "--position", help="top, center, above_subs."),
+    uppercase: bool | None = typer.Option(None, "--uppercase/--no-uppercase"),
+    duration: float | None = typer.Option(None, "--duration", help="Секунд заголовка, 1–5."),
+    cover_at: float | None = typer.Option(None, "--cover-at", help="Момент обложки, 0.1–0.9."),
+) -> None:
+    """Создать шаблон."""
+    cover = _cover_opts(
+        color, size, backdrop, backdrop_color, opacity, position, uppercase, duration, cover_at
+    )
+    _save_cmd(None, name, src, _tpl_data(file, caption, hashtags, hook, cover))
+
+
+@templates_app.command("edit")
+def templates_edit(
+    ref: str = typer.Argument(..., metavar="TEMPLATE", help="id или имя."),
+    file: Path | None = _FILE_OPT,
+    caption: str | None = _CAPTION_OPT,
+    hashtags: str | None = _TAGS_OPT,
+    hook: str | None = _HOOK_OPT,
+    color: str | None = typer.Option(None, "--color", help="Цвет заголовка #RRGGBB."),
+    size: str | None = typer.Option(None, "--size", help="S, M, L или XL."),
+    backdrop: str | None = typer.Option(None, "--backdrop", help="none, box или outline."),
+    backdrop_color: str | None = typer.Option(None, "--backdrop-color", help="#RRGGBB."),
+    opacity: int | None = typer.Option(None, "--opacity", help="Непрозрачность подложки 0–100."),
+    position: str | None = typer.Option(None, "--position", help="top, center, above_subs."),
+    uppercase: bool | None = typer.Option(None, "--uppercase/--no-uppercase"),
+    duration: float | None = typer.Option(None, "--duration", help="Секунд заголовка, 1–5."),
+    cover_at: float | None = typer.Option(None, "--cover-at", help="Момент обложки, 0.1–0.9."),
+) -> None:
+    """Изменить шаблон (версия +1)."""
+    cover = _cover_opts(
+        color, size, backdrop, backdrop_color, opacity, position, uppercase, duration, cover_at
+    )
+    _save_cmd(ref, None, None, _tpl_data(file, caption, hashtags, hook, cover))
+
+
+@templates_app.command("copy")
+def templates_copy(
+    ref: str = typer.Argument(..., metavar="TEMPLATE"),
+    name: str = typer.Argument(..., help="Название копии."),
+) -> None:
+    """Скопировать шаблон."""
+    settings = _settings()
+    with Store(settings.db_path) as store:
+        templates.ensure_templates(store, settings)
+        try:
+            tpl = templates.copy(store, settings, ref, name)
+        except templates.TemplatesError as exc:
+            _tpl_fail(exc)
+    typer.echo(f"Скопирован в «{tpl.name}» (id {tpl.id})")
+
+
+@templates_app.command("rename")
+def templates_rename(
+    ref: str = typer.Argument(..., metavar="TEMPLATE"),
+    name: str = typer.Argument(..., help="Новое название."),
+) -> None:
+    """Переименовать шаблон."""
+    settings = _settings()
+    with Store(settings.db_path) as store:
+        templates.ensure_templates(store, settings)
+        try:
+            tpl = templates.rename(store, settings, ref, name)
+        except templates.TemplatesError as exc:
+            _tpl_fail(exc)
+    typer.echo(f"Теперь «{tpl.name}»")
+
+
+@templates_app.command("delete")
+def templates_delete(ref: str = typer.Argument(..., metavar="TEMPLATE")) -> None:
+    """Удалить шаблон (основной удалить нельзя)."""
+    settings = _settings()
+    with Store(settings.db_path) as store:
+        templates.ensure_templates(store, settings)
+        try:
+            templates.delete(store, ref)
+        except templates.TemplatesError as exc:
+            _tpl_fail(exc)
+    typer.echo("Шаблон удалён")
+
+
+@templates_app.command("default")
+def templates_default(ref: str = typer.Argument(..., metavar="TEMPLATE")) -> None:
+    """Сделать шаблон основным для аккаунта."""
+    settings = _settings()
+    with Store(settings.db_path) as store:
+        templates.ensure_templates(store, settings)
+        try:
+            tpl = templates.set_default(store, ref)
+        except templates.TemplatesError as exc:
+            _tpl_fail(exc)
+    typer.echo(f"Основной шаблон: «{tpl.name}»")
+
+
+@templates_app.command("preview")
+def templates_preview(
+    ref: str = typer.Argument(..., metavar="TEMPLATE", help="id или имя."),
+    job: str | None = typer.Option(None, "--job", help="Задача-образец (id, папка, last)."),
+    clip: int | None = typer.Option(None, "--clip", help="Номер клипа задачи."),
+    out: Path = typer.Option(Path("preview_cover.jpg"), "--out", help="Куда записать обложку."),
+) -> None:
+    """Собрать публикацию по шаблону: описание со счётчиками и кадр обложки."""
+    import shutil
+
+    from reelsclipper.adapters.ffmpeg import FFmpeg
+
+    if (job is None) != (clip is None):
+        _fail("--job и --clip указываются вместе", code=2)
+    settings = _settings()
+    with Store(settings.db_path) as store:
+        templates.ensure_templates(store, settings)
+        try:
+            tpl = templates.get(store, ref)
+            data: dict[str, Any] = {"template": tpl.body().model_dump(mode="json")}
+            if job is not None:
+                data |= {"job_id": resolve_job(store, job).id, "clip": clip}
+            res = templates.preview(store, settings, FFmpeg(), data)
+        except templates.TemplatesError as exc:
+            _tpl_fail(exc)
+    for p in res["problems"]:
+        _err(f"Ошибка: {p['message']}")
+    for w in res["warnings"]:
+        _err(f"Внимание: {w['message']}")
+    if res["cover"] is None:
+        raise typer.Exit(2)
+    typer.echo("Заголовок: " + (res["hook"] or "без заголовка"))
+    typer.echo("Описание:\n" + res["caption"])
+    c = res["counts"]
+    typer.echo(
+        f"Символов {c['chars']}/2200, хэштегов {c['hashtags']}/30, упоминаний {c['mentions']}/20"
+    )
+    shutil.copyfile(settings.data_dir / "preview" / res["cover"], out)
+    typer.echo(f"Обложка: {out}")
+
+
+@templates_app.command("apply")
+def templates_apply(
+    job_ref: str = typer.Argument(..., metavar="JOB", help="id, путь к папке или last."),
+    template: str | None = typer.Option(None, "--template", help="Шаблон (id или имя)."),
+) -> None:
+    """Применить шаблон к задаче и пересобрать её Reels (правки и выложенные целы)."""
+    from reelsclipper.stages.prepare import load_assets, load_captions
+
+    settings = _settings()
+    adapters = make_adapters(settings)
+    with Store(settings.db_path) as store:
+        job = resolve_job(store, job_ref)
+        if not store.stage_is_done(job, Stage.METADATA):
+            _fail("Сначала дождись готовых клипов", EXIT_ARGS)
+        before = {a.clip_index: a for a in load_assets(job)}
+        try:
+            job = templates.apply_to_job(store, settings, job, template)
+        except templates.TemplatesError as exc:
+            _tpl_fail(exc)
+        try:
+            job = Pipeline(store, settings, adapters).run(job, only=Stage.PREPARE)
+        except PipelineError as exc:
+            _fail(str(exc), exc.exit_code)
+        after = load_assets(job)
+        caps = load_captions(job)
+    rebuilt = sum(
+        1 for a in after if a.clip_index in before and before[a.clip_index].file != a.file
+    )
+    same = sum(1 for a in after if before.get(a.clip_index) == a)
+    edited = sum(1 for c in caps.clips if c.edited)
+    typer.echo(
+        f"Шаблон «{templates.load_snapshot(job, settings).name}» применён: "
+        f"пересобрано видео {rebuilt}, только текст {len(after) - rebuilt - same}, "
+        f"без изменений {same}, правок сохранено {edited}"
+    )
+
+
+# --- фильмы (фича 004, US8, contracts/cli.md) -------------------------------------------
+
+film_app = typer.Typer(help="Фильм задачи и постеры для обложки.", no_args_is_help=True)
+app.add_typer(film_app, name="film")
+
+
+def _film_fail(exc: Any) -> NoReturn:
+    _fail(exc.message, EXIT_ARGS if exc.status in (412, 422) else 1)
+
+
+@film_app.command("key")
+def film_key(
+    remove: bool = typer.Option(False, "--remove", help="Удалить сохранённый ключ."),
+) -> None:
+    """Ввести ключ TMDB скрытым вводом; он хранится в системном хранилище секретов."""
+    from reelsclipper.adapters.tmdb import TmdbClient, TmdbError
+    from reelsclipper.secrets import delete_tmdb_key, set_tmdb_key
+
+    if remove:
+        delete_tmdb_key()
+        typer.echo("Ключ TMDB удалён.")
+        return
+    key = typer.prompt("Ключ TMDB (API Key или Read Access Token)", hide_input=True).strip()
+    try:
+        with TmdbClient(key) as client:
+            client.check()
+    except TmdbError as exc:
+        _fail(str(exc), EXIT_ARGS)
+    if set_tmdb_key(key):
+        typer.echo("Ключ TMDB проверен и сохранён в системном хранилище.")
+    else:
+        typer.echo(
+            "Ключ подошёл, но системного хранилища нет: добавь его в .env как "
+            "REELSCLIPPER_TMDB_TOKEN"
+        )
+
+
+@film_app.command("search")
+def film_search(
+    job_ref: str = typer.Argument(..., metavar="JOB", help="id, путь к папке или last."),
+    query: str | None = typer.Option(None, "--query", help="Название; без него из ролика."),
+) -> None:
+    """Совпадения в TMDB: id, название, год."""
+    from reelsclipper import films
+
+    settings = _settings()
+    with Store(settings.db_path) as store:
+        job = resolve_job(store, job_ref)
+    try:
+        res = films.search(settings, job, query)
+    except films.FilmsError as exc:
+        _film_fail(exc)
+    typer.echo(f"Запрос: {res['query'] or '—'}")
+    if not res["results"]:
+        typer.echo('Ничего не нашлось. Уточни: --query "Название"')
+    for r in res["results"]:
+        orig = f" / {r['original_title']}" if r["original_title"] not in (None, r["title"]) else ""
+        typer.echo(f"{r['tmdb_id']:>8}  {r['title']}{orig}  {r['year'] or ''}")
+
+
+@film_app.command("set")
+def film_set(
+    job_ref: str = typer.Argument(..., metavar="JOB", help="id, путь к папке или last."),
+    tmdb: int | None = typer.Option(None, "--tmdb", help="id фильма из film search."),
+    title: str | None = typer.Option(None, "--title", help="Название, если вводишь вручную."),
+    year: int | None = typer.Option(None, "--year", help="Год выхода."),
+    genres: str | None = typer.Option(None, "--genres", help="Жанры через запятую, до 3."),
+) -> None:
+    """Подтвердить фильм задачи: из TMDB или вручную."""
+    from reelsclipper import films
+
+    if (tmdb is None) == (title is None):
+        _fail("Укажи --tmdb или --title", EXIT_ARGS)
+    settings = _settings()
+    with Store(settings.db_path) as store:
+        job = resolve_job(store, job_ref)
+        if job.content_type.value != "film":
+            job = store.update_job(job.id, content_type=ContentType.FILM)
+    try:
+        if tmdb is not None:
+            film = films.confirm_tmdb(settings, job, tmdb)
+        else:
+            tags = [g for g in (genres or "").split(",") if g.strip()]
+            film = films.confirm_manual(job, title or "", year, tags)
+    except films.FilmsError as exc:
+        _film_fail(exc)
+    typer.echo(f"Фильм: {film.title}" + (f" · {film.meta_line}" if film.meta_line else ""))
+
+
+@film_app.command("posters")
+def film_posters(
+    job_ref: str = typer.Argument(..., metavar="JOB", help="id, путь к папке или last."),
+) -> None:
+    """Скачать постеры без надписей (до 6) и показать список."""
+    from reelsclipper import films
+
+    settings = _settings()
+    with Store(settings.db_path) as store:
+        job = resolve_job(store, job_ref)
+    try:
+        posters = films.fetch_posters(settings, job)
+    except films.FilmsError as exc:
+        _film_fail(exc)
+    film = films.load_film(job)
+    if not posters:
+        typer.echo("Постеров нет. Добавь свой: reelsclipper film poster <id> --file poster.jpg")
+    for p in posters:
+        mark = "*" if film is not None and film.poster == p.k else " "
+        src = "TMDB" if p.source == "tmdb" else "свой"
+        typer.echo(f" {mark} {p.k}  {src}  {p.width}×{p.height}  {job.job_dir / p.file}")
+
+
+@film_app.command("poster")
+def film_poster(
+    job_ref: str = typer.Argument(..., metavar="JOB", help="id, путь к папке или last."),
+    option: int | None = typer.Option(None, "--option", help="Номер постера из film posters."),
+    file: Path | None = typer.Option(None, "--file", help="Свой постер JPEG/PNG/WebP."),
+) -> None:
+    """Выбрать постер для обложек всех Reels задачи и пересобрать их."""
+    from reelsclipper import films
+
+    if (option is None) == (file is None):
+        _fail("Укажи --option или --file", EXIT_ARGS)
+    settings = _settings()
+    console = Console(highlight=False, soft_wrap=True)
+    with Store(settings.db_path) as store:
+        job = resolve_job(store, job_ref)
+        try:
+            k = films.add_own(job, file).k if file is not None else option
+            films.choose(job, k)
+        except films.FilmsError as exc:
+            _film_fail(exc)
+        if not store.stage_is_done(job, Stage.METADATA):
+            typer.echo("Постер выбран, обложки соберутся при подготовке Reels.")
+            return
+        pipeline = Pipeline(store, settings, make_adapters(settings), progress=console.print)
+        try:
+            pipeline.run(job, only=Stage.PREPARE)
+        except PipelineError as exc:
+            _fail(str(exc), exc.exit_code)
+    typer.echo("Постер выбран, Reels пересобраны.")
