@@ -139,7 +139,7 @@ US2 открывает Reel-блок на экране задачи из US1.
 - [X] T039 [P] Замер ресурсов: скрипт `scripts/measure_idle.py` (psutil во временном окружении) печатает CPU и RSS процесса окна за 60 с простоя; цифры при приёмке в `checklists/acceptance.md`
 - [X] T040 [P] Обновить `docs/architecture.md`: окно, сервер, воркеры, сервисный слой, иерархия `gui/`, CI (маркер `gui`); `README.md`: установка приложения, разделы окна, статус 003
 - [X] T041 Покрытие `core/` ≥ 80%, ruff, ruff format, mypy strict, `pytest -m "not models and not instagram and not gui"` и `pytest -m gui` в облаке; `graphify update .`
-- [ ] T042 Совместная приёмка 001+002+003 на Mac владельца по [quickstart.md](quickstart.md) через Remote Control: установка `.app`, нарезка из окна, вход в Instagram (ключ вводит владелец), подготовка, «Опубликовать сейчас», планировщик, настройки, замер простоя; итоги в `specs/003-desktop-gui/checklists/acceptance.md`, закрыть T051 в `specs/002-instagram-publishing/tasks.md` и `checklists/acceptance.md`
+- [x] T042 Совместная приёмка 001+002+003 на Mac владельца по [quickstart.md](quickstart.md) через Remote Control: установка `.app`, нарезка из окна, вход в Instagram (ключ вводит владелец), подготовка, «Опубликовать сейчас», планировщик, настройки, замер простоя; итоги в `specs/003-desktop-gui/checklists/acceptance.md`, закрыть T051 в `specs/002-instagram-publishing/tasks.md` и `checklists/acceptance.md`
 
 > Отклонения при реализации: контрактные тесты задач, Instagram, очереди, выбора и настроек
 > (T016, T021, T022, T028, T031) собраны в одном файле `tests/contract/test_gui_api.py`,
