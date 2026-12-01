@@ -43,6 +43,7 @@ Spec Kit: `/speckit-specify` → `/speckit-plan` → `/speckit-tasks` → `/spec
 |---|---|---|
 | [Spec Kit](https://github.com/github/spec-kit) v1.4.5 | Spec-driven разработка с Claude Code | `.specify/`, `.claude/skills/speckit-*` |
 | [graphify](https://github.com/Graphify-Labs/graphify) 0.9.123 | Граф знаний по коду для Claude | `.claude/skills/graphify`, `.claude/settings.json` |
+| Агенты Claude Code | test-runner (тесты, краткий итог), ci-optimizer (ускорение CI без потери качества), code-reviewer (критик и ревьюер по конституции), docs-sync (документация в PR) | `.claude/agents/` |
 
 ### Установка локально
 
@@ -168,7 +169,7 @@ graphify update .                    # построить граф в graphify-o
 ## Структура
 
 ```
-.claude/            скиллы и хуки Claude Code
+.claude/            скиллы, хуки и агенты Claude Code (agents/: test-runner, ci-optimizer, code-reviewer, docs-sync)
 .specify/           шаблоны, скрипты Spec Kit
 .specify/memory/constitution.md   конституция проекта
 CLAUDE.md           правила для агента
