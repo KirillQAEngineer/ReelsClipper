@@ -36,8 +36,8 @@ def test_standard_equals_002_and_new_jobs_use_default(
         for a in load_assets(job):
             entry = caps.get(a.clip_index)
             assert entry is not None
-            # SC-005: описание и обложка как у фичи 002.
-            assert a.caption == compose_caption(entry.text, entry.hashtags, ["reels"])[0]
+            # SC-005: оформление как у фичи 002; темы модели в хэштеги не идут (2026-12-01).
+            assert a.caption == compose_caption(entry.text, [], ["reels"])[0]
             assert a.thumb_offset_ms == 1000 and a.hook == entry.hook
 
         # Свой шаблон основным: новая задача собирается по нему (US3-1).
@@ -198,6 +198,9 @@ def test_film_poster_cover_is_prepended(
         for a in load_assets(job):
             assert a.has_still and a.thumb_offset_ms == 250
             assert a.duration_s > before[a.clip_index].duration_s + 0.3
+            # Хэштеги фильма вместо тем модели (решение владельца 2026-12-01).
+            assert "#брат #криминал #драма" in a.caption
+            assert "#спорт" not in a.caption
         # Повторная подготовка без изменений ничего не перекодирует.
         mtimes = _mtimes(job, load_assets(job))
         h.pipeline().run(job, only=Stage.PREPARE)

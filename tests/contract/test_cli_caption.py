@@ -44,7 +44,7 @@ def test_caption_show_and_edit(
     )
     assert edited.exit_code == 0, edited.output
     assert "Клип 2 (текст: твой)" in edited.stdout
-    assert "Хэштеги: #спорт #бег" in edited.stdout
+    assert "Свои хэштеги: #спорт #бег" in edited.stdout
     with Store(load_settings().db_path) as store:
         job = store.last_job()
         assert job is not None

@@ -390,7 +390,7 @@ function publishBlock(job, running) {
           ${pick}
           <div class="hook">${r.hook ? h(r.hook) : `<span class="muted">без заголовка</span>`}</div>
           <div class="small clamp">${h(r.text)}</div>
-          <div class="tags">${r.hashtags.map((t) => "#" + h(t)).join(" ")}</div>
+          <div class="tags">${(r.final_hashtags || r.hashtags).map((t) => "#" + h(t)).join(" ")}</div>
           <div class="row small muted"><span>${h(src)}${r.has_subtitles ? " · субтитры" : ""}</span><span class="spacer"></span>
             ${pub ? badge(pub.status, pub.status_label) : ""}
             ${!pub || pub.status !== "published" ? `<button class="btn small" data-act="edit" data-index="${h(r.index)}" ${running ? "disabled" : ""}>Редактировать</button>` : (pub.permalink ? `<a href="${h(pub.permalink)}" target="_blank" rel="noreferrer">Reel</a>` : "")}
@@ -556,7 +556,7 @@ async function editReel(job, index) {
         <label class="pub-pick"><input type="checkbox" name="publish" ${r.publish ? "checked" : ""}><span>Публиковать (в очередь попадут только отмеченные)</span></label>
         <label class="field"><span>Заголовок на обложке (необязательно, до 6 слов)</span><input type="text" name="hook" value="${h(r.hook)}"><div class="field-error" data-for="hook"></div></label>
         <label class="field"><span>Текст клипа (подставляется в {text})</span><textarea name="text" rows="4">${h(r.text)}</textarea><div class="field-error" data-for="text"></div></label>
-        <label class="field"><span>Хэштеги клипа через пробел или запятую</span><input type="text" name="tags" value="${h(r.hashtags.map((t) => "#" + t).join(" "))}"><div class="field-error" data-for="tags"></div></label>
+        <label class="field"><span>Свои хэштеги этого Reel (добавятся к хэштегам шаблона и фильма)</span><input type="text" name="tags" value="${h(r.hashtags.map((t) => "#" + t).join(" "))}"><div class="field-error" data-for="tags"></div></label>
         <div class="card pv-caption re-caption"><div class="small muted" style="margin-bottom:4px">Так будет в Instagram</div>
           <div class="small" id="re-text"></div><div class="row small muted" style="margin-top:6px"><span id="re-count"></span></div><div id="re-problems"></div></div>
         ${film ? "" : `<h3>Обложка</h3>

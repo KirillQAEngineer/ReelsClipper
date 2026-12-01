@@ -464,6 +464,7 @@ def update_caption(
         update["text"] = text
     if tags is not None:
         update["hashtags"] = normalize_hashtags(tags)
+        update["own_tags"] = True
     try:
         new_entry = CaptionEntry.model_validate(entry.model_dump() | update)
     except ValidationError as exc:

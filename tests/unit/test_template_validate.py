@@ -78,3 +78,19 @@ def test_film_placeholders_warn_but_save() -> None:
 
     check = validate_template(TemplateBody(caption_formula="{film} {year} {genre} {plot} {text}"))
     assert check.ok and any("{film}" in w.message for w in check.warnings)
+
+
+def test_repeated_and_glued_placeholders_warn() -> None:
+    check = validate_template(
+        TemplateBody(caption_formula="{text}\n{hashtags}{film}{film}", hashtags=["кино"])
+    )
+    messages = " ".join(w.message for w in check.warnings)
+    assert check.ok
+    assert "{film} в описании больше одного раза" in messages
+    assert "вплотную" in messages
+
+
+def test_spaced_placeholders_do_not_warn() -> None:
+    check = validate_template(TemplateBody(caption_formula="{text}\n\n{hashtags}"))
+    messages = " ".join(w.message for w in check.warnings)
+    assert "вплотную" not in messages and "больше одного раза" not in messages

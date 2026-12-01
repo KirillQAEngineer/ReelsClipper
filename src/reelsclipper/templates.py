@@ -413,6 +413,23 @@ def samples(store: Store, settings: Settings) -> list[dict[str, Any]]:
     return [*out, {"sample": True}]
 
 
+def clip_tags(job: Job, own: list[str] | None) -> list[str]:
+    """Хэштеги клипа для ``{hashtags}``: свои хэштеги владельца и теги фильма задачи.
+
+    Темы, которые модель придумала по речи, не используются (решение владельца 2026-12-01):
+    на фильмах они часто мимо. Постоянные хэштеги шаблона добавляет :func:`render_caption`.
+    """
+    from reelsclipper import films
+    from reelsclipper.core.caption import normalize_hashtags
+    from reelsclipper.core.template import film_tags
+    from reelsclipper.models import ContentType
+
+    tags = list(own or [])
+    if job.content_type == ContentType.FILM:
+        tags += film_tags(films.load_film(job))
+    return normalize_hashtags(tags)
+
+
 def job_film_values(job: Job) -> dict[str, str]:
     """Значения мест подстановки фильма для задачи «Фильм» с подтверждённым фильмом."""
     from reelsclipper import films
@@ -438,7 +455,7 @@ def _clip_source(store: Store, job_id: str, clip: int) -> tuple[Path, str, str, 
     src = job.job_dir / load_meta(job, clip)["file"]
     if not src.exists():
         raise TemplatesError("Файл клипа не найден", status=404)
-    return src, entry.text, entry.hook, list(entry.hashtags)
+    return src, entry.text, entry.hook, clip_tags(job, entry.hashtags if entry.own_tags else [])
 
 
 def _trim_cache(work: Path) -> None:
@@ -556,7 +573,7 @@ def job_caption_preview(
     snap = load_snapshot(job, settings)
     final_hook = render_hook(snap, hook)
     caption, out_tags = render_caption(
-        snap, text, final_hook, normalize_hashtags(tags), job_film_values(job)
+        snap, text, final_hook, clip_tags(job, normalize_hashtags(tags)), job_film_values(job)
     )
     return {
         "hook": final_hook,

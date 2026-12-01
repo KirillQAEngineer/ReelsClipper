@@ -526,7 +526,7 @@ def _fmt_entry(entry: CaptionEntry, asset: PublishAsset | None) -> str:
         f"Клип {entry.index} (текст: {source})",
         f"Хук: {entry.hook or 'без заголовка'}",
         f"Описание: {entry.text}",
-        f"Хэштеги: {' '.join('#' + t for t in entry.hashtags) or '—'}",
+        f"Свои хэштеги: {' '.join('#' + t for t in entry.hashtags) if entry.own_tags else '—'}",
         f"Публиковать: {'да' if entry.publish else 'нет'}",
         "Обложка: "
         + ("момент шаблона" if entry.cover_at_s is None else f"{entry.cover_at_s:.1f} с"),
@@ -1147,7 +1147,7 @@ def templates_show(
             tpl = templates.get(store, ref)
         except templates.TemplatesError as exc:
             _tpl_fail(exc)
-        data = templates.view(tpl)
+        data = templates.view(tpl, store.template_job_counts().get(tpl.id or 0, 0))
     if as_json:
         typer.echo(json.dumps(data, ensure_ascii=False, indent=2))
         return

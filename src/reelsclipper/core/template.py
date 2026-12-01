@@ -10,6 +10,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
+from itertools import pairwise
 
 from reelsclipper.core.caption import fit_text, normalize_hashtags
 from reelsclipper.models import (
@@ -149,6 +150,19 @@ def film_values(film: object | None) -> dict[str, str]:
     }
 
 
+def _tag(text: str) -> str:
+    return re.sub(r"[^\w]", "", text.lower().replace("ё", "е"))
+
+
+def film_tags(film: object | None) -> list[str]:
+    """Хэштеги фильма: название слитно и жанры (#брат2 #боевик #криминал)."""
+    if film is None:
+        return []
+    tags = [_tag(str(getattr(film, "title", "") or ""))]
+    tags += [_tag(str(g)) for g in getattr(film, "genres", []) or []]
+    return normalize_hashtags(t for t in tags if t)
+
+
 def uses_film(formula: str) -> bool:
     try:
         parts = parse_formula(formula)
@@ -265,6 +279,22 @@ def validate_template(body: TemplateBody) -> Check:
         if not _uses(cparts, "text"):
             check.warnings.append(
                 Issue("caption_formula", "Нет {text}: описания у всех клипов будут одинаковые")
+            )
+        repeated = sorted(
+            {p for p, is_ph in cparts if is_ph and _uses(cparts, p) > 1 and p != "text"}
+        )
+        if repeated:
+            names = ", ".join("{" + p + "}" for p in repeated)
+            check.warnings.append(
+                Issue("caption_formula", f"{names} в описании больше одного раза: так задумано?")
+            )
+        glued = any(a[1] and b[1] for a, b in pairwise(cparts))
+        if glued:
+            check.warnings.append(
+                Issue(
+                    "caption_formula",
+                    "Места подстановки стоят вплотную, текст склеится: добавь пробел или перенос",
+                )
             )
         if any(_uses(cparts, name) for name in FILM_PLACEHOLDERS):
             check.warnings.append(

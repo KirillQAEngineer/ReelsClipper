@@ -37,7 +37,9 @@ def test_prepare_builds_reels_with_subtitles_hook_and_caption(
             assert REEL_RE.match(reel.name)
             assert a.text_source is TextSource.LLM and a.has_subtitles
             assert a.hook == "Главная ошибка новичков"
-            assert a.caption.endswith("#спорт #мотивация #советы #reels")
+            # Темы модели в хэштеги больше не идут: только хэштеги шаблона/фильма/свои.
+            assert a.caption.endswith("#reels")
+            assert "#спорт" not in a.caption
             assert a.metadata_check.passed
             info = ff.stream_info(reel)
             clip_info = ff.stream_info(job.job_dir / a.clip_file)

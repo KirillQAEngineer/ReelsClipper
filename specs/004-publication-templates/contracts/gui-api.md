@@ -58,5 +58,8 @@
 | `DELETE /api/workers/<id>` | | `204` (запись и лог убраны); `409`, если операция ещё идёт; `404` |
 | `DELETE /api/jobs/<id>` | | `{"deleted", "published_kept"}`; `409`, пока Reel задачи загружается; `404` |
 | `GET /api/jobs/<id>/clips/<n>/metadata` | | `{"passed", "tools", "leaked", "rows": [{"key", "label", "before", "after", "state", "state_label"}], "source": [{"field", "label", "value", "in_clip"}], "chapters", "cover_art", "counts"}`; `404` без записи этапа metadata |
-| `POST /api/jobs/<id>/clips/<n>/caption/preview` | `{"hook", "text", "tags"}` | `{"hook", "caption", "hashtags", "counts", "problems"}` по снимку шаблона задачи и её фильму, без сохранения |
+| `POST /api/jobs/<id>/clips/<n>/caption/preview` | `{"hook", "text", "tags"}` | `{"hook", "caption", "hashtags", "counts", "problems"}` по снимку шаблона задачи и её фильму, без сохранения. `tags` это свои хэштеги Reel; к ним добавляются теги фильма и постоянные хэштеги шаблона |
+
+У Reel в `GET /api/jobs/<id>` поле `hashtags` это только свои хэштеги (пусто, если не
+правились), `final_hashtags` это все хэштеги готового описания.
 | `PUT /api/jobs/<id>/clips/<n>/caption` | `+ "cover_option": k` или `"cover_at_s": float` | обложка и тексты одной правкой (редактор Reel) |

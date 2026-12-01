@@ -137,3 +137,14 @@ def test_literal_brackets_stay() -> None:
     body = TemplateBody(caption_formula="(смотри) «{hook}» {text}")
     caption, _ = render_caption(body, "Текст", "", [])
     assert caption == "(смотри) Текст"
+
+
+def test_film_tags() -> None:
+    from types import SimpleNamespace
+
+    from reelsclipper.core.template import film_tags
+
+    film = SimpleNamespace(title="Брат 2", genres=["Боевик", "Криминал", "боевик"])
+    assert film_tags(film) == ["брат2", "боевик", "криминал"]
+    assert film_tags(None) == []
+    assert film_tags(SimpleNamespace(title="Ёлки-палки!", genres=[])) == ["елкипалки"]
