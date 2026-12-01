@@ -846,6 +846,7 @@ BANNER_TEXT_MAX = 80
 BANNER_IMAGE_MAX_BYTES = 5 * 1024 * 1024
 BANNER_IMAGE_MAX_SIDE = 4096
 MAX_SCHEDULE_SLOTS = 20
+BANNER_IMAGE_RE = r"^banners/[0-9a-f]{64}\.png$"  # только копии в data_dir/banners (R6)
 _HHMM_RE = r"^([01][0-9]|2[0-3]):[0-5][0-9]$"
 
 
@@ -873,7 +874,7 @@ class Banner(_Model):
     id: int | None = Field(default=None, ge=1)
     name: str = Field(min_length=1, max_length=BANNER_NAME_MAX)
     kind: BannerKind
-    image: str | None = None  # banners/<sha256>.png относительно data_dir
+    image: str | None = Field(default=None, pattern=BANNER_IMAGE_RE)  # относительно data_dir
     text: str | None = Field(default=None, min_length=1, max_length=BANNER_TEXT_MAX)
     style: BannerStyle = Field(default_factory=BannerStyle)
     created_at: UtcDatetime = Field(default_factory=utcnow)
@@ -897,7 +898,7 @@ class BannerPlacement(_Model):
 
     banner_id: int | None = Field(default=None, ge=1)
     kind: BannerKind
-    image: str | None = None
+    image: str | None = Field(default=None, pattern=BANNER_IMAGE_RE)
     text: str | None = Field(default=None, min_length=1, max_length=BANNER_TEXT_MAX)
     style: BannerStyle = Field(default_factory=BannerStyle)
     x: float = Field(default=0.5, ge=0, le=1)

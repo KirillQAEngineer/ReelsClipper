@@ -12,6 +12,8 @@ from reelsclipper.core import banners as b
 from reelsclipper.core.subtitles import build_ass
 from reelsclipper.models import BannerPlacement, CoverStyle, HookPosition
 
+IMG = "banners/" + "a" * 64 + ".png"
+
 
 def _png(w: int, h: int) -> bytes:
     def chunk(kind: bytes, data: bytes) -> bytes:
@@ -29,7 +31,13 @@ def _png(w: int, h: int) -> bytes:
 
 
 def _img(**kw: object) -> BannerPlacement:
-    return BannerPlacement.model_validate({"kind": "image", "image": "banners/x.png", **kw})
+    return BannerPlacement.model_validate(
+        {
+            "kind": "image",
+            "image": IMG,
+            **kw,
+        }
+    )
 
 
 def _txt(text: str = "Скидка 20%", **kw: object) -> BannerPlacement:
@@ -60,7 +68,7 @@ def test_overlaps_hook_and_subtitles() -> None:
     on_hook = _txt(y=0.25, width=0.6)
     on_subs = _img(y=(1920 - 640 - 80) / 1920, width=0.5)
     free = _img(x=0.85, y=0.95, width=0.2)
-    sizes = {"banners/x.png": (100, 100)}
+    sizes = {IMG: (100, 100)}
     warns = b.overlaps([on_hook, on_subs, free], hook="Заголовок", style=style, images=sizes)
     assert warns == ["Баннер 1 закрывает заголовок", "Баннер 2 закрывает субтитры"]
     # Без заголовка и субтитров предупреждений нет; заголовок только в своём окне времени.
@@ -72,7 +80,7 @@ def test_overlaps_hook_and_subtitles() -> None:
 
 def test_overlay_filter_with_enable_between(tmp_path: Path) -> None:
     (tmp_path / "banners").mkdir()
-    (tmp_path / "banners" / "x.png").write_bytes(_png(200, 100))
+    (tmp_path / "banners" / ("a" * 64 + ".png")).write_bytes(_png(200, 100))
     items = b.overlays(
         [_img(x=0.8, y=0.85, width=0.3, start_s=5, end_s=10), _txt()], tmp_path, (1080, 1920), 30
     )
@@ -110,7 +118,7 @@ def test_ass_event_for_text_banner() -> None:
 
 def test_validate_range_and_count() -> None:
     b.validate([_txt(start_s=1, end_s=9.9)], 10.0)
-    with pytest.raises(b.BannerError, match="длится 10.0"):
+    with pytest.raises(b.BannerError, match=r"длится 10\.0"):
         b.validate([_txt(start_s=5, end_s=12)], 10.0)
     with pytest.raises(b.BannerError, match=r"не больше 5"):
         b.validate([_txt()] * 6, 10.0)
@@ -124,6 +132,13 @@ def test_png_checks() -> None:
         b.check_png(_png(1, 1)[:16] + struct.pack(">II", 5000, 10) + b"\0" * 10)
     with pytest.raises(b.BannerError, match="5 МБ"):
         b.check_png(_png(1, 1) + b"\0" * (5 * 1024 * 1024))
+
+
+def test_image_path_only_inside_banner_folder() -> None:
+    with pytest.raises(ValueError):
+        _img(image="../../secret.png")
+    with pytest.raises(ValueError):
+        BannerPlacement.model_validate({"kind": "image", "image": "/etc/passwd"})
 
 
 def test_fingerprint_part_empty_without_banners() -> None:

@@ -374,7 +374,11 @@ def apply(
             atomic_write_json(
                 path,
                 ClipEdit(
-                    index=index, start_s=auto.start_s, end_s=auto.end_s, banners=old_edit.banners
+                    index=index,
+                    start_s=auto.start_s,
+                    end_s=auto.end_s,
+                    snap=old_edit.snap,
+                    banners=old_edit.banners,
                 ),
             )
         elif bounds is None:
@@ -454,7 +458,13 @@ def banner_warnings(
         asset = load_asset(job, index)
     except (OSError, ValueError):
         asset = None
-    return banner_core.overlaps(
+    seg = current_segment(job, settings, index)
+    late = [
+        f"Баннер {n} показывается до {p.end_s:g} с, а Reel теперь {seg.duration_s:.1f} с"
+        for n, p in enumerate(placements, start=1)
+        if p.end_s is not None and p.end_s > seg.duration_s + 0.05
+    ]
+    return late + banner_core.overlaps(
         placements,
         hook=asset.hook if asset is not None else "",
         style=_cover_style(job),
@@ -491,7 +501,9 @@ def set_banners(
     """Сохраняет баннеры Reel и пересобирает только его (``prepare`` одного номера).
 
     Видео клипа не перекодируется заново: баннеры прожигаются вместе с субтитрами. Если
-    пересборка не удалась, прежние баннеры возвращаются, а готовый Reel остаётся старым.
+    пересборка не удалась, возвращается прежняя правка. Если Reel уже успел замениться
+    (сбой на отчёте), его отпечаток не совпадёт с правкой и следующий ``prepare``
+    пересоберёт его по прежним баннерам.
     """
     emit = progress or (lambda _line: None)
     ensure_ready(store, job)
@@ -616,9 +628,16 @@ def banner_frame(
     dest = work / f"cover_{key}.jpg"
     if not dest.exists():
         wd = _workdir(job)
-        name = f"preview_banners_{index:02d}.ass"
+        # Имя по ключу: параллельные предпросмотры не читают чужой ASS (сервер многопоточный).
+        name = f"preview_banners_{index:02d}_{key[:12]}.ass"
         atomic_write_text(wd / name, ass)
-        ffmpeg.render_banner_frame(clip_file, at, name, wd, dest, items)
+        tmp = dest.with_name(dest.stem + ".part.jpg")
+        try:
+            ffmpeg.render_banner_frame(clip_file, at, name, wd, tmp, items)
+            os.replace(tmp, dest)
+        finally:
+            (wd / name).unlink(missing_ok=True)
+            tmp.unlink(missing_ok=True)
     _trim_cache(work)
     return dest
 
