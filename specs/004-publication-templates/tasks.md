@@ -304,6 +304,10 @@ PR.
   (`metadata_view.py`, `GET .../metadata`, CLI `metadata`)
 - [X] T067 Тесты (контракт окна и CLI, формулы, хранение, TMDB), документация, ruff,
   mypy, `graphify update .`
+- [X] T068 Хэштеги Reel (решение владельца 2026-12-01: «Шаблон + теги фильма»): постоянные
+  хэштеги шаблона + `film_tags` фильма + свои хэштеги Reel (`CaptionEntry.own_tags`), темы
+  модели не используются (`templates.clip_tags`); в окне `final_hashtags` у Reel; шаблон
+  предупреждает о повторённом и склеенном месте подстановки
 
 ---
 

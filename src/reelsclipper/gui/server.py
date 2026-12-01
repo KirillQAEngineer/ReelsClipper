@@ -376,7 +376,9 @@ def make_app(ctx: GuiContext) -> Bottle:
                     "cover": media_url(job, a.cover_preview),
                     "hook": entry.hook if entry else a.hook,
                     "text": entry.text if entry else a.caption,
-                    "hashtags": list(entry.hashtags) if entry else list(a.hashtags),
+                    # Свои хэштеги владельца; итоговые (с шаблоном и фильмом) в "caption".
+                    "hashtags": list(entry.hashtags) if entry and entry.own_tags else [],
+                    "final_hashtags": list(a.hashtags),
                     "caption": a.caption,
                     "source": "owner" if entry and entry.edited else a.text_source.value,
                     "has_subtitles": a.has_subtitles,
@@ -729,7 +731,8 @@ def make_app(ctx: GuiContext) -> Bottle:
     @api
     def templates_set_default(tid: int) -> dict[str, Any]:
         with store() as s:
-            return templates.view(templates.set_default(s, tid))
+            tpl = templates.set_default(s, tid)
+            return templates.view(tpl, s.template_job_counts().get(tid, 0))
 
     @app.delete("/api/templates/<tid:int>")
     @api

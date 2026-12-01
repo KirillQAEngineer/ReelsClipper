@@ -522,6 +522,8 @@ class CaptionEntry(_Model):
     hashtags: Hashtags = Field(default_factory=list)
     source: TextSource = TextSource.TEMPLATE
     edited: bool = False
+    # Хэштеги клипа задал владелец; темы от модели в описание не идут (решение 2026-12-01).
+    own_tags: bool = False
     # Фича 004: отметка «Публиковать», выбранный кадр обложки, по какому шаблону собрано.
     publish: bool = True
     cover_at_s: float | None = Field(default=None, ge=0)

@@ -300,7 +300,7 @@ def run(job: Job, ctx: StageContext) -> list[Path]:
     captions = ensure_captions(job, ctx, clips, transcript.language)
     snap = load_snapshot(job, ctx)
     film_cover = _film_cover(job)
-    from reelsclipper.templates import job_film_values
+    from reelsclipper.templates import clip_tags, job_film_values
 
     film_vals = job_film_values(job)
     facts = None
@@ -343,7 +343,8 @@ def run(job: Job, ctx: StageContext) -> list[Path]:
             # Фильм с выбранным постером (US8): обложка это постер с названием стоп-кадром.
             thumb_ms, still_at = STILL_THUMB_MS, None
             fp = fingerprint(clip_file, f"{ass}\nposter:{film_cover[2]}")
-        caption, tags = render_caption(snap, entry.text, hook, entry.hashtags, film_vals)
+        own = list(entry.hashtags) if entry.own_tags else []
+        caption, tags = render_caption(snap, entry.text, hook, clip_tags(job, own), film_vals)
         old = load_asset(job, index)
         common: dict[str, Any] = {
             "hook": hook,
