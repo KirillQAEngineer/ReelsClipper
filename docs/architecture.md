@@ -96,6 +96,7 @@ src/reelsclipper/
                       коды 0/1/2/3/4/5/130
   services.py     [003] общая логика CLI и окна: задачи, Instagram, очередь, описания,
                       планировщик, doctor; возвращает данные, ServiceError(message, code, field)
+  exports.py      [005] скачивание готового Reel и сырого клипа в «Загрузки» без перезаписи
   films.py        [004] фильм задачи: запрос из названия ролика, поиск и подтверждение в TMDB
                       или вручную, постеры без надписей и свой файл (publish/posters/), выбор
   templates.py    [004] шаблоны публикаций для CLI и окна: список по аккаунтам, сохранить,
@@ -279,6 +280,7 @@ scripts/
 | `reelsclipper resume [задача]` | продолжить задачу с первого незавершённого этапа без вопросов (фича 003) |
 | `reelsclipper delete <задача> [--yes]` | удалить задачу: остановить её работу, снять Reels с плана, стереть папку |
 | `reelsclipper metadata <задача> <№> [--json]` | что изменилось в метаданных клипа по сравнению с исходником |
+| `reelsclipper export <задача> <№> [--raw] [--to DIR]` | скачать готовый Reel или сырой клип в «Загрузки» (фича 005) |
 | `reelsclipper gui [--browser] [--demo] [--port N]` | открыть окно; `--browser` в браузере, `--demo` на демо-данных |
 | `reelsclipper app install` / `app uninstall` | поставить или убрать ReelsClipper.app в ~/Applications (macOS) |
 

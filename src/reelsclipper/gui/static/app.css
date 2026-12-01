@@ -298,3 +298,10 @@ hr.sep { border: none; border-top: 1px solid var(--line); margin: 16px 0; }
 .re-caption { margin: 4px 0 6px; }
 .re-covers { grid-template-columns: repeat(4, minmax(0, 96px)); }
 @media (max-width: 760px) { .reel-editor { grid-template-columns: 1fr; } .re-side { position: static; } .re-phone { width: 180px; } }
+
+/* Фича 005, US1: меню «Скачать» у Reel и плашка с «Показать в Finder». */
+details.dl { position: relative; }
+details.dl > summary { list-style: none; cursor: pointer; }
+details.dl > summary::-webkit-details-marker { display: none; }
+details.dl .menu { position: absolute; right: 0; top: calc(100% + 4px); z-index: 20; display: flex; flex-direction: column; gap: 2px; padding: 6px; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 10px; box-shadow: var(--shadow); white-space: nowrap; }
+.toast .btn { margin-top: 6px; background: var(--bg); color: var(--text); border-color: transparent; }

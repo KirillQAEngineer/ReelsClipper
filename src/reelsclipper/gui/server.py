@@ -84,6 +84,9 @@ class GuiContext:
     adapters_factory: Callable[[Settings], Any] = field(default=lambda s: _cli().make_adapters(s))
     now: Callable[[], datetime] = utcnow
     opener: Callable[[Path], None] | None = None
+    # Фича 005: показать файл в Finder и папка «Загрузки»; тесты подменяют.
+    revealer: Callable[[Path], None] | None = None
+    downloads: Callable[[], Path] | None = None
     workdir: Path = field(default_factory=Path.cwd)
     ffmpeg_factory: Callable[[], Any] | None = None
     tmdb_factory: Callable[[str], Any] = field(default_factory=lambda: _tmdb_client)
@@ -857,6 +860,38 @@ def make_app(ctx: GuiContext) -> Bottle:
         except metadata_view.MetadataViewError as exc:
             raise ApiError(exc.status, exc.message) from None
 
+    @app.post("/api/jobs/<job_id>/clips/<n:int>/export")
+    @api
+    def clip_export(job_id: str, n: int) -> dict[str, Any]:
+        from reelsclipper import exports
+
+        variant = str(body().get("variant") or "reel")
+        with store() as s:
+            job = get_job(s, job_id)
+        dest = ctx.downloads() if ctx.downloads else None
+        try:
+            done = exports.export(job, n, variant, dest)  # type: ignore[arg-type]
+        except exports.ExportError as exc:
+            raise ApiError(exc.status, exc.message) from None
+        return {"path": str(done.path), "name": done.name, "size_bytes": done.size_bytes}
+
+    @app.post("/api/reveal")
+    @api
+    def reveal(  # «Показать в Finder» для скачанного файла (фича 005)
+    ) -> HTTPResponse:
+        from reelsclipper import exports
+
+        raw = str(body().get("path") or "")
+        path = Path(raw).expanduser().resolve() if raw else None
+        roots = [
+            (ctx.downloads() if ctx.downloads else exports.downloads_dir()).resolve(),
+            ctx.settings().jobs_dir.resolve(),
+        ]
+        if path is None or not path.exists() or not any(path.is_relative_to(r) for r in roots):
+            raise ApiError(422, "Показать можно только файл из «Загрузок» или папки задач", "path")
+        (ctx.revealer or reveal_file)(path)
+        return HTTPResponse(status=204)
+
     @app.delete("/api/workers/<worker_id>")
     @api
     def worker_forget(worker_id: str) -> HTTPResponse:
@@ -1354,6 +1389,17 @@ def open_folder(path: Path) -> None:
         cmd = ["explorer", str(path)]
     else:
         cmd = ["xdg-open", str(path)]
+    subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def reveal_file(path: Path) -> None:
+    """Показать файл в Finder (выделенным) или открыть его папку на других ОС."""
+    if sys.platform == "darwin":
+        cmd = ["open", "-R", str(path)]
+    elif sys.platform == "win32":
+        cmd = ["explorer", f"/select,{path}"]
+    else:
+        cmd = ["xdg-open", str(path.parent)]
     subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 

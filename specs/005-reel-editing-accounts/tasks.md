@@ -44,12 +44,12 @@ US1 → US4 → US3 → поправка конституции → US2 → US6 
 
 **Independent Test**: quickstart.md › 1.
 
-- [ ] T009 [P] [US1] Тесты в `tests/integration/test_export.py`: готовый совпадает по sha256 с файлом публикации, сырой это `clips/clip_*.mp4` без надписей, второй экспорт получает « (2)», метаданных исходника нет, `--to` пишет в свою папку
-- [ ] T010 [P] [US1] Тесты CLI `export` в `tests/contract/test_cli_export.py` и API `POST .../export`, `POST /api/reveal` (путь вне «Загрузок» и папки задач → 403/422) в `tests/contract/test_gui_api.py`
-- [ ] T011 [US1] `src/reelsclipper/exports.py`: `export(job, index, variant, dest=None)`: папка `platformdirs.user_downloads_dir()`, имя `<задача>_<NN>_<reel|raw>.mp4` без перезаписи, проверка метаданных перед копией, событие `export.done` в журнал задачи (research.md R11)
-- [ ] T012 [US1] CLI `reelsclipper export <JOB> <N> [--raw] [--to DIR]` в `src/reelsclipper/cli.py` (contracts/cli.md › Скачивание)
-- [ ] T013 [US1] Маршруты `POST /api/jobs/<id>/clips/<n>/export` и `POST /api/reveal` (`open -R` на macOS) в `src/reelsclipper/gui/server.py`
-- [ ] T014 [US1] Кнопка «Скачать» с меню «Готовый Reel» / «Сырой клип» и плашка «Сохранено … Показать в Finder» в `src/reelsclipper/gui/static/app.js` и `app.css` (contracts/screens.md › карточка Reel)
+- [X] T009 [P] [US1] Тесты в `tests/integration/test_export.py`: готовый совпадает по sha256 с файлом публикации, сырой это `clips/clip_*.mp4` без надписей, второй экспорт получает « (2)», метаданных исходника нет, `--to` пишет в свою папку
+- [X] T010 [P] [US1] Тесты CLI `export` в `tests/contract/test_cli_export.py` и API `POST .../export`, `POST /api/reveal` (путь вне «Загрузок» и папки задач → 403/422) в `tests/contract/test_gui_api.py`
+- [X] T011 [US1] `src/reelsclipper/exports.py`: `export(job, index, variant, dest=None)`: папка `platformdirs.user_downloads_dir()`, имя `<задача>_<NN>_<reel|raw>.mp4` без перезаписи, проверка метаданных перед копией, событие `export.done` в журнал задачи (research.md R11)
+- [X] T012 [US1] CLI `reelsclipper export <JOB> <N> [--raw] [--to DIR]` в `src/reelsclipper/cli.py` (contracts/cli.md › Скачивание)
+- [X] T013 [US1] Маршруты `POST /api/jobs/<id>/clips/<n>/export` и `POST /api/reveal` (`open -R` на macOS) в `src/reelsclipper/gui/server.py`
+- [X] T014 [US1] Кнопка «Скачать» с меню «Готовый Reel» / «Сырой клип» и плашка «Сохранено … Показать в Finder» в `src/reelsclipper/gui/static/app.js` и `app.css` (contracts/screens.md › карточка Reel)
 
 **Checkpoint**: US1 готова и проверяема отдельно.
 

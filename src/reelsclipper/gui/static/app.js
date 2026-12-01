@@ -45,6 +45,19 @@ function toast(text, bad = false) {
 
 function fail(e) { toast(e.message || String(e), true); }
 
+// Фича 005, US1: готовый Reel или сырой клип в «Загрузки», плашка с «Показать в Finder».
+async function downloadReel(job, index, variant) {
+  try {
+    const res = await api(`/api/jobs/${job.id}/clips/${index}/export`, { method: "POST", body: { variant } });
+    const el = document.createElement("div");
+    el.className = "toast";
+    el.innerHTML = `<div>Сохранено: ${h(res.name)}</div><button class="btn small">Показать в Finder</button>`;
+    el.querySelector("button").onclick = () => api("/api/reveal", { method: "POST", body: { path: res.path } }).catch(fail);
+    document.getElementById("toasts").appendChild(el);
+    setTimeout(() => el.remove(), 9000);
+  } catch (e) { fail(e); }
+}
+
 function fmtDur(s) {
   if (s == null) return "";
   s = Math.round(s);
@@ -393,6 +406,9 @@ function publishBlock(job, running) {
           <div class="tags">${(r.final_hashtags || r.hashtags).map((t) => "#" + h(t)).join(" ")}</div>
           <div class="row small muted"><span>${h(src)}${r.has_subtitles ? " · субтитры" : ""}</span><span class="spacer"></span>
             ${pub ? badge(pub.status, pub.status_label) : ""}
+            <details class="dl"><summary class="btn small">Скачать</summary><div class="menu">
+              <button class="btn small link" data-dl="reel" data-index="${h(r.index)}">Готовый Reel</button>
+              <button class="btn small link" data-dl="raw" data-index="${h(r.index)}">Сырой клип</button></div></details>
             ${!pub || pub.status !== "published" ? `<button class="btn small" data-act="edit" data-index="${h(r.index)}" ${running ? "disabled" : ""}>Редактировать</button>` : (pub.permalink ? `<a href="${h(pub.permalink)}" target="_blank" rel="noreferrer">Reel</a>` : "")}
           </div>
         </div></div>`;
@@ -474,6 +490,12 @@ function bindJob(job) {
   });
   main.querySelectorAll('[data-act="edit"]').forEach((el) => {
     el.onclick = () => editReel(job, Number(el.dataset.index));
+  });
+  main.querySelectorAll("[data-dl]").forEach((el) => {
+    el.onclick = () => {
+      el.closest("details").open = false;
+      downloadReel(job, Number(el.dataset.index), el.dataset.dl);
+    };
   });
   act("content", async (ev) => {
     try {
