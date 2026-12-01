@@ -35,9 +35,21 @@ MOVIE = {
 }
 IMAGES = {
     "posters": [
-        {"file_path": "/a.jpg", "iso_639_1": None, "width": 2000, "height": 3000, "vote_average": 5},
+        {
+            "file_path": "/a.jpg",
+            "iso_639_1": None,
+            "width": 2000,
+            "height": 3000,
+            "vote_average": 5,
+        },
         {"file_path": "/en.jpg", "iso_639_1": "en", "width": 2000, "height": 3000},
-        {"file_path": "/b.jpg", "iso_639_1": None, "width": 1000, "height": 1500, "vote_average": 6},
+        {
+            "file_path": "/b.jpg",
+            "iso_639_1": None,
+            "width": 1000,
+            "height": 1500,
+            "vote_average": 6,
+        },
     ]
 }
 

@@ -35,9 +35,15 @@ pytestmark = pytest.mark.models
 def _real_settings(settings: Settings) -> Settings:
     """Пороги из тестовых настроек, модели и кэш из настроек владельца."""
     owner = load_settings()
+    # Кэш моделей общий, чтобы не качать заново, но база задач своя: иначе тестовая задача
+    # с папкой во временном каталоге попадает в настоящий список задач владельца.
+    owner.models_dir.mkdir(parents=True, exist_ok=True)
+    link = settings.models_dir
+    if not link.exists():
+        link.parent.mkdir(parents=True, exist_ok=True)
+        link.symlink_to(owner.models_dir, target_is_directory=True)
     return settings.model_copy(
         update={
-            "data_dir": owner.data_dir,  # кэш моделей общий, чтобы не качать заново
             "whisper_model": owner.whisper_model,
             "whisper_device": owner.whisper_device,
             "llm_model": owner.llm_model,

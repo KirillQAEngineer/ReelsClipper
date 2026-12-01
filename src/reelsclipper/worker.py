@@ -14,6 +14,7 @@ import os
 import secrets
 import subprocess
 import sys
+import time
 from collections.abc import Callable
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -246,6 +247,29 @@ def find_active(data_dir: Path, op: str, **match: Any) -> WorkerRun | None:
         ):
             return run
     return None
+
+
+def stop(data_dir: Path, run: WorkerRun, wait_s: float = 5.0) -> bool:
+    """Останавливает воркер (его группу процессов) и помечает его отменённым."""
+    import signal
+
+    if not pid_alive(run.pid):
+        return True
+    assert run.pid is not None
+    try:
+        if hasattr(os, "killpg"):
+            os.killpg(run.pid, signal.SIGTERM)
+        else:  # pragma: no cover - Windows
+            os.kill(run.pid, signal.SIGTERM)
+    except (ProcessLookupError, PermissionError):
+        pass
+    deadline = time.monotonic() + wait_s
+    while pid_alive(run.pid) and time.monotonic() < deadline:
+        time.sleep(0.1)
+    stopped = not pid_alive(run.pid)
+    if stopped:
+        update(data_dir, run.id, status="interrupted", message="Отменено", finished_at=utcnow())
+    return stopped
 
 
 # --- процесс воркера ------------------------------------------------------------------

@@ -316,6 +316,21 @@ def queue_restore(store: Store, settings: Settings, pub_id: int, now: datetime) 
     )
 
 
+def queue_cancel(store: Store, settings: Settings, pub_id: int, now: datetime) -> Publication:
+    """Отмена загрузки: Reel возвращается в план на ближайший свободный слот.
+
+    Шаг «публикация» не отменяется: Reel мог уже выйти. Процесс загрузки останавливает
+    вызывающий (окно), до этого вызова.
+    """
+    pub = get_pub(store, pub_id)
+    if pub.status == PublicationStatus.PUBLISHING:
+        raise ServiceError("Reel уже публикуется, отменить нельзя: дождись результата.")
+    if pub.status not in (PublicationStatus.UPLOADING, PublicationStatus.PROCESSING):
+        raise ServiceError(f"Публикация {pub.id} сейчас не загружается, отменять нечего.")
+    slot = next_free_slot(store, settings, now, exclude=pub.id)
+    return requeue(store, pub, slot)
+
+
 def requeue(store: Store, pub: Publication, slot: datetime) -> Publication:
     return store.update_publication(
         pub.id,
@@ -338,8 +353,13 @@ def queue_retry(store: Store, pub_id: int, now: datetime) -> Publication:
 def prepare_publish_now(store: Store, pub_id: int, now: datetime) -> Publication:
     """Проверки перед «опубликовать сейчас»: публикация меняется, аккаунт активен."""
     pub = get_pub(store, pub_id)
-    ensure_editable(pub)
     account = store.get_account()
+    if pub.status in INFLIGHT and pub.next_attempt_at is not None:
+        # Временный сбой ждёт повтора: повторяем сразу, не теряя созданный контейнер.
+        if account is None or account.status != IgAccountStatus.ACTIVE:
+            raise ServiceError("Instagram не подключён: reelsclipper ig login", EXIT_PUBLISH)
+        return store.update_publication(pub.id, next_attempt_at=now)
+    ensure_editable(pub)
     if account is None or account.status != IgAccountStatus.ACTIVE:
         raise ServiceError("Instagram не подключён: reelsclipper ig login", EXIT_PUBLISH)
     return requeue(store, pub, now)

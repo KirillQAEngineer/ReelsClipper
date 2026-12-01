@@ -258,3 +258,9 @@ hr.sep { border: none; border-top: 1px solid var(--line); margin: 16px 0; }
 .film-hits { display: flex; flex-direction: column; gap: 8px; max-height: 360px; overflow: auto; }
 .film-hit { display: flex; align-items: center; gap: 12px; padding: 6px; border-radius: 10px; background: var(--chip); }
 .film-hit img, .film-hit .noimg { width: 46px; height: 69px; object-fit: cover; border-radius: 6px; background: #222; flex: none; }
+.pub-step { margin-top: 6px; max-width: 320px; }
+.pub-step .bar { margin-top: 4px; }
+.pub-error { margin-top: 6px; color: var(--bad); }
+.pub-error .muted { color: var(--muted); font-weight: 400; }
+.pub-error details { margin-top: 2px; }
+.pub-error code { font-size: 11px; color: var(--muted); word-break: break-word; }

@@ -249,6 +249,18 @@ def build(root: Path) -> Settings:
                 error="Instagram не ответил вовремя, попробуй позже",
             )
 
+        if len(pubs) > 2:
+            from reelsclipper.publisher import write_progress
+
+            store.update_publication(
+                pubs[2].id,
+                status=PublicationStatus.UPLOADING,
+                attempts=1,
+                error="Instagram ответил HTTP 503",
+                next_attempt_at=now + timedelta(minutes=1),
+            )
+            write_progress(settings.data_dir, pubs[2].id, "uploading", 7 * 2**20, 12 * 2**20)
+
         log("задача ждёт выбора моментов")
         job2 = store.create_job("https://youtu.be/demoPick002", settings.jobs_dir, JobMode.PICK)
         with contextlib.suppress(AwaitingSelection):
@@ -287,5 +299,6 @@ def demo_context(token: str) -> GuiContext:
             exiftool=None,
         ),
         opener=lambda path: None,
+        stop_worker=lambda data_dir, run: True,
         workdir=root,
     )
