@@ -38,6 +38,8 @@ Python 3.12 + uv, yt-dlp, ffmpeg, faster-whisper (`small`), Ollama с `qwen2.5:3
 
 Spec Kit: `/speckit-specify` → `/speckit-plan` → `/speckit-tasks` → `/speckit-implement`. Любое изменение в `main` только через issue → ветка → PR → review → merge.
 
+Каждый этап заканчивается handoff: тред сохраняет контекст и следующие задачи в `HANDOFF.md` (файлы проекта Claude) и останавливается, следующий этап начинает новый тред с `/handoff`.
+
 ## Инструменты разработки
 
 | Инструмент | Зачем | Где |

@@ -8,6 +8,7 @@
 - Разработка идёт по Spec Kit: `/speckit-constitution` -> `/speckit-specify` -> `/speckit-plan` -> `/speckit-tasks` -> `/speckit-implement`. Спеки лежат в `specs/`, принципы проекта в `.specify/memory/constitution.md`.
 - Любое изменение в `main` только через issue -> ветка -> Pull Request -> code review -> merge. Прямой пуш в `main` запрещён.
 - Каждый PR обновляет документацию (`README.md`, `docs/`): архитектура, иерархия папок, способы взаимодействия, CI/CD.
+- Handoff: после каждого завершённого этапа тред сохраняет контекст (`/handoff save`, файл `HANDOFF.md` в файлах проекта) со следующими задачами и останавливается. Следующий этап делает новый тред: он начинает с `/handoff` и берёт задачи из `HANDOFF.md`.
 
 ## Инструменты
 
