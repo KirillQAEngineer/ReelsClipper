@@ -4,17 +4,41 @@
 
 ## Правила работы
 
-- Общение с владельцем: по-русски, на «ты», кратко.
-- Разработка идёт по Spec Kit: `/speckit-constitution` -> `/speckit-specify` -> `/speckit-plan` -> `/speckit-tasks` -> `/speckit-implement`. Спеки лежат в `specs/`, принципы проекта в `.specify/memory/constitution.md`.
+- Общение с владельцем: по-русски, на «ты», кратко, без эмодзи.
+- Конституция `docs/constitution.md` (3.0.0) главнее любого скилла, ADR и тикета.
+- Новая работа: `/grill-me` → `/to-spec` → `/to-tickets` → `/implement`. Каждый тикет — отдельный issue, ветка и PR по цепочке проекта.
 - Любое изменение в `main` только через issue -> ветка -> Pull Request -> code review -> merge. Прямой пуш в `main` запрещён.
-- Каждый PR обновляет документацию (`README.md`, `docs/`): архитектура, иерархия папок, способы взаимодействия, CI/CD.
-- Handoff: после каждого завершённого этапа тред сохраняет контекст (`/handoff save`, файл `HANDOFF.md` в файлах проекта) со следующими задачами и останавливается. Следующий этап делает новый тред: он начинает с `/handoff` и берёт задачи из `HANDOFF.md`.
+- Цепочка PR: разработка → `test-runner` → `code-reviewer` → `docs-sync` → CI зелёный → ревью → squash merge.
+- Каждый PR обновляет документацию (`README.md`, `docs/`): архитектура, иерархия папок, способы взаимодействия, CI/CD. `docs/specs/` — архив только для чтения.
+- Прошлая работа: сначала `HANDOFF.md`, затем `docs/specs/README.md` и `GLOSSARY.md`. Полную спеку старой фичи открывать, только если задача её затрагивает. Если есть `graphify-out/`, сначала спрашивать граф.
+- Не запускать `implement-spec` и не плодить параллельных субагентов без запроса владельца.
+- Handoff: `/handoff save` (файл `HANDOFF.md` в файлах проекта) в конце этапа, перед сменой задачи и когда контекст заполнен наполовину; посреди незаконченного шага не сохранять. /clear и /compact запускает только владелец. После этапа тред останавливается, следующий этап делает новый тред: он начинает с `/handoff` и берёт задачи из `HANDOFF.md`.
+- Уведомлять владельца, когда задача закончена или нужен его ответ.
+- graphify в каждом проекте (см. ниже).
+- Незамеченный баг кратко упоминать в конце ответа.
+- Любой новый плагин или скилл с GitHub проверять на безопасность и адаптировать, чтобы он не конфликтовал с уже установленными и с этими правилами.
+- Не додумывать: если не хватает контекста, спрашивать.
+- Если правило владельца противоречит скиллу Мэтта Покока, побеждает правило владельца: правится скилл (пометка `<!-- Адаптировано для ReelsClipper -->` в его SKILL.md), а не правило.
 
 ## Инструменты
 
-- Spec Kit (github/spec-kit v1.4.5): скиллы `.claude/skills/speckit-*`, скрипты и шаблоны в `.specify/`.
+- skills Мэтта Покока (github.com/mattpocock/skills, коммит fe3b143): только `grill-me`, `grilling`, `grill-with-docs`, `domain-modeling`, `to-spec`, `to-tickets`, `implement`, `triage`, `diagnosing-bugs`, `setup-matt-pocock-skills`. Вместо их `tdd` и `code-review` работают агенты `test-runner` и `code-reviewer`, вместо их `handoff` — свой `/handoff`.
+- Агенты `.claude/agents/`: `test-runner`, `code-reviewer`, `docs-sync`, `ci-optimizer` (когда CI заметно замедлился).
 - graphify (`pip install graphifyy`): скилл `.claude/skills/graphify`, хуки в `.claude/settings.json`. Хуки молча пропускаются, если `graphify` не установлен. Граф (`graphify-out/`) не коммитится, строится командой `graphify update .`.
-- Скиллы не пересекаются по именам: Spec Kit отвечает за спецификации и план, graphify за навигацию по коду.
+
+## Agent skills
+
+### Issue tracker
+
+GitHub Issues этого репо через `gh api` (REST). See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+Пять ролей по умолчанию: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix` (плюс категории `bug`, `enhancement`). See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: `GLOSSARY.md` в корне, ADR в `docs/adr/`, конституция `docs/constitution.md`. See `docs/agents/domain.md`.
 
 ## graphify
 
