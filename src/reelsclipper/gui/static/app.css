@@ -306,6 +306,12 @@ hr.sep { border: none; border-top: 1px solid var(--line); margin: 16px 0; }
 .trim-sel { position: absolute; top: 0; bottom: 0; background: color-mix(in srgb, var(--accent) 30%, transparent); border-left: 3px solid var(--accent); border-right: 3px solid var(--accent); }
 .trim-edges { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin: 10px 0; }
 .trim-edge input[type="range"] { width: 100%; }
+.trim-preview { display: flex; gap: 14px; align-items: flex-start; margin: 12px 0 6px; }
+.trim-player { position: relative; flex: 0 0 auto; width: 160px; aspect-ratio: 9 / 16; overflow: hidden; background: #000; border-radius: 8px; }
+.trim-player video { position: absolute; max-width: none; max-height: none; border-radius: 0; }
+.trim-out { position: absolute; inset: 0; display: flex; align-items: flex-end; justify-content: center; padding-bottom: 10px; background: rgba(0, 0, 0, .55); color: #fff; font-size: 12px; }
+.trim-out[hidden] { display: none; }
+.trim-preview-ctl { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .trim-frame { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: contain; background: #000; border-radius: 6px; margin-top: 6px; }
 .edited-mark { color: var(--accent); }
 @media (max-width: 760px) { .reel-editor { grid-template-columns: 1fr; } .re-side { position: static; } .re-phone { width: 180px; } }

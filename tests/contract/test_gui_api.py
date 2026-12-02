@@ -1071,6 +1071,46 @@ def test_trim_edit_preview_save_and_reset(gui: dict[str, Any]) -> None:
     assert call(app, "PUT", f"{base}/edit", {"banners": [{"x": 1}]}).status == 422
 
 
+def test_trim_edit_player_window(gui: dict[str, Any]) -> None:
+    """#108: окно 9:16 для предпросмотра по исходнику и кадрированию сборки."""
+    app = gui["app"]
+    with _store(gui) as s:
+        job = trimmable_job(s, gui["settings"])
+    base = f"/api/jobs/{job.id}/clips/2"
+
+    # Клип ещё не собран: окно по центру кадра, трека нет.
+    pv = call(app, "GET", f"{base}/edit").json["preview"]
+    assert pv["url"] == f"/media/{job.id}/source/video.mp4?t={TOKEN}"
+    assert (pv["frame_w"], pv["frame_h"], pv["crop_w"]) == (1920, 1080, 608)
+    assert pv["mode"] == "center" and pv["track"] == []
+    assert "video" not in pv
+    assert call(app, "GET", pv["url"], token=None).status == 200
+
+    # После сборки: время трека переведено во время исходника.
+    meta = job.job_dir / "work" / "render" / "clip_02.json"
+    meta.parent.mkdir(parents=True, exist_ok=True)
+    atomic_write_json(
+        meta,
+        {
+            "start_s": 15.0,
+            "end_s": 20.0,
+            "reframe": "speaker",
+            "crop_w": 608,
+            "trajectory": {"times": [0.0, 2.5], "xs": [100.0, 400.5]},
+        },
+    )
+    pv = call(app, "GET", f"{base}/edit").json["preview"]
+    assert pv["mode"] == "speaker" and pv["track"] == [[15.0, 100.0], [17.5, 400.5]]
+
+    # Битые метаданные сборки не ломают вкладку.
+    meta.write_text("{", encoding="utf-8")
+    assert call(app, "GET", f"{base}/edit").json["preview"]["track"] == []
+    # Неизвестен размер исходника: предпросмотра нет, остальное работает.
+    atomic_write_json(job.job_dir / "source" / "source.json", {"duration_s": 60.0})
+    e = call(app, "GET", f"{base}/edit")
+    assert e.status == 200 and e.json["preview"] is None
+
+
 def test_trim_locked_and_reset(gui: dict[str, Any]) -> None:
     gui["ctx"].ffmpeg_factory = _FrameFF
     app = gui["app"]

@@ -1210,6 +1210,9 @@ def make_app(ctx: GuiContext) -> Bottle:
         with store() as s:
             job = get_job(s, job_id)
             out: dict[str, Any] = _edit_call(lambda: edits.view(s, settings, job, n))
+        prev = out["preview"]
+        if prev is not None:
+            prev["url"] = f"/media/{job.id}/{prev.pop('video')}?t={ctx.token}"
         return out
 
     @app.post("/api/jobs/<job_id>/clips/<n:int>/trim/preview")

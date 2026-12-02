@@ -42,7 +42,7 @@ from reelsclipper.stages import (
     atomic_write_text,
     read_json,
 )
-from reelsclipper.stages.render import edit_path, load_edit
+from reelsclipper.stages.render import edit_path, load_edit, render_paths
 from reelsclipper.store import INFLIGHT, Store
 
 EXIT_ARGS = 2
@@ -205,7 +205,50 @@ def view(store: Store, settings: Settings, job: Job, index: int) -> dict[str, An
         "locked": reason is not None,
         "locked_reason": reason[0] if reason else None,
         "warnings": warnings,
+        "preview": preview_window(job, settings, index),
     }
+
+
+def preview_window(job: Job, settings: Settings, index: int) -> dict[str, Any] | None:
+    """Окно 9:16 для предпросмотра обрезки в браузере (#108), без кодирования.
+
+    Видео это исходник задачи, окно сдвигается по кадрированию последней сборки клипа.
+    ``track`` это точки «время исходника, левый край окна»; за крайними точками окно
+    стоит на месте. Нет метаданных сборки → режим по размеру кадра, окно по центру.
+    ``None``, если размер исходника неизвестен.
+    """
+    from reelsclipper.core.reframe import build_trajectory
+
+    try:
+        src = read_json(job.job_dir / "source" / "source.json")
+        w, h = int(src["width"]), int(src["height"])
+        video = str(src.get("path") or "source/video.mp4")
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    if w <= 0 or h <= 0:
+        return None
+    base = build_trajectory([], w, h)
+    out: dict[str, Any] = {
+        "video": video,
+        "frame_w": w,
+        "frame_h": h,
+        "mode": base.mode.value,
+        "crop_w": base.crop_w,
+        "track": [],
+    }
+    try:
+        meta = read_json(render_paths(job, index)[1])
+        t0 = float(meta["start_s"])
+        traj = meta.get("trajectory") or {}
+        track = [
+            [round(t0 + float(t), 3), float(x)]
+            for t, x in zip(traj.get("times") or [], traj.get("xs") or [], strict=False)
+        ]
+        mode, crop_w = str(meta["reframe"]), int(meta["crop_w"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return out
+    out.update(mode=mode, crop_w=crop_w, track=track)
+    return out
 
 
 def _phrases_near(job: Job, lo: float, hi: float) -> dict[str, list[float]]:
@@ -660,6 +703,7 @@ __all__ = [
     "ensure_ready",
     "ensure_unlocked",
     "plan",
+    "preview_window",
     "set_banners",
     "view",
 ]
