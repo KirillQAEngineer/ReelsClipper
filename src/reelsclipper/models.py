@@ -1,4 +1,4 @@
-"""Модели данных фич 001 и 002 (specs/*/data-model.md).
+"""Модели данных фич 001 и 002 (docs/specs/*/data-model.md).
 
 Время везде UTC ISO 8601, таймкоды и длительности в секундах с 3 знаками. Пороги
 длительности берутся из настроек (``Settings``), переданных в контексте валидации
@@ -522,7 +522,7 @@ class LLMVerdict(_Model):
     complete: bool
 
 
-# --- Фича 002: подготовка и публикация (specs/002-instagram-publishing/data-model.md) ---
+# --- Фича 002: подготовка и публикация (docs/specs/002-instagram-publishing/data-model.md) ---
 
 
 class TextSource(StrEnum):
@@ -719,7 +719,7 @@ ReportClip.model_rebuild()
 JobReport.model_rebuild()
 
 
-# --- Фича 004: шаблоны публикаций (specs/004-publication-templates/data-model.md) ---
+# --- Фича 004: шаблоны публикаций (docs/specs/004-publication-templates/data-model.md) ---
 
 DEFAULT_ACCOUNT = "default"
 TEMPLATE_NAME_MAX = 60
@@ -865,7 +865,7 @@ class PosterOption(_Model):
     vote: float = 0.0
 
 
-# --- Фича 005: правки Reel, баннеры, слоты расписания (specs/005-.../data-model.md) ---
+# --- Фича 005: правки Reel, баннеры, слоты расписания (docs/specs/005-.../data-model.md) ---
 
 MAX_BANNERS_PER_REEL = 5
 BANNER_NAME_MAX = 60

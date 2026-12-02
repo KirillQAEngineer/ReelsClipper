@@ -24,7 +24,7 @@ from tests.harness import Harness, Notifications, make_adapters
 # Все три теста делят один дорогой прогон: при pytest-xdist держим их на одном процессе.
 pytestmark = pytest.mark.xdist_group("full_run")
 
-CONTRACTS = Path(__file__).parents[2] / "specs" / "001-link-to-clips" / "contracts"
+CONTRACTS = Path(__file__).parents[2] / "docs" / "specs" / "001-link-to-clips" / "contracts"
 
 
 def _schema(name: str) -> dict[str, Any]:

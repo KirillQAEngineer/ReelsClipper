@@ -1,4 +1,4 @@
-"""Модели фичи 002 (specs/002-instagram-publishing/data-model.md)."""
+"""Модели фичи 002 (docs/specs/002-instagram-publishing/data-model.md)."""
 
 from __future__ import annotations
 
