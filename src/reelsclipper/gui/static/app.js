@@ -84,8 +84,7 @@ function openModal(html, cls = "") {
 }
 
 function closeModal() {
-  const v = modal.querySelector("video");
-  if (v) v.pause();
+  modal.querySelectorAll("video").forEach((v) => v.pause());
   modal.hidden = true;
   modal.innerHTML = "";
 }
@@ -916,6 +915,21 @@ async function trimPanel(job, index, box) {
     </div>
     <label class="pub-pick"><input type="checkbox" id="tr-snap" ${e.snap ? "checked" : ""}><span>Прилипать к фразам (граница не режет слово)</span></label>
     <div class="row small" style="margin-top:6px"><span>Длина: <b id="tr-len"></b></span></div>
+    ${e.preview ? `
+    <div class="trim-preview">
+      <div class="trim-player" id="tr-player"><video id="tr-video" preload="metadata" playsinline src="${h(e.preview.url)}"></video><div class="trim-out" id="tr-out" hidden>не войдёт в Reel</div></div>
+      <div class="trim-preview-ctl">
+        <div class="small"><b>Предпросмотр</b></div>
+        <div class="muted small">Исходник в окне 9:16 без субтитров, хука и баннеров. Ничего не пересобирается.</div>
+        <div class="row" style="gap:6px;flex-wrap:wrap">
+          <button type="button" class="btn small" data-play="all">Просмотр</button>
+          <button type="button" class="btn small" data-play="start">Начало</button>
+          <button type="button" class="btn small" data-play="end">Конец</button>
+          <button type="button" class="btn small" data-play="stop">Стоп</button>
+        </div>
+        <div class="muted small" id="tr-pos"></div>
+      </div>
+    </div>` : ""}
     <div id="tr-warn"></div>
     <div class="row" style="margin-top:14px">
       <span class="muted small">Пересоберётся только этот Reel. Описание и «Публиковать» сохранятся.</span><span class="spacer"></span>
@@ -936,6 +950,7 @@ async function trimPanel(job, index, box) {
     q("#tr-warn").innerHTML = (res.warnings || []).map((w) => `<div class="field-error">${h(w)}</div>`).join("");
   };
   show({ ...cur, warnings: e.warnings });
+  const replace = e.preview ? trimPlayer(box, e.preview, () => cur) : () => {};
   let timer = null;
   let seq = 0;
   let valid = true;
@@ -949,6 +964,7 @@ async function trimPanel(job, index, box) {
         cur = { start_s: res.start_s, end_s: res.end_s };
         valid = true;
         show(res);
+        replace(); // затемнение «не войдёт в Reel» по новым границам и на паузе
       } catch (err) {
         if (my !== seq) return;
         valid = false;
@@ -995,6 +1011,71 @@ async function trimPanel(job, index, box) {
       refreshJob(job.id, true);
     } catch (err) { q("#tr-warn").innerHTML = `<div class="field-error">${h(err.message)}</div>`; }
   };
+}
+
+// Левый край окна 9:16 в момент t исходника: линейно между точками, за краями на месте.
+function trackX(track, t, fallback) {
+  if (!track.length) return fallback;
+  if (t <= track[0][0]) return track[0][1];
+  const last = track[track.length - 1];
+  if (t >= last[0]) return last[1];
+  let lo = 0, hi = track.length - 1;
+  while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (track[mid][0] <= t) lo = mid; else hi = mid; }
+  const [t0, x0] = track[lo], [t1, x1] = track[hi];
+  return t1 > t0 ? x0 + ((t - t0) / (t1 - t0)) * (x1 - x0) : x0;
+}
+
+// Предпросмотр обрезки (#108): исходник в окне 9:16 по кадрированию сборки, без кодирования.
+function trimPlayer(box, pv, getCur) {
+  const v = box.querySelector("#tr-video");
+  const frame = box.querySelector("#tr-player");
+  const out = box.querySelector("#tr-out");
+  const pos = box.querySelector("#tr-pos");
+  const center = (pv.frame_w - pv.crop_w) / 2;
+  let stopAt = null;
+  let raf = 0;
+  const place = () => {
+    const t = v.currentTime;
+    const cw = frame.clientWidth;
+    if (pv.mode === "letterbox" || !pv.crop_w || !cw) {
+      Object.assign(v.style, { left: "0", top: "0", width: "100%", height: "100%", objectFit: "contain", transform: "" });
+    } else {
+      const k = cw / pv.crop_w;
+      const x = Math.max(0, Math.min(trackX(pv.track, t, center), pv.frame_w - pv.crop_w));
+      Object.assign(v.style, {
+        width: `${pv.frame_w * k}px`, height: `${pv.frame_h * k}px`,
+        left: "0", top: `${(frame.clientHeight - pv.frame_h * k) / 2}px`,
+        objectFit: "fill", transform: `translateX(${-x * k}px)`,
+      });
+    }
+    const cur = getCur();
+    out.hidden = t >= cur.start_s - 0.05 && t <= cur.end_s + 0.05;
+    pos.textContent = fmtClock(t);
+  };
+  const tick = () => {
+    place();
+    if (stopAt !== null && v.currentTime >= stopAt) { v.pause(); stopAt = null; }
+    if (!v.paused) raf = requestAnimationFrame(tick);
+  };
+  v.addEventListener("loadedmetadata", place);
+  v.addEventListener("seeked", place);
+  v.addEventListener("play", () => { cancelAnimationFrame(raf); raf = requestAnimationFrame(tick); });
+  const play = (from, to) => {
+    stopAt = to;
+    v.currentTime = Math.max(0, from);
+    v.play().catch(() => {});
+  };
+  box.querySelectorAll("[data-play]").forEach((b) => {
+    b.onclick = () => {
+      const cur = getCur();
+      const k = b.dataset.play;
+      if (k === "stop") { v.pause(); stopAt = null; return; }
+      if (k === "all") play(cur.start_s, cur.end_s);
+      else play(cur[`${k}_s`] - 1.5, cur[`${k}_s`] + 1.5);
+    };
+  });
+  place();
+  return place;
 }
 
 // --- Баннеры на Reel (фича 005, US6) -------------------------------------------------

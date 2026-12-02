@@ -102,7 +102,8 @@ src/reelsclipper/
                       коды 4/5), пересборка одного номера (render_one -> metadata_one ->
                       prepare only={N} -> отчёт), откат правки, если клип не заменился;
                       [US6] баннеры Reel (set_banners: только prepare этого номера,
-                      check_banners, banner_warnings, banner_frame для предпросмотра)
+                      check_banners, banner_warnings, banner_frame для предпросмотра);
+                      [#108] preview_window: окно 9:16 для плеера во вкладке «Длина»
   uploads.py      [005] свой ролик (US5): приём файла потоком в data_dir/uploads/<id>.video,
                       проверка ffprobe до обработки (видео, 3 с – 15 мин, ≤ 4 ГБ), задача
                       kind=upload (файл -> source/upload.video, галочки и способ публикации в
@@ -399,6 +400,13 @@ ReelsClipper.app (~/Applications, скрипт запускает .venv прое
   -> reelsclipper gui: pywebview-окно + bottle на 127.0.0.1 (секрет сессии)
        /api/*  -> services.py (общий с CLI): задачи, очередь, Instagram, планировщик, настройки
        /media/* -> клипы и превью из папки задачи (Range для перемотки)
+       GET .../clips/<n>/edit -> отрезок, фразы и `preview` (#108): {url исходника через /media
+                  с токеном, frame_w, frame_h, mode, crop_w, track: [[t_s исходника, левый край
+                  окна], ...]} или null, если размер исходника неизвестен; собирает
+                  edits.preview_window из work/render/clip_NN.json (нет сборки = окно по центру).
+                  Вкладка «Длина» (trimPlayer в app.js) показывает окно 9:16 поверх исходника:
+                  «Просмотр», «Начало»/«Конец» (±1,5 с от границы), «Стоп»; вне отрезка затемнено.
+                  Без субтитров, хука и баннеров, без кодирования
        /api/banners, /banner-image/<id> -> библиотека баннеров (005); PUT .../clips/<n>/edit
                   с banners и POST .../banners/preview (кадр с баннерами до сохранения)
        POST /api/uploads (сырое тело, X-Filename), POST /api/jobs/upload, DELETE

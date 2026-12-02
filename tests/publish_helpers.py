@@ -152,7 +152,10 @@ def trimmable_job(store: Store, settings: Settings) -> Any:
     )
     (d / "source").mkdir(exist_ok=True)
     (d / "source" / "video.mp4").write_bytes(b"\0" * 64)
-    atomic_write_json(d / "source" / "source.json", {"duration_s": 60.0})
+    atomic_write_json(
+        d / "source" / "source.json",
+        {"duration_s": 60.0, "width": 1920, "height": 1080, "path": "source/video.mp4"},
+    )
     words = [{"start": t + 0.2, "end": t + 0.8, "word": "слово", "prob": 0.9} for t in range(0, 60)]
     (d / "analysis").mkdir(exist_ok=True)
     atomic_write_json(

@@ -33,6 +33,12 @@ const { chromium } = require("playwright");
       for (const [tab, name] of [["len", "reel-length"], ["ban", "reel-banners"]]) {
         await p.click(`.re-tabs [data-tab="${tab}"]`);
         await p.waitForTimeout(1500);
+        if (tab === "len") {
+          // #108: предпросмотр обрезки в окне 9:16 играет вокруг начала.
+          await p.waitForSelector("#tr-video");
+          await p.click('[data-play="start"]');
+          await p.waitForTimeout(1200);
+        }
         await shot(p, name);
       }
       await p.keyboard.press("Escape");
