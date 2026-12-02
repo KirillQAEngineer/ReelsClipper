@@ -22,7 +22,7 @@ from functools import wraps
 from importlib import resources
 from pathlib import Path
 from typing import Any
-from urllib.parse import unquote, urlparse
+from urllib.parse import quote, unquote, urlparse
 
 import bottle
 from bottle import Bottle, HTTPResponse, request, response, static_file
@@ -1212,7 +1212,7 @@ def make_app(ctx: GuiContext) -> Bottle:
             out: dict[str, Any] = _edit_call(lambda: edits.view(s, settings, job, n))
         prev = out["preview"]
         if prev is not None:
-            prev["url"] = f"/media/{job.id}/{prev.pop('video')}?t={ctx.token}"
+            prev["url"] = f"/media/{job.id}/{quote(prev.pop('video'))}?t={ctx.token}"
         return out
 
     @app.post("/api/jobs/<job_id>/clips/<n:int>/trim/preview")

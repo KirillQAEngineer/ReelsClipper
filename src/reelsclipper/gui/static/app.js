@@ -950,7 +950,7 @@ async function trimPanel(job, index, box) {
     q("#tr-warn").innerHTML = (res.warnings || []).map((w) => `<div class="field-error">${h(w)}</div>`).join("");
   };
   show({ ...cur, warnings: e.warnings });
-  if (e.preview) trimPlayer(box, e.preview, () => cur);
+  const replace = e.preview ? trimPlayer(box, e.preview, () => cur) : () => {};
   let timer = null;
   let seq = 0;
   let valid = true;
@@ -964,6 +964,7 @@ async function trimPanel(job, index, box) {
         cur = { start_s: res.start_s, end_s: res.end_s };
         valid = true;
         show(res);
+        replace(); // затемнение «не войдёт в Reel» по новым границам и на паузе
       } catch (err) {
         if (my !== seq) return;
         valid = false;
@@ -1074,6 +1075,7 @@ function trimPlayer(box, pv, getCur) {
     };
   });
   place();
+  return place;
 }
 
 // --- Баннеры на Reel (фича 005, US6) -------------------------------------------------
