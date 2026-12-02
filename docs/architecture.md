@@ -1,12 +1,12 @@
 # Архитектура ReelsClipper
 
-Статус: фича 001 реализована и принята (T001–T068): `reelsclipper run <ссылка>` проходит все шесть
+Статус: фичи 001–003 приняты, 004 и 005 реализованы и ждут приёмки (issues #106, #107). Фича 001 (T001–T068): `reelsclipper run <ссылка>` проходит все шесть
 этапов и кладёт клипы 9:16 с новыми метаданными и отчётом, с ручным выбором моментов и
 продолжением после сбоя. Приёмка на ПК владельца:
-[`checklists/acceptance.md`](../specs/001-link-to-clips/checklists/acceptance.md). Подробности решений:
-[`specs/001-link-to-clips/plan.md`](../specs/001-link-to-clips/plan.md) и
-[`research.md`](../specs/001-link-to-clips/research.md). Порядок реализации (68 задач, MVP = US1):
-[`tasks.md`](../specs/001-link-to-clips/tasks.md).
+[`checklists/acceptance.md`](specs/001-link-to-clips/checklists/acceptance.md). Подробности решений:
+[`specs/001-link-to-clips/plan.md`](specs/001-link-to-clips/plan.md) и
+[`research.md`](specs/001-link-to-clips/research.md). Порядок реализации (68 задач, MVP = US1):
+[`tasks.md`](specs/001-link-to-clips/tasks.md).
 
 ## Конвейер
 
@@ -34,9 +34,9 @@
 
 | Этап | Фича | Спецификация |
 |---|---|---|
-| Загрузка, анализ, выбор, нарезка, метаданные, отчёт | 001 | [`spec.md`](../specs/001-link-to-clips/spec.md), [`plan.md`](../specs/001-link-to-clips/plan.md) |
-| Подготовка к публикации, очередь, публикация, догон | 002 (задачи) | [`spec.md`](../specs/002-instagram-publishing/spec.md), [`plan.md`](../specs/002-instagram-publishing/plan.md), [`tasks.md`](../specs/002-instagram-publishing/tasks.md) |
-| Обрезка и баннеры Reel, скачивание, свой ролик, несколько аккаунтов, слоты расписания | 005 (задачи) | [`spec.md`](../specs/005-reel-editing-accounts/spec.md), [`plan.md`](../specs/005-reel-editing-accounts/plan.md), [`tasks.md`](../specs/005-reel-editing-accounts/tasks.md) |
+| Загрузка, анализ, выбор, нарезка, метаданные, отчёт | 001 | [`spec.md`](specs/001-link-to-clips/spec.md), [`plan.md`](specs/001-link-to-clips/plan.md) |
+| Подготовка к публикации, очередь, публикация, догон | 002 (задачи) | [`spec.md`](specs/002-instagram-publishing/spec.md), [`plan.md`](specs/002-instagram-publishing/plan.md), [`tasks.md`](specs/002-instagram-publishing/tasks.md) |
+| Обрезка и баннеры Reel, скачивание, свой ролик, несколько аккаунтов, слоты расписания | 005 (задачи) | [`spec.md`](specs/005-reel-editing-accounts/spec.md), [`plan.md`](specs/005-reel-editing-accounts/plan.md), [`tasks.md`](specs/005-reel-editing-accounts/tasks.md) |
 
 Количество клипов: N = min(10, max(5, ⌈длина в минутах / 6⌉)).
 
@@ -68,7 +68,7 @@ US3 догон и автозапуск (T041–T046) готовы: `scheduler in
 чтобы в сутки было не больше публикаций, чем времён в `REELSCLIPPER_PUBLISH_TIMES`.
 Приостановленная очередь не догоняется до `ig login`. Дальше: Polish и приёмка на ПК.
 
-Решения: [`research.md`](../specs/002-instagram-publishing/research.md). Порядок реализации (51 задача, MVP = US1 подготовка Reels): [`tasks.md`](../specs/002-instagram-publishing/tasks.md).
+Решения: [`research.md`](specs/002-instagram-publishing/research.md). Порядок реализации (51 задача, MVP = US1 подготовка Reels): [`tasks.md`](specs/002-instagram-publishing/tasks.md).
 
 ```
 metadata -> prepare   субтитры 2–4 слова (ASS, libass) + хук на 0–2 с, описание Qwen 3B
@@ -243,7 +243,7 @@ scripts/
 - SQLite `<data_dir>/reelsclipper.db`: таблицы `jobs` и `stages`. Повторная ссылка
   находится по ключу `extractor:video_id`.
 - Папка задачи `<jobs_dir>/<job_id>/`: полная раскладка в
-  [`contracts/job-folder.md`](../specs/001-link-to-clips/contracts/job-folder.md).
+  [`contracts/job-folder.md`](specs/001-link-to-clips/contracts/job-folder.md).
 
 ```
 <job_id>/
@@ -259,7 +259,7 @@ scripts/
 
 Фича 002 добавляет в базу таблицы `ig_account` (одна строка, токен вне базы) и
 `publications` (очередь и статусы публикаций, уникальная пара задача + клип).
-Раскладка: [`contracts/job-folder.md`](../specs/002-instagram-publishing/contracts/job-folder.md).
+Раскладка: [`contracts/job-folder.md`](specs/002-instagram-publishing/contracts/job-folder.md).
 
 Фича 004 (схема v3): таблица `templates` (шаблоны по ключу аккаунта `default` или
 `ig:<id>`, версия, ровно один основной на аккаунт), колонки `jobs.account_key` и
@@ -276,7 +276,7 @@ scripts/
 поэтому от библиотеки не зависит; отпечаток Reel включает баннеры, `PublishAsset.banners`
 считает прожжённые. Ключ TMDB только в Keychain (`reelsclipper`/`tmdb`) или
 `REELSCLIPPER_TMDB_TOKEN`.
-Модель: [`data-model.md`](../specs/004-publication-templates/data-model.md).
+Модель: [`data-model.md`](specs/004-publication-templates/data-model.md).
 
 Фича 005 (схема v4): таблица `ig_accounts` вместо `ig_account` (несколько аккаунтов,
 ровно один основной `is_default`; миграция переносит подключённый аккаунт основным),
@@ -322,7 +322,7 @@ add --account` его перекрывает. Ёмкость слота: оди�
 ## Способы взаимодействия
 
 Окно `ReelsClipper.app` (фича 003, раздел ниже) или командная строка (полный контракт:
-[`contracts/cli.md`](../specs/001-link-to-clips/contracts/cli.md)):
+[`contracts/cli.md`](specs/001-link-to-clips/contracts/cli.md)):
 
 | Команда | Что делает |
 |---|---|
@@ -366,11 +366,11 @@ add --account` его перекрывает. Ёмкость слота: оди�
 Настройки через переменные `REELSCLIPPER_*` или `.env` (папка задач, модели Whisper и
 Ollama, уведомления). Ollama принимается только по локальному адресу.
 
-Контракт команд публикации: [`contracts/cli.md`](../specs/002-instagram-publishing/contracts/cli.md).
+Контракт команд публикации: [`contracts/cli.md`](specs/002-instagram-publishing/contracts/cli.md).
 Код выхода 5: публиковать нельзя (аккаунт не подключён, доступ истёк, нет права).
 Лог проходов: `<data_dir>/publish.log`, отметка последнего прохода `<data_dir>/publish.last`.
-Контракт окна: [`contracts/gui-api.md`](../specs/003-desktop-gui/contracts/gui-api.md),
-экраны: [`contracts/screens.md`](../specs/003-desktop-gui/contracts/screens.md).
+Контракт окна: [`contracts/gui-api.md`](specs/003-desktop-gui/contracts/gui-api.md),
+экраны: [`contracts/screens.md`](specs/003-desktop-gui/contracts/screens.md).
 
 ## CI/CD
 
@@ -385,14 +385,14 @@ Ollama, уведомления). Ollama принимается только по
 вручную: `uv run pytest -m models -s`, боевая публикация в Instagram тоже только вручную
 (`-m instagram`). Smoke окна в браузере (`-m gui`) требует node с Playwright и запускается
 вручную или в облачной сессии. Зелёный CI обязателен перед merge
-(конституция, принцип VI). Релизов и деплоя нет: приложение ставится на ПК из git.
+([конституция](constitution.md), принцип VI). Релизов и деплоя нет: приложение ставится на ПК из git.
 
 ## Приложение для ПК (фича 003)
 
 Окно ReelsClipper поверх того же ядра: pywebview (нативное окно Cocoa с системным
 WKWebView), интерфейс на HTML/CSS/JS без сборки в `src/reelsclipper/gui/static/`. Решения:
-[`research.md`](../specs/003-desktop-gui/research.md), план:
-[`plan.md`](../specs/003-desktop-gui/plan.md).
+[`research.md`](specs/003-desktop-gui/research.md), план:
+[`plan.md`](specs/003-desktop-gui/plan.md).
 
 ```
 ReelsClipper.app (~/Applications, скрипт запускает .venv проекта)

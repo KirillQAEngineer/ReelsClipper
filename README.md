@@ -2,13 +2,13 @@
 
 Автоматическая нарезка Reels (9:16) из длинных роликов по ссылке.
 
-Статус: фича 001 реализована. Работает `reelsclipper run <ссылка>`: 5–10 клипов 9:16 с новыми метаданными и отчётом, автоматически или с ручным выбором моментов (`--pick`). После сбоя та же команда продолжает с незавершённого этапа. Приёмка на ПК владельца пройдена ([`acceptance.md`](specs/001-link-to-clips/checklists/acceptance.md)).
+Статус: фичи 001–003 приняты, 004 и 005 в `main` и ждут приёмки на Mac. Фича 001: работает `reelsclipper run <ссылка>`: 5–10 клипов 9:16 с новыми метаданными и отчётом, автоматически или с ручным выбором моментов (`--pick`). После сбоя та же команда продолжает с незавершённого этапа. Приёмка на ПК владельца пройдена ([`acceptance.md`](docs/specs/001-link-to-clips/checklists/acceptance.md)).
 
 Используй только ролики, на которые у тебя есть права.
 
 ## Принципы (кратко)
 
-Полный текст: [`.specify/memory/constitution.md`](.specify/memory/constitution.md), версия 1.0.0.
+Полный текст: [`docs/constitution.md`](docs/constitution.md), версия 3.0.0. Она главнее любого скилла и ADR.
 
 1. Сквозной автоматический конвейер: ссылка → загрузка → транскрипция → выбор моментов → нарезка 9:16 → замена метаданных → публикация → уведомление. Этапы независимые и перезапускаемые.
 2. Локальный запуск на ПК владельца, бесплатно по умолчанию. Вирусные моменты ищутся только локально (Whisper, эвристики, локальная LLM), без облачных AI-сервисов. Публикация по расписанию работает, пока ПК включён; пропущенные публикации догоняются при запуске.
@@ -22,11 +22,11 @@
 
 | № | Фича | Статус | Спека |
 |---|---|---|---|
-| 001 | От ссылки до готовых клипов: загрузка, поиск моментов, 5–10 клипов 9:16, замена метаданных, отчёт | готова, принята | [`spec.md`](specs/001-link-to-clips/spec.md), [`plan.md`](specs/001-link-to-clips/plan.md), [`tasks.md`](specs/001-link-to-clips/tasks.md), [`quickstart.md`](specs/001-link-to-clips/quickstart.md) |
-| 002 | Публикация Reels в Instagram по расписанию: вшитые субтитры, обложка с заголовком, описание, очередь и догон пропущенного | готова, принята 01.12.2026 | [`spec.md`](specs/002-instagram-publishing/spec.md), [`plan.md`](specs/002-instagram-publishing/plan.md), [`tasks.md`](specs/002-instagram-publishing/tasks.md), [`quickstart.md`](specs/002-instagram-publishing/quickstart.md) |
-| 003 | Минималистичное приложение для Mac: окно с задачами, клипами, подготовкой, очередью публикаций, входом в Instagram и настройками | готова, принята 01.12.2026 | [`spec.md`](specs/003-desktop-gui/spec.md), [`plan.md`](specs/003-desktop-gui/plan.md), [`tasks.md`](specs/003-desktop-gui/tasks.md), [`quickstart.md`](specs/003-desktop-gui/quickstart.md) |
-| 004 | Шаблоны публикаций по аккаунтам: формула описания и заголовка, стиль обложки, полный предпросмотр, автозаполнение новых нарезок; выбор клипов для очереди, варианты обложки, постеры фильмов | реализовано (US1–US8); приёмка на Mac впереди | [`spec.md`](specs/004-publication-templates/spec.md), [`plan.md`](specs/004-publication-templates/plan.md), [`tasks.md`](specs/004-publication-templates/tasks.md) |
-| 005 | Редактирование Reels (обрезка, баннеры), скачивание, свой ролик, несколько аккаунтов Instagram, расписание по дням недели и числам | в работе: всё сделано (US1–US6, Polish), осталась приёмка на Mac | [`spec.md`](specs/005-reel-editing-accounts/spec.md), [`plan.md`](specs/005-reel-editing-accounts/plan.md), [`tasks.md`](specs/005-reel-editing-accounts/tasks.md) |
+| 001 | От ссылки до готовых клипов: загрузка, поиск моментов, 5–10 клипов 9:16, замена метаданных, отчёт | готова, принята | [`spec.md`](docs/specs/001-link-to-clips/spec.md), [`plan.md`](docs/specs/001-link-to-clips/plan.md), [`tasks.md`](docs/specs/001-link-to-clips/tasks.md), [`quickstart.md`](docs/specs/001-link-to-clips/quickstart.md) |
+| 002 | Публикация Reels в Instagram по расписанию: вшитые субтитры, обложка с заголовком, описание, очередь и догон пропущенного | готова, принята 01.12.2026 | [`spec.md`](docs/specs/002-instagram-publishing/spec.md), [`plan.md`](docs/specs/002-instagram-publishing/plan.md), [`tasks.md`](docs/specs/002-instagram-publishing/tasks.md), [`quickstart.md`](docs/specs/002-instagram-publishing/quickstart.md) |
+| 003 | Минималистичное приложение для Mac: окно с задачами, клипами, подготовкой, очередью публикаций, входом в Instagram и настройками | готова, принята 01.12.2026 | [`spec.md`](docs/specs/003-desktop-gui/spec.md), [`plan.md`](docs/specs/003-desktop-gui/plan.md), [`tasks.md`](docs/specs/003-desktop-gui/tasks.md), [`quickstart.md`](docs/specs/003-desktop-gui/quickstart.md) |
+| 004 | Шаблоны публикаций по аккаунтам: формула описания и заголовка, стиль обложки, полный предпросмотр, автозаполнение новых нарезок; выбор клипов для очереди, варианты обложки, постеры фильмов | реализовано (US1–US8); приёмка на Mac впереди | [`spec.md`](docs/specs/004-publication-templates/spec.md), [`plan.md`](docs/specs/004-publication-templates/plan.md), [`tasks.md`](docs/specs/004-publication-templates/tasks.md) |
+| 005 | Редактирование Reels (обрезка, баннеры), скачивание, свой ролик, несколько аккаунтов Instagram, расписание по дням недели и числам | в работе: всё сделано (US1–US6, Polish), осталась приёмка на Mac | [`spec.md`](docs/specs/005-reel-editing-accounts/spec.md), [`plan.md`](docs/specs/005-reel-editing-accounts/plan.md), [`tasks.md`](docs/specs/005-reel-editing-accounts/tasks.md) |
 
 Архитектура, папка задачи, способы взаимодействия и CI/CD: [`docs/architecture.md`](docs/architecture.md).
 
@@ -36,9 +36,11 @@ Python 3.12 + uv, yt-dlp, ffmpeg, faster-whisper (`small`), Ollama с `qwen2.5:3
 
 ## Как ведётся разработка
 
-Spec Kit: `/speckit-specify` → `/speckit-plan` → `/speckit-tasks` → `/speckit-implement`. Любое изменение в `main` только через issue → ветка → PR → review → merge.
+Новая работа: `/grill-me` → `/to-spec` → `/to-tickets` → `/implement` (skills Мэтта Покока). Спека и задачи живут в GitHub Issues: каждый тикет отдельный issue, ветка и PR. Любое изменение в `main` только через issue → ветка → PR → review → merge.
 
-Цепочка SDLC (конституция 2.0.0): разработка → тесты (`test-runner`) → критика и ревью по спеке и конституции (`code-reviewer`) → документация (`docs-sync`) → merge. Отдельных агентов деплоя и уведомлений нет: приложение ставится из git, а уведомления о ходе работы присылает сам Claude.
+Прошлая работа: сначала `HANDOFF.md` (файлы проекта Claude), затем индекс фич [`docs/specs/README.md`](docs/specs/README.md) и глоссарий [`GLOSSARY.md`](GLOSSARY.md). Фичи 001–005 сделаны по Spec Kit и лежат архивом только для чтения в `docs/specs/`.
+
+Цепочка SDLC (конституция 3.0.0): разработка → тесты (`test-runner`) → критика и ревью по спеке и конституции (`code-reviewer`) → документация (`docs-sync`) → merge. Отдельных агентов деплоя и уведомлений нет: приложение ставится из git, а уведомления о ходе работы присылает сам Claude.
 
 Каждый этап заканчивается handoff: тред сохраняет контекст и следующие задачи в `HANDOFF.md` (файлы проекта Claude) и останавливается, следующий этап начинает новый тред с `/handoff`.
 
@@ -46,7 +48,7 @@ Spec Kit: `/speckit-specify` → `/speckit-plan` → `/speckit-tasks` → `/spec
 
 | Инструмент | Зачем | Где |
 |---|---|---|
-| [Spec Kit](https://github.com/github/spec-kit) v1.4.5 | Spec-driven разработка с Claude Code | `.specify/`, `.claude/skills/speckit-*` |
+| [skills Мэтта Покока](https://github.com/mattpocock/skills) (коммит fe3b143, только нужные, адаптированы) | Интервью, спека и тикеты в GitHub Issues, реализация, триаж, отладка | `.claude/skills/{grill-me,grilling,grill-with-docs,domain-modeling,to-spec,to-tickets,implement,triage,diagnosing-bugs,setup-matt-pocock-skills}`, `docs/agents/` |
 | [graphify](https://github.com/Graphify-Labs/graphify) 0.9.123 | Граф знаний по коду для Claude | `.claude/skills/graphify`, `.claude/settings.json` |
 | Агенты Claude Code | test-runner (тесты, краткий итог), ci-optimizer (ускорение CI без потери качества), code-reviewer (критик и ревьюер по конституции), docs-sync (документация в PR) | `.claude/agents/` |
 
@@ -216,10 +218,9 @@ uv run pytest -m gui          # smoke окна в браузере, нужен n
 С настоящими моделями (нужен запущенный Ollama; модели Whisper и YuNet скачаются в кэш):
 `uv run pytest -m models -s`, свой ролик с речью через `REELSCLIPPER_TEST_VIDEO=/путь.mp4`.
 
-Инструменты Spec Kit и graphify:
+graphify:
 
 ```bash
-uv tool install specify-cli --from git+https://github.com/github/spec-kit.git@v1.4.5
 uv tool install graphifyy==0.9.123   # даёт команду graphify
 graphify update .                    # построить граф в graphify-out/
 ```
@@ -228,9 +229,8 @@ graphify update .                    # построить граф в graphify-o
 
 ```
 .claude/            скиллы, хуки и агенты Claude Code (agents/: test-runner, ci-optimizer, code-reviewer, docs-sync)
-.specify/           шаблоны, скрипты Spec Kit
-.specify/memory/constitution.md   конституция проекта
 CLAUDE.md           правила для агента
+GLOSSARY.md         глоссарий терминов проекта
 .github/workflows/ci.yml          CI: lint, 4 параллельных шарда pytest, общее покрытие core/ (docs/ci.md)
 pyproject.toml, uv.lock           пакет reelsclipper и зависимости
 .env.example        все настройки REELSCLIPPER_* с комментариями
@@ -238,6 +238,10 @@ src/reelsclipper/   код приложения (см. docs/architecture.md); gu
 scripts/            иконка приложения, замер нагрузки окна, деление тестов на шарды CI
 tests/              unit, contract, integration; фикстуры ffmpeg и фейки
 docs/               архитектура, взаимодействие, CI/CD (ci.md)
-specs/NNN-<фича>/   спецификации фич: spec.md, plan.md, research.md, data-model.md,
-                    contracts/, quickstart.md, checklists/, tasks.md
+docs/constitution.md   конституция проекта (3.0.0)
+docs/adr/           решения (ADR-0001 ссылается на конституцию)
+docs/agents/        настройки skills: трекер, лейблы триажа, доменные документы
+docs/specs/         архив фич 001–005 (только чтение), индекс README.md; в папке фичи
+                    spec.md, plan.md, research.md, data-model.md, contracts/, quickstart.md,
+                    checklists/, tasks.md
 ```
