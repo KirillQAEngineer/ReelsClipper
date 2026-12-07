@@ -59,7 +59,7 @@ def test_migration_v3_to_v4(tmp_path: Path) -> None:
         assert job.account_key == "ig:42" and job.kind == JobKind.LINK
         assert s.current_account_key() == "ig:1784"
     conn = sqlite3.connect(db)
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION == 5
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION == 6
     tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     assert {"ig_accounts", "banners"} <= tables and "ig_account" not in tables
     cols = {r[1] for r in conn.execute("PRAGMA table_info(publications)")}

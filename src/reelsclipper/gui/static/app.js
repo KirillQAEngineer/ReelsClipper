@@ -168,6 +168,7 @@ function route() {
   if (name === "queue") return viewQueue();
   if (name === "ig" && parts[1]) return viewAccount(Number(parts[1]));
   if (name === "ig") return viewIg();
+  if (name === "analytics") return viewAnalytics(Number(parts[1]) || null);
   if (name === "templates") return viewTemplates(parts[1]);
   if (name === "settings") return viewSettings();
   return viewJobs();
@@ -1788,6 +1789,58 @@ async function viewAccount(id, refresh = false) {
       </tbody></table>` : `<div class="card muted">Приложение ещё не публиковало Reels в этот аккаунт.</div>`}`);
   const btn = document.getElementById("acc-refresh");
   btn.onclick = () => { btn.disabled = true; btn.textContent = "Обновляю…"; viewAccount(id, true); };
+}
+
+// --- Аналитика (#115) -----------------------------------------------------------------
+
+async function viewAnalytics(accountId, refresh = false) {
+  if (!refresh) render(`<h1>Аналитика</h1><div class="card muted">Загружаю каналы…</div>`);
+  let d;
+  try {
+    d = await api(`/api/analytics${accountId ? `?account=${accountId}${refresh ? "&refresh=1" : ""}` : refresh ? "?refresh=1" : ""}`);
+  } catch (e) { return render(`<h1>Аналитика</h1><div class="alert bad"><span class="msg">${h(e.message)}</span></div>`); }
+  if (current.name !== "analytics") return;
+  if (!d.accounts.length) {
+    return render(`<h1>Аналитика</h1><div class="card muted">Сначала подключи аккаунт в разделе <a href="#/ig">Instagram</a>.</div>`);
+  }
+  const statusText = { ok: "ок", unavailable: "недоступен", new: "ещё не загружен", error: "ошибка" };
+  const slides = d.viral.map((v) => `<article class="slide">
+      <a href="${/^https:\/\//.test(v.permalink) ? h(v.permalink) : "#"}" target="_blank" rel="noreferrer" class="slide-thumb" style="background-image:url('${/^https:\/\//.test(v.thumb) ? h(v.thumb) : ""}')"><span class="slide-x">${h(String(v.times).replace(".", ","))}× медианы</span></a>
+      <div class="slide-body"><b>@${h(v.channel)}</b>
+        <div class="small muted">${h(v.caption)}</div>
+        <div class="slide-stats small"><span>${fmtNum(v.likes)} лайков</span><span>${fmtNum(v.comments)} комментариев</span><span>${v.views == null ? "просмотры: нет данных" : `${fmtNum(v.views)} просмотров`}</span></div></div></article>`).join("");
+  render(`<div class="row"><h1 style="margin:0">Аналитика</h1><span class="spacer"></span>
+      <select id="an-acc">${d.accounts.map((a) => `<option value="${a.id}" ${a.id === d.account_id ? "selected" : ""}>@${h(a.username)}</option>`).join("")}</select>
+      <button class="btn" id="an-refresh">Обновить</button></div>
+    ${d.problem ? `<div class="alert bad"><span class="msg">${h(d.problem)}</span></div>` : ""}
+    <h2>Залетевшие ролики</h2>
+    <div class="small muted" style="margin-bottom:8px">Топ-10 по каналам аккаунта: ${h(d.rule)}.${d.updated_at ? ` Данные от ${h(fmtWhen(d.updated_at))}, обновляются раз в сутки.` : ""}</div>
+    ${slides ? `<div class="carousel-wrap"><button class="btn small car-btn" data-dir="-1" aria-label="Назад">←</button><div class="carousel" id="carousel">${slides}</div><button class="btn small car-btn" data-dir="1" aria-label="Вперёд">→</button></div>`
+      : `<div class="card muted">${d.channels.length ? "Залетевших роликов пока нет." : "Добавь каналы ниже: тут появятся ролики, которые зашли лучше обычного."}</div>`}
+    <h2>Каналы аккаунта</h2>
+    ${d.channels.length ? `<table class="plan"><thead><tr><th>Канал</th><th>Статус</th><th>Видео</th><th>Медиана лайков</th><th></th></tr></thead><tbody>
+      ${d.channels.map((c) => `<tr data-cid="${c.id}"><td><b>@${h(c.username)}</b></td>
+        <td class="small">${h(statusText[c.status] || c.status)}${c.error ? `<div class="muted">${h(c.error)}</div>` : ""}</td>
+        <td class="small">${c.videos}</td><td class="small">${c.videos ? fmtNum(Math.round(c.median)) : "—"}</td>
+        <td class="actions"><button class="btn small link danger" data-del="${c.id}">Убрать</button></td></tr>`).join("")}</tbody></table>` : ""}
+    <form id="an-add" class="row" style="margin-top:12px" autocomplete="off"><input type="text" name="username" placeholder="@канал" spellcheck="false" style="max-width:260px"><button class="btn primary">Добавить канал</button><span class="field-error" id="an-err"></span></form>
+    <div class="small muted" style="margin-top:8px">Подписки Instagram через API не отдаёт, поэтому каналы вводятся вручную. Чужую статистику Instagram показывает только для Business и Creator-каналов, нужен ключ Facebook Login (EAA…).</div>`);
+  document.getElementById("an-acc").onchange = (ev) => { location.hash = `#/analytics/${ev.target.value}`; };
+  const btn = document.getElementById("an-refresh");
+  btn.onclick = () => { btn.disabled = true; btn.textContent = "Обновляю…"; viewAnalytics(d.account_id, true); };
+  const car = document.getElementById("carousel");
+  document.querySelectorAll(".car-btn").forEach((b) => { b.onclick = () => car.scrollBy({ left: Number(b.dataset.dir) * 300, behavior: "smooth" }); });
+  document.querySelectorAll("[data-del]").forEach((b) => {
+    b.onclick = () => api(`/api/analytics/channels/${b.dataset.del}`, { method: "DELETE" }).then(() => viewAnalytics(d.account_id)).catch(fail);
+  });
+  document.getElementById("an-add").onsubmit = async (ev) => {
+    ev.preventDefault();
+    const input = ev.target.elements.username;
+    try {
+      await api("/api/analytics/channels", { method: "POST", body: { account_id: d.account_id, username: input.value } });
+      viewAnalytics(d.account_id);
+    } catch (e) { document.getElementById("an-err").textContent = e.message; }
+  };
 }
 
 function guide() {

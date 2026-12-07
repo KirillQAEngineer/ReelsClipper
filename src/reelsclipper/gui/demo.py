@@ -18,7 +18,7 @@ import sys
 import tempfile
 import zlib
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -147,6 +147,32 @@ class _Instagram:
         return {"likes": 800 + seed * 37 % 4000, "comments": 12 + seed % 90, "views": None}
 
 
+def _analytics_demo(store: Store, now: datetime) -> None:
+    """«Аналитика» (#115): два канала с сохранёнными роликами, без сети."""
+    account = store.get_account()
+    if account is None or account.id is None:
+        return
+    for name, base, spike in (("cinema.daily", 220, 1900), ("kino.moments", 90, 640)):
+        cid = store.add_channel(account.id, name)
+        media = [
+            {
+                "id": f"{name}-{i}",
+                "permalink": f"https://www.instagram.com/reel/{name}{i}/",
+                "thumb": "",
+                "caption": f"Сцена {i + 1}: момент, после которого фильм уже не забыть",
+                "timestamp": (now - timedelta(days=i + 1)).strftime("%Y-%m-%dT%H:%M:%S+0000"),
+                "video": True,
+                "likes": spike if i in (2, 9) else base + i * 7,
+                "comments": 20 + i * 3,
+                "views": None if i % 2 else (base + i) * 40,
+            }
+            for i in range(25)
+        ]
+        store.save_channel(cid, "ok", None, media, now)
+    cid = store.add_channel(account.id, "private.account")
+    store.save_channel(cid, "unavailable", "Unable to find the requested user", [], now)
+
+
 def _video(path: Path, duration: float) -> None:
     ffmpeg = shutil.which("ffmpeg")
     if ffmpeg is None:
@@ -262,6 +288,7 @@ def build(root: Path) -> Settings:
             )
             # Окно аккаунта (#114): ключа в демо нет, статистика уже сохранена.
             store.save_media_stats({"1": {"likes": 1840, "comments": 63, "views": 21500}}, now)
+            _analytics_demo(store, now)
         if len(pubs) > 1:
             store.update_publication(
                 pubs[1].id,

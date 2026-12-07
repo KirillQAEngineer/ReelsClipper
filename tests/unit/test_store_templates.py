@@ -51,7 +51,7 @@ def test_migration_v2_to_v3(tmp_path: Path) -> None:
         assert job.template_id is None
         assert s.list_templates("ig:1784") == []  # «Стандартный» создаёт сервис лениво
     conn = sqlite3.connect(db)
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION == 5
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION == 6
     conn.close()
     Store(db).close()
 

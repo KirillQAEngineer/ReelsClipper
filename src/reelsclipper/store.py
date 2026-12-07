@@ -116,6 +116,27 @@ CREATE TABLE IF NOT EXISTS templates (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS templates_one_default
     ON templates(account_key) WHERE is_default = 1;
+CREATE TABLE IF NOT EXISTS analytics_channels (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id  INTEGER NOT NULL REFERENCES ig_accounts(id) ON DELETE CASCADE,
+    username    TEXT NOT NULL,
+    status      TEXT NOT NULL DEFAULT 'new',
+    error       TEXT,
+    updated_at  TEXT,
+    UNIQUE (account_id, username)
+);
+CREATE TABLE IF NOT EXISTS channel_media (
+    channel_id  INTEGER NOT NULL REFERENCES analytics_channels(id) ON DELETE CASCADE,
+    media_id    TEXT NOT NULL,
+    permalink   TEXT NOT NULL,
+    thumb       TEXT NOT NULL,
+    caption     TEXT NOT NULL,
+    posted_at   TEXT,
+    likes       INTEGER,
+    comments    INTEGER,
+    views       INTEGER,
+    PRIMARY KEY (channel_id, media_id)
+);
 CREATE TABLE IF NOT EXISTS media_stats (
     media_id    TEXT PRIMARY KEY,
     likes       INTEGER,
@@ -138,8 +159,9 @@ PUBLICATION_COLUMNS_V4 = (
 # Версия схемы (PRAGMA user_version): 1 = фича 001, 2 = фича 002 (этап prepare, публикации),
 # 3 = фича 004 (шаблоны, аккаунт и шаблон задачи), 4 = фича 005 (несколько аккаунтов,
 # баннеры, аккаунт и точное время у публикации, вид задачи), 5 = окно аккаунта (#114:
-# статистика опубликованных Reels ``media_stats``).
-SCHEMA_VERSION = 5
+# статистика опубликованных Reels ``media_stats``), 6 = «Аналитика» (#115: каналы
+# ``analytics_channels`` и их ролики ``channel_media``).
+SCHEMA_VERSION = 6
 INFLIGHT = (
     PublicationStatus.UPLOADING,
     PublicationStatus.PROCESSING,
@@ -212,6 +234,14 @@ class BannerConflict(StoreError):
 
 class AccountNotFound(StoreError):
     pass
+
+
+class ChannelNotFound(StoreError):
+    pass
+
+
+class ChannelConflict(StoreError):
+    """Канал уже в списке этого аккаунта."""
 
 
 def new_job_id(now: datetime | None = None) -> str:
@@ -1015,6 +1045,86 @@ class Store:
                     for mid, v in stats.items()
                 ],
             )
+
+    # --- «Аналитика»: каналы и их ролики (#115) ---------------------------------------
+
+    def list_channels(self, account_id: int) -> list[dict[str, Any]]:
+        rows = self._conn.execute(
+            "SELECT * FROM analytics_channels WHERE account_id = ? ORDER BY id", (account_id,)
+        ).fetchall()
+        return [
+            {
+                "id": r["id"],
+                "account_id": r["account_id"],
+                "username": r["username"],
+                "status": r["status"],
+                "error": r["error"],
+                "updated_at": datetime.fromisoformat(r["updated_at"]) if r["updated_at"] else None,
+            }
+            for r in rows
+        ]
+
+    def add_channel(self, account_id: int, username: str) -> int:
+        try:
+            with self._tx() as c:
+                cur = c.execute(
+                    "INSERT INTO analytics_channels (account_id, username) VALUES (?, ?)",
+                    (account_id, username),
+                )
+                return int(cur.lastrowid or 0)
+        except sqlite3.IntegrityError:
+            raise ChannelConflict(f"@{username} уже в списке") from None
+
+    def delete_channel(self, channel_id: int) -> None:
+        with self._tx() as c:
+            if (
+                c.execute("DELETE FROM analytics_channels WHERE id = ?", (channel_id,)).rowcount
+                == 0
+            ):
+                raise ChannelNotFound(f"Канал не найден: {channel_id}")
+
+    def save_channel(
+        self,
+        channel_id: int,
+        status: str,
+        error: str | None,
+        media: list[dict[str, Any]] | None,
+        now: datetime,
+    ) -> None:
+        """Итог обновления канала. ``media`` ``None`` оставляет прежние ролики."""
+        with self._tx() as c:
+            c.execute(
+                "UPDATE analytics_channels SET status = ?, error = ?, updated_at = ? WHERE id = ?",
+                (status, error, _dt(now), channel_id),
+            )
+            if media is not None:
+                c.execute("DELETE FROM channel_media WHERE channel_id = ?", (channel_id,))
+                c.executemany(
+                    "INSERT OR REPLACE INTO channel_media (channel_id, media_id, permalink,"
+                    " thumb, caption, posted_at, likes, comments, views)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    [
+                        (
+                            channel_id,
+                            m["id"],
+                            m["permalink"],
+                            m["thumb"],
+                            m["caption"][:300],
+                            m["timestamp"] or None,
+                            m["likes"],
+                            m["comments"],
+                            m["views"],
+                        )
+                        for m in media
+                    ],
+                )
+
+    def channel_media(self, channel_id: int) -> list[dict[str, Any]]:
+        rows = self._conn.execute(
+            "SELECT * FROM channel_media WHERE channel_id = ? ORDER BY posted_at DESC",
+            (channel_id,),
+        ).fetchall()
+        return [dict(r) for r in rows]
 
     def _row(self, sql: str, *params: object) -> sqlite3.Row | None:
         row: sqlite3.Row | None = self._conn.execute(sql, params).fetchone()

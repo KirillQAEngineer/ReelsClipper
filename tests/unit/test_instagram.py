@@ -352,3 +352,53 @@ def test_media_stats_bad_token_and_network_still_fail() -> None:
     down = httpx.Response(503, json={"error": {"message": "down", "code": 2}})
     with pytest.raises(IgTransientError):
         _client(_stats_handler(down)).media_stats("m1")
+
+
+# --- Business Discovery (#115) -------------------------------------------------------------
+
+
+def test_business_discovery_parses_media_and_needs_facebook_token() -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if request.url.path.endswith("/me"):
+            return httpx.Response(200, json={"id": UID})
+        return httpx.Response(
+            200,
+            json={
+                "business_discovery": {
+                    "media": {
+                        "data": [
+                            {
+                                "id": "1",
+                                "permalink": "https://www.instagram.com/reel/a/",
+                                "thumbnail_url": "https://cdn/t.jpg",
+                                "media_type": "VIDEO",
+                                "media_product_type": "REELS",
+                                "like_count": 40,
+                                "comments_count": 3,
+                                "view_count": 900,
+                            },
+                            {"id": "2", "media_type": "IMAGE", "like_count": 5},
+                        ]
+                    },
+                    "id": "99",
+                },
+                "id": UID,
+            },
+        )
+
+    client = InstagramClient(
+        "EAAfacebookToken1234567890", transport=httpx.MockTransport(handler), user_id=UID
+    )
+    rows = client.business_discovery("some.channel", 50)
+    assert [(r["id"], r["video"], r["likes"], r["views"]) for r in rows] == [
+        ("1", True, 40, 900),
+        ("2", False, 5, None),
+    ]
+    req = seen[-1]
+    assert req.url.host == "graph.facebook.com" and req.url.path.endswith(f"/{UID}")
+    assert "business_discovery.username(some.channel)" in req.url.params["fields"]
+    with pytest.raises(IgError, match="Facebook Login"):
+        _client(handler).business_discovery("x")

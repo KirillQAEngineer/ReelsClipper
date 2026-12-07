@@ -335,6 +335,48 @@ class InstagramClient:
         stats["views"] = _metric(insights, "views")
         return stats
 
+    def business_discovery(self, username: str, limit: int = 50) -> list[dict[str, Any]]:
+        """Последние медиа чужого Business/Creator-аккаунта (#115, Business Discovery).
+
+        Работает только с ключом Facebook Login (EAA…): ``IgError`` с кодом ``None`` и
+        пояснением для ключа Instagram Login. Не найден или не профессиональный аккаунт
+        даёт ``IgError`` (код 110 или 100). Возвращает ``id``, ``permalink``, ``thumb``,
+        ``caption``, ``timestamp``, ``video`` (Reel или видео), ``likes``, ``comments``,
+        ``views`` (``None``, если API не отдал).
+        """
+        if not self.facebook:
+            raise IgError("Business Discovery работает только с ключом Facebook Login (EAA…)")
+        fields = (
+            "id,permalink,thumbnail_url,media_url,caption,timestamp,media_type,"
+            "media_product_type,like_count,comments_count,view_count"
+        )
+        data = self._get(
+            self._uid(),
+            fields=f"business_discovery.username({username}){{media.limit({limit}){{{fields}}}}}",
+        )
+        box = data.get("business_discovery")
+        media = box.get("media") if isinstance(box, dict) else None
+        rows = media.get("data") if isinstance(media, dict) else None
+        out: list[dict[str, Any]] = []
+        for r in rows if isinstance(rows, list) else []:
+            if not isinstance(r, dict) or not r.get("id"):
+                continue
+            out.append(
+                {
+                    "id": str(r["id"]),
+                    "permalink": str(r.get("permalink") or ""),
+                    "thumb": str(r.get("thumbnail_url") or r.get("media_url") or ""),
+                    "caption": str(r.get("caption") or ""),
+                    "timestamp": str(r.get("timestamp") or ""),
+                    "video": r.get("media_type") == "VIDEO"
+                    or r.get("media_product_type") == "REELS",
+                    "likes": _int(r.get("like_count")),
+                    "comments": _int(r.get("comments_count")),
+                    "views": _int(r.get("view_count")),
+                }
+            )
+        return out
+
 
 def _int(value: Any) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) else None
