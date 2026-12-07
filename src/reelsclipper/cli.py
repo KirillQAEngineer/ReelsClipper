@@ -65,6 +65,7 @@ app = typer.Typer(
     help="Нарезка Reels 9:16 из длинного ролика по ссылке, локально на ПК.",
     no_args_is_help=True,
     add_completion=False,
+    pretty_exceptions_show_locals=False,
 )
 
 EXIT_OK = 0
@@ -830,6 +831,8 @@ def doctor() -> None:
 ig_app = typer.Typer(help="Аккаунт Instagram для публикации.", no_args_is_help=True)
 queue_app = typer.Typer(help="Очередь публикаций Reels.", invoke_without_command=True)
 app.add_typer(ig_app, name="ig")
+tg_app = typer.Typer(help="Кросспостинг в Telegram-канал.", no_args_is_help=True)
+app.add_typer(tg_app, name="tg")
 app.add_typer(queue_app, name="queue")
 
 
@@ -983,6 +986,149 @@ def ig_stories(
     with Store(settings.db_path) as store:
         accounts.set_stories(store, account.id, state == "on")
     typer.echo(f"Автосторис @{account.username}: {'включены' if state == 'on' else 'выключены'}")
+
+
+def _tg_client(settings: Settings) -> Any:
+    from reelsclipper import telegram
+    from reelsclipper.adapters.telegram import TelegramError
+
+    try:
+        return telegram.make_client(settings)
+    except TelegramError as exc:
+        _fail(str(exc), EXIT_ARGS)
+
+
+@tg_app.command("login")
+def tg_login(
+    remove: bool = typer.Option(False, "--remove", help="Удалить сохранённый токен."),
+) -> None:
+    """Токен бота от @BotFather, скрытым вводом; хранится в системном хранилище секретов."""
+    from reelsclipper.adapters.telegram import TelegramClient, TelegramError
+    from reelsclipper.secrets import delete_tg_token, set_tg_token
+
+    if remove:
+        delete_tg_token()
+        typer.echo("Токен бота удалён.")
+        return
+    token = typer.prompt("Токен бота Telegram", hide_input=True).strip()
+    try:
+        with TelegramClient(token) as client:
+            bot = client.me()
+    except TelegramError as exc:
+        _fail(str(exc), EXIT_ARGS)
+    if set_tg_token(token):
+        typer.echo(f"Бот @{bot.username} проверен, токен сохранён в системном хранилище.")
+    else:
+        typer.echo(
+            f"Бот @{bot.username} подошёл, но системного хранилища нет: добавь токен в .env "
+            "как REELSCLIPPER_TG_BOT_TOKEN"
+        )
+
+
+@tg_app.command("status")
+def tg_status() -> None:
+    """Бот и каналы аккаунтов."""
+    from reelsclipper.adapters.telegram import TelegramError
+
+    settings = _settings()
+    client = _tg_client(settings)
+    try:
+        with client:
+            bot = client.me()
+    except TelegramError as exc:
+        _fail(str(exc), EXIT_PUBLISH)
+    typer.echo(f"Бот: @{bot.username}")
+    rows = []
+    if settings.db_path.exists():
+        with Store(settings.db_path) as store:
+            rows = store.list_accounts()
+    for a in rows:
+        typer.echo(f"@{a.username}: {a.tg_chat_title or 'канал не привязан'}")
+    if not rows:
+        typer.echo("Аккаунтов нет: reelsclipper ig login")
+
+
+@tg_app.command("channels")
+def tg_channels() -> None:
+    """Каналы, где бота недавно сделали админом (Telegram помнит это 24 часа)."""
+    from reelsclipper.adapters.telegram import TelegramError
+
+    client = _tg_client(_settings())
+    try:
+        with client:
+            found = client.channels()
+    except TelegramError as exc:
+        _fail(str(exc), EXIT_PUBLISH)
+    if not found:
+        typer.echo(
+            "Новых каналов нет. Добавь бота админом канала и повтори, "
+            "или укажи канал напрямую: reelsclipper tg link @имя_канала"
+        )
+        return
+    for c in found:
+        typer.echo(f"{c.chat_id:<16}{c.label}")
+
+
+@tg_app.command("link")
+def tg_link(
+    channel: str = typer.Argument(..., metavar="@канал|id"),
+    ref: str | None = typer.Argument(None, metavar="[@аккаунт|id]", help="Без него основной."),
+) -> None:
+    """Привязать канал к аккаунту Instagram: его новые Reels пойдут и в канал."""
+    from reelsclipper import telegram
+    from reelsclipper.adapters.telegram import TelegramError
+
+    settings = _settings()
+    account = _account_ref(settings, ref)
+    if account is None:
+        _fail("Аккаунтов нет: reelsclipper ig login", EXIT_ARGS)
+    client = _tg_client(settings)
+    try:
+        with client, Store(settings.db_path) as store:
+            found = telegram.link(store, client, account, channel)
+    except TelegramError as exc:
+        _fail(str(exc), EXIT_ARGS)
+    typer.echo(
+        f"@{account.username} → канал {found.label}. "
+        "В канал пойдут только Reels, вышедшие после этого."
+    )
+
+
+@tg_app.command("unlink")
+def tg_unlink(
+    ref: str | None = typer.Argument(None, metavar="[@аккаунт|id]", help="Без него основной."),
+) -> None:
+    """Отвязать канал от аккаунта."""
+    from reelsclipper import telegram
+
+    settings = _settings()
+    account = _account_ref(settings, ref)
+    if account is None:
+        _fail("Аккаунтов нет: reelsclipper ig login", EXIT_ARGS)
+    with Store(settings.db_path) as store:
+        had = telegram.unlink(store, account)
+    typer.echo("Канал отвязан." if had else "У аккаунта не было канала.")
+
+
+@tg_app.command("test")
+def tg_test(
+    ref: str | None = typer.Argument(None, metavar="[@аккаунт|id]", help="Без него основной."),
+) -> None:
+    """Отправить тестовое сообщение в канал аккаунта."""
+    from reelsclipper import telegram
+    from reelsclipper.adapters.telegram import TelegramError
+
+    settings = _settings()
+    account = _account_ref(settings, ref)
+    if account is None:
+        _fail("Аккаунтов нет: reelsclipper ig login", EXIT_ARGS)
+    client = _tg_client(settings)
+    try:
+        with client:
+            telegram.send_test(client, account)
+    except TelegramError as exc:
+        _fail(str(exc), EXIT_ARGS)
+    typer.echo(f"Тестовое сообщение отправлено в {account.tg_chat_title}.")
 
 
 @ig_app.command("logout")

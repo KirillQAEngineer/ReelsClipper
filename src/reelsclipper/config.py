@@ -105,6 +105,8 @@ class Settings(BaseSettings):
     ig_access_token: SecretStr | None = None
     # Ключ TMDB для постеров фильмов (фича 004); обычно лежит в keyring, не здесь.
     tmdb_token: SecretStr | None = None
+    # Токен бота Telegram для кросспостинга (#109); обычно лежит в keyring, не здесь.
+    tg_bot_token: SecretStr | None = None
     # Пресет x264 при вшивании субтитров: medium по умолчанию, быстрее = крупнее файл.
     reel_preset: Literal["ultrafast", "veryfast", "faster", "fast", "medium", "slow"] = "medium"
 
@@ -171,7 +173,7 @@ class Settings(BaseSettings):
                 out.append(tag)
         return out
 
-    @field_validator("ig_access_token", "tmdb_token", mode="before")
+    @field_validator("ig_access_token", "tmdb_token", "tg_bot_token", mode="before")
     @classmethod
     def _empty_token_means_none(cls, value: object) -> object:
         if isinstance(value, str) and not value.strip():

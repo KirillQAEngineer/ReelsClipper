@@ -27,4 +27,4 @@ def test_migration_v4_to_v5_adds_media_stats(tmp_path: Path) -> None:
             "m1": {"likes": 9, "comments": 2, "views": 300, "updated_at": later}
         }
     conn = sqlite3.connect(db)
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION == 7
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION == 8
