@@ -1126,13 +1126,14 @@ def tg_send(
     log = JobLog(settings.data_dir, name=PUBLISH_LOG)
     try:
         with Store(settings.db_path) as store:
-            try:
-                telegram.prepare_send(store, pub_id, again=again)
-            except TelegramError as exc:
-                _fail(str(exc), EXIT_ARGS)
+            # Замок берём до сброса статуса: идущий проход не должен получить дубль.
             with publish_lock(settings.publish_lock) as locked:
                 if not locked:
                     _fail("Идёт другой проход публикации, повтори через минуту.", EXIT_STAGE)
+                try:
+                    telegram.prepare_send(store, pub_id, again=again)
+                except TelegramError as exc:
+                    _fail(str(exc), EXIT_ARGS)
                 _publisher(store, settings, log).run_telegram(_now(), only=pub_id)
             post = store.get_tg_post(pub_id)
     finally:

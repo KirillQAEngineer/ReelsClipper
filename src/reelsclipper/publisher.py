@@ -665,7 +665,10 @@ class Publisher:
                 self.log.warning("publish.permalink_failed", pub=pub.id, error=mask(str(exc)))
         self._result.published.append(pub.id)
         self._plan_story(pub, when)
-        self._plan_telegram(pub, when)
+        try:
+            self._plan_telegram(pub, when)
+        except Exception as exc:  # Telegram не должен влиять на уже опубликованный Reel
+            self.log.warning("telegram.plan_failed", pub=pub.id, error=mask(str(exc)))
         self.log.info("publish.done", pub=pub.id, media=media_id, permalink=link)
         self._report(pub)
         if pub.caught_up:
