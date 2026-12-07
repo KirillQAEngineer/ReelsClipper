@@ -1,0 +1,141 @@
+"""Клиент Telegram Bot API: проверка бота, каналы, отправка (фича 006, issue #109).
+
+Единственное сетевое обращение фичи: ``api.telegram.org``, только с токеном бота владельца.
+Токен сидит в адресе запроса, поэтому тексты ошибок строятся без адреса и дополнительно
+проходят через ``secrets.mask``.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+import httpx
+
+from reelsclipper.secrets import mask, remember
+
+API = "https://api.telegram.org"
+TIMEOUT_S = 30.0
+ADMIN_STATUSES = frozenset({"administrator", "creator"})
+
+
+class TelegramError(RuntimeError):
+    """Ошибка Telegram одной фразой; ``kind``: auth, chat, rights, net, other."""
+
+    def __init__(self, message: str, kind: str = "other") -> None:
+        super().__init__(mask(" ".join(message.split())))
+        self.kind = kind
+
+
+@dataclass(frozen=True)
+class Channel:
+    chat_id: str
+    title: str
+    username: str | None = None
+
+    @property
+    def label(self) -> str:
+        return f"{self.title} (@{self.username})" if self.username else self.title
+
+
+@dataclass(frozen=True)
+class BotInfo:
+    bot_id: int
+    username: str
+
+
+def _channel(chat: dict[str, Any]) -> Channel:
+    return Channel(
+        chat_id=str(chat["id"]),
+        title=str(chat.get("title") or chat.get("username") or chat["id"]),
+        username=chat.get("username"),
+    )
+
+
+class TelegramClient:
+    def __init__(
+        self,
+        token: str,
+        *,
+        transport: httpx.BaseTransport | None = None,
+        timeout: float = TIMEOUT_S,
+    ) -> None:
+        remember(token)
+        self._token = token
+        self._http = httpx.Client(transport=transport, timeout=timeout)
+
+    def close(self) -> None:
+        self._http.close()
+
+    def __enter__(self) -> TelegramClient:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+    def call(self, method: str, **params: Any) -> Any:
+        try:
+            resp = self._http.post(f"{API}/bot{self._token}/{method}", json=params)
+        except httpx.HTTPError as exc:
+            raise TelegramError(
+                f"Telegram недоступен ({type(exc).__name__}): проверь интернет", "net"
+            ) from None
+        try:
+            data = resp.json()
+        except ValueError:
+            data = {}
+        if isinstance(data, dict) and data.get("ok"):
+            return data.get("result")
+        description = str(data.get("description", "")) if isinstance(data, dict) else ""
+        low = description.lower()
+        if resp.status_code == 401:
+            raise TelegramError("Токен бота не подошёл: проверь его у @BotFather", "auth")
+        if resp.status_code == 429:
+            raise TelegramError("Telegram просит подождать: слишком много запросов", "net")
+        if "chat not found" in low or "channel_invalid" in low:
+            raise TelegramError("Канал не найден: проверь @имя или id и что бот добавлен", "chat")
+        if resp.status_code == 403 or "not enough rights" in low or "need administrator" in low:
+            raise TelegramError("У бота нет доступа к каналу: сделай его админом", "rights")
+        if "file is too big" in low or resp.status_code == 413:
+            raise TelegramError("Файл больше лимита Telegram 50 МБ", "size")
+        raise TelegramError(f"Telegram ответил ошибкой: {description or resp.status_code}")
+
+    def me(self) -> BotInfo:
+        info = self.call("getMe")
+        if not isinstance(info, dict) or "id" not in info:
+            raise TelegramError("Telegram вернул непонятный ответ")
+        return BotInfo(bot_id=int(info["id"]), username=str(info.get("username") or ""))
+
+    def channels(self) -> list[Channel]:
+        """Каналы, где бота недавно назначили админом (Telegram хранит такие события 24 часа)."""
+        updates = self.call("getUpdates", allowed_updates=["my_chat_member"], timeout=0) or []
+        state: dict[str, Channel | None] = {}
+        for upd in updates:
+            event = upd.get("my_chat_member") if isinstance(upd, dict) else None
+            if not event or event.get("chat", {}).get("type") != "channel":
+                continue
+            new = event.get("new_chat_member", {})
+            chat = _channel(event["chat"])
+            ok = new.get("status") == "creator" or (
+                new.get("status") == "administrator" and new.get("can_post_messages", True)
+            )
+            state[chat.chat_id] = chat if ok else None
+        return [c for c in state.values() if c is not None]
+
+    def resolve(self, ref: str) -> Channel:
+        """Канал по @имени или id; проверяет, что бот админ с правом публикации."""
+        chat = self.call("getChat", chat_id=ref)
+        if not isinstance(chat, dict) or chat.get("type") != "channel":
+            raise TelegramError("Это не канал: нужен канал Telegram", "chat")
+        bot = self.me()
+        member = self.call("getChatMember", chat_id=chat["id"], user_id=bot.bot_id)
+        status = member.get("status") if isinstance(member, dict) else None
+        if status not in ADMIN_STATUSES:
+            raise TelegramError("Бот не админ канала: добавь его администратором", "rights")
+        if status == "administrator" and not member.get("can_post_messages", False):
+            raise TelegramError("У бота нет права публиковать сообщения в канале", "rights")
+        return _channel(chat)
+
+    def send_text(self, chat_id: str, text: str) -> int:
+        msg = self.call("sendMessage", chat_id=chat_id, text=text)
+        return int(msg["message_id"]) if isinstance(msg, dict) and "message_id" in msg else 0

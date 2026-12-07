@@ -661,6 +661,11 @@ class IgAccount(_Model):
     last_warned_at: UtcDatetime | None = None
     # Автосторис (#116): к каждому новому Reel аккаунта выкладывается сторис. По умолчанию выкл.
     stories_enabled: bool = False
+    # Кросспостинг в Telegram (#109): канал аккаунта; ``tg_linked_at``: что вышло раньше, в канал
+    # не уходит.
+    tg_chat_id: str | None = None
+    tg_chat_title: str | None = None
+    tg_linked_at: UtcDatetime | None = None
 
     @model_validator(mode="after")
     def _dates(self) -> IgAccount:
@@ -739,6 +744,28 @@ class Story(_Model):
     container_id: str | None = None
     media_id: str | None = None
     published_at: UtcDatetime | None = None
+    error: str | None = None
+    updated_at: UtcDatetime = Field(default_factory=utcnow)
+
+
+class TgStatus(StrEnum):
+    """Статус отправки Reel в Telegram; строки нет, если канала у аккаунта не было."""
+
+    PENDING = "pending"
+    SENDING = "sending"
+    SENT = "sent"
+    FAILED = "failed"
+
+
+class TgPost(_Model):
+    """Строка таблицы ``tg_posts``: отправка опубликованного Reel в канал (#109)."""
+
+    id: int = Field(ge=1)
+    publication_id: int = Field(ge=1)
+    chat_id: str
+    status: TgStatus = TgStatus.PENDING
+    message_id: int | None = None
+    sent_at: UtcDatetime | None = None
     error: str | None = None
     updated_at: UtcDatetime = Field(default_factory=utcnow)
 

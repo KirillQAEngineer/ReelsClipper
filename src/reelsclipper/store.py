@@ -35,6 +35,8 @@ from reelsclipper.models import (
     Story,
     StoryStatus,
     TemplateBody,
+    TgPost,
+    TgStatus,
     utcnow,
 )
 
@@ -73,7 +75,10 @@ CREATE TABLE IF NOT EXISTS ig_accounts (
     status           TEXT NOT NULL,
     is_default       INTEGER NOT NULL DEFAULT 0,
     last_warned_at   TEXT,
-    stories_enabled  INTEGER NOT NULL DEFAULT 0
+    stories_enabled  INTEGER NOT NULL DEFAULT 0,
+    tg_chat_id       TEXT,
+    tg_chat_title    TEXT,
+    tg_linked_at     TEXT
 );
 CREATE UNIQUE INDEX IF NOT EXISTS ig_accounts_one_default
     ON ig_accounts(is_default) WHERE is_default = 1;
@@ -121,6 +126,16 @@ CREATE TABLE IF NOT EXISTS stories (
     updated_at      TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS stories_due ON stories(status, due_at);
+CREATE TABLE IF NOT EXISTS tg_posts (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    publication_id INTEGER NOT NULL UNIQUE REFERENCES publications(id) ON DELETE CASCADE,
+    chat_id        TEXT NOT NULL,
+    status         TEXT NOT NULL,
+    message_id     INTEGER,
+    sent_at        TEXT,
+    error          TEXT,
+    updated_at     TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS templates (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     account_key TEXT NOT NULL,
@@ -179,14 +194,21 @@ PUBLICATION_COLUMNS_V4 = (
 # баннеры, аккаунт и точное время у публикации, вид задачи), 5 = окно аккаунта (#114:
 # статистика опубликованных Reels ``media_stats``), 6 = «Аналитика» (#115: каналы
 # ``analytics_channels`` и их ролики ``channel_media``),
-# 7 = автосторис (#116: ``stories``, ``stories_enabled`` у аккаунта).
-SCHEMA_VERSION = 7
+# 7 = автосторис (#116: ``stories``, ``stories_enabled`` у аккаунта),
+# 8 = Telegram (#109: канал у аккаунта, ``tg_posts``).
+SCHEMA_VERSION = 8
 INFLIGHT = (
     PublicationStatus.UPLOADING,
     PublicationStatus.PROCESSING,
     PublicationStatus.PUBLISHING,
 )
-ACCOUNT_COLUMNS_V7 = [("stories_enabled", "INTEGER NOT NULL DEFAULT 0")]
+ACCOUNT_COLUMNS_V7 = [
+    ("stories_enabled", "INTEGER NOT NULL DEFAULT 0"),
+    ("tg_chat_id", "TEXT"),
+    ("tg_chat_title", "TEXT"),
+    ("tg_linked_at", "TEXT"),
+]
+_TG_FIELDS = ("status", "message_id", "sent_at", "error")
 _STORY_FIELDS = (
     "status",
     "attempts",
@@ -686,6 +708,27 @@ class Store:
                     " WHERE id = (SELECT MIN(id) FROM ig_accounts)"
                 )
 
+    def set_account_telegram(
+        self, account_id: int, chat_id: str | None, title: str | None = None
+    ) -> IgAccount:
+        """Привязывает канал Telegram к аккаунту или (``chat_id=None``) снимает привязку."""
+        if self.get_account(account_id) is None:
+            raise AccountNotFound(f"Нет аккаунта {account_id}")
+        with self._tx() as c:
+            c.execute(
+                "UPDATE ig_accounts SET tg_chat_id = ?, tg_chat_title = ?, tg_linked_at = ?"
+                " WHERE id = ?",
+                (
+                    chat_id,
+                    title if chat_id else None,
+                    _dt(utcnow()) if chat_id else None,
+                    account_id,
+                ),
+            )
+        account = self.get_account(account_id)
+        assert account is not None
+        return account
+
     def set_account_status(
         self, status: IgAccountStatus, account_id: int | None = None
     ) -> IgAccount:
@@ -938,6 +981,54 @@ class Store:
                 if cur.rowcount:
                     added.append(self._pub(self._one_pub(c, cur.lastrowid)))
         return added
+
+    # --- Telegram (#109) ---------------------------------------------------------------
+
+    @staticmethod
+    def _tg_post(row: sqlite3.Row) -> TgPost:
+        return TgPost.model_validate(dict(row))
+
+    def add_tg_post(self, publication_id: int, chat_id: str) -> bool:
+        """Отправка Reel в канал; повторный вызов ничего не делает (одна отправка на Reel)."""
+        with self._tx() as c:
+            cur = c.execute(
+                "INSERT OR IGNORE INTO tg_posts (publication_id, chat_id, status, updated_at)"
+                " VALUES (?, ?, ?, ?)",
+                (publication_id, chat_id, TgStatus.PENDING.value, _dt(utcnow())),
+            )
+        return bool(cur.rowcount)
+
+    def get_tg_post(self, publication_id: int) -> TgPost | None:
+        row = self._row("SELECT * FROM tg_posts WHERE publication_id = ?", publication_id)
+        return self._tg_post(row) if row else None
+
+    def list_tg_posts(self, statuses: tuple[TgStatus, ...] | None = None) -> list[TgPost]:
+        if statuses:
+            marks = ",".join("?" * len(statuses))
+            rows = self._conn.execute(
+                f"SELECT * FROM tg_posts WHERE status IN ({marks}) ORDER BY id",
+                [s.value for s in statuses],
+            ).fetchall()
+        else:
+            rows = self._conn.execute("SELECT * FROM tg_posts ORDER BY id").fetchall()
+        return [self._tg_post(r) for r in rows]
+
+    def update_tg_post(self, post_id: int, **fields: Any) -> TgPost:
+        unknown = set(fields) - set(_TG_FIELDS)
+        if unknown:
+            raise StoreError(f"Нельзя менять поля отправки в Telegram: {sorted(unknown)}")
+        names = (*fields, "updated_at")
+        values = [
+            _dt(v) if isinstance(v, datetime) else v.value if hasattr(v, "value") else v
+            for v in (*fields.values(), utcnow())
+        ]
+        sets = ", ".join(f"{f}=?" for f in names)
+        with self._tx() as c:
+            c.execute(f"UPDATE tg_posts SET {sets} WHERE id=?", (*values, post_id))
+        row = self._row("SELECT * FROM tg_posts WHERE id = ?", post_id)
+        if row is None:
+            raise StoreError(f"Отправка в Telegram не найдена: {post_id}")
+        return self._tg_post(row)
 
     # --- автосторис (#116) ------------------------------------------------------------
 

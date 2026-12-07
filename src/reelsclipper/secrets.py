@@ -25,6 +25,7 @@ _PATTERNS = (
     re.compile(r"(\"access_token\"\s*:\s*\")[^\"]+", re.IGNORECASE),
     re.compile(r"((?:OAuth|Bearer)\s+)[A-Za-z0-9._\-|]{8,}"),
     re.compile(r"(api_key=)[^&\s\"'<>]+", re.IGNORECASE),
+    re.compile(r"(/bot)\d{5,}:[A-Za-z0-9_\-]{20,}"),
 )
 _known: set[str] = set()
 
@@ -165,3 +166,33 @@ def get_tmdb_key(settings: Settings | None = None) -> str | None:
 def delete_tmdb_key() -> None:
     with contextlib.suppress(Exception):
         _keyring().delete_password(SERVICE, TMDB_ACCOUNT)
+
+
+# --- токен бота Telegram (фича 006, issue #109) -----------------------------------------
+
+TG_ACCOUNT = "telegram"
+
+
+def set_tg_token(token: str) -> bool:
+    """Токен бота в хранилище секретов; ``False``, если хранилища нет (тогда ``.env``)."""
+    remember(token)
+    if not can_store():
+        return False
+    try:
+        _keyring().set_password(SERVICE, TG_ACCOUNT, token)
+    except Exception:
+        return False
+    return True
+
+
+def get_tg_token(settings: Settings | None = None) -> str | None:
+    token = _read(TG_ACCOUNT)
+    if not token and settings is not None and settings.tg_bot_token is not None:
+        token = settings.tg_bot_token.get_secret_value() or None
+    remember(token)
+    return token
+
+
+def delete_tg_token() -> None:
+    with contextlib.suppress(Exception):
+        _keyring().delete_password(SERVICE, TG_ACCOUNT)
