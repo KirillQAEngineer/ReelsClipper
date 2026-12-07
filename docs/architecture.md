@@ -484,7 +484,7 @@ ReelsClipper.app (~/Applications, скрипт запускает .venv прое
                   сеть 502, нет токена 409
        POST /api/queue/<id>/telegram {again?} -> повторная отправка Reel в канал, воркер tg_send
                   (202, без дублей по публикации; 409: Reel не опубликован, нет канала, уже
-                  отправлен без again, отправка идёт). Публикации в /api/queue и /api/state
+                  отправлен без again, отправка идёт). Публикации в /api/queue и в клипах задачи
                   несут `telegram: {status, label, error, sent_at}` или null
        тяжёлые операции -> python -m reelsclipper.worker <op> (nice 10, heavy.lock,
                            data_dir/workers/<id>.json), живут после закрытия окна
