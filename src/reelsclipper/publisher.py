@@ -425,12 +425,12 @@ class Publisher:
             return f"клип {pub.clip_index}"
 
     def _report(self, pub: Publication) -> None:
-        from reelsclipper.stages.report import update_publications
+        from reelsclipper.stages.report import tg_by_clip, update_publications
 
         try:
             job = self.store.get_job(pub.job_id)
-            tgs = {t.publication_id: t.status.value for t in self.store.list_tg_posts()}
-            update_publications(job, self.settings, self.store.job_publications(job.id), tgs)
+            pubs = self.store.job_publications(job.id)
+            update_publications(job, self.settings, pubs, tg_by_clip(self.store, pubs))
         except Exception as exc:  # отчёт не должен ломать публикацию
             self.log.warning("publish.report_failed", pub=pub.id, error=mask(str(exc)))
 

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import tzinfo
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from reelsclipper.config import Settings
 from reelsclipper.errors import fmt_duration
@@ -23,6 +23,9 @@ from reelsclipper.stages.metadata import load_meta
 from reelsclipper.stages.prepare import load_asset
 from reelsclipper.stages.render import load_edit, load_render_meta, selected_in_time_order
 from reelsclipper.stages.select import WARN_LLM_OFF, WARN_NO_LLM, load_candidates
+
+if TYPE_CHECKING:
+    from reelsclipper.store import Store
 
 STAGE = Stage.REPORT
 
@@ -132,10 +135,9 @@ TG_LABELS = {
 }
 
 
-def publication_view(p: Publication, tg: str | None = None) -> dict[str, Any]:
+def publication_view(p: Publication) -> dict[str, Any]:
     """Поля публикации для отчёта (data-model.md › Clip в отчёте, FR-026)."""
     return {
-        "telegram": tg,
         "status": p.status,
         "slot_at": p.slot_at,
         "published_at": p.published_at,
@@ -150,10 +152,24 @@ def job_publication_views(settings: Settings, job_id: str) -> dict[int, dict[str
     if not settings.db_path.exists():
         return {}
     with Store(settings.db_path) as store:
-        tgs = {t.publication_id: t.status.value for t in store.list_tg_posts()}
-        return {
-            p.clip_index: publication_view(p, tgs.get(p.id)) for p in store.job_publications(job_id)
-        }
+        return {p.clip_index: publication_view(p) for p in store.job_publications(job_id)}
+
+
+def tg_by_clip(store: Store, publications: list[Publication]) -> dict[int, str]:
+    """Статус отправки в Telegram по номеру клипа. Только в ``report.md``: схема
+    ``report.json`` (архив фичи 001) полей Telegram не знает.
+    """
+    posts = {t.publication_id: t.status.value for t in store.list_tg_posts()}
+    return {p.clip_index: posts[p.id] for p in publications if p.id in posts}
+
+
+def _job_tg(settings: Settings, job_id: str) -> dict[int, str]:
+    from reelsclipper.store import Store
+
+    if not settings.db_path.exists():
+        return {}
+    with Store(settings.db_path) as store:
+        return tg_by_clip(store, store.job_publications(job_id))
 
 
 def update_publications(
@@ -169,8 +185,7 @@ def update_publications(
     report = JobReport.model_validate_json(
         path.read_text(encoding="utf-8"), context={"settings": job_settings(settings, job)}
     )
-    tg = tg or {}
-    by_index = {p.clip_index: publication_view(p, tg.get(p.id)) for p in publications}
+    by_index = {p.clip_index: publication_view(p) for p in publications}
     clips = [
         c.model_copy(update={"publication": ReportPublication.model_validate(by_index[c.index])})
         if c.index in by_index
@@ -179,7 +194,7 @@ def update_publications(
     ]
     report = report.model_copy(update={"clips": clips})
     atomic_write_json(path, report)
-    atomic_write_text(job.job_dir / "report.md", render_markdown(report, settings.tz))
+    atomic_write_text(job.job_dir / "report.md", render_markdown(report, settings.tz, tg))
     return path
 
 
@@ -188,7 +203,9 @@ def _mmss(seconds: float) -> str:
     return f"{m:02d}:{s:02d}"
 
 
-def render_markdown(report: JobReport, tz: tzinfo | None = None) -> str:
+def render_markdown(
+    report: JobReport, tz: tzinfo | None = None, tg: dict[int, str] | None = None
+) -> str:
     src = report.source
     llm = f"LLM {report.llm_model}" if report.llm_model else "без LLM"
     lines = [
@@ -231,14 +248,17 @@ def render_markdown(report: JobReport, tz: tzinfo | None = None) -> str:
             lines.append(
                 f"Публикация: {STATE_LABELS.get(p.status.value, p.status.value)}{stamp}{tail}"
             )
-            if p.telegram:
-                lines.append(f"Telegram: {TG_LABELS.get(p.telegram, p.telegram)}")
+            if tg and c.index in tg:
+                lines.append(f"Telegram: {TG_LABELS.get(tg[c.index], tg[c.index])}")
     return "\n".join(lines) + "\n"
 
 
 def run(job: Job, ctx: StageContext) -> list[Path]:
     report = build_report(job, ctx, job_publication_views(ctx.settings, job.id))
     json_path = atomic_write_json(job.job_dir / "report.json", report)
-    md_path = atomic_write_text(job.job_dir / "report.md", render_markdown(report, ctx.settings.tz))
+    tg = _job_tg(ctx.settings, job.id)
+    md_path = atomic_write_text(
+        job.job_dir / "report.md", render_markdown(report, ctx.settings.tz, tg)
+    )
     ctx.log.info("report.written", STAGE, clips=report.n_clips, warnings=len(report.warnings))
     return [json_path, md_path]

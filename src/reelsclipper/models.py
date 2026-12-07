@@ -458,8 +458,6 @@ class ReportPublication(_Model):
     published_at: UtcDatetime | None = None
     permalink: str | None = None
     error: str | None = None
-    # Отправка в Telegram (#109): pending, sending, sent, failed; ``None``: канала не было.
-    telegram: str | None = None
 
 
 class ReportClip(Clip):

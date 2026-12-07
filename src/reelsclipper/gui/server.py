@@ -1693,11 +1693,11 @@ def make_app(ctx: GuiContext) -> Bottle:
         channel = str(body().get("channel") or "").strip()
         if not channel:
             raise ApiError(422, "Укажи канал: @имя или id", "channel")
-        client = tg_client()
         with store() as s:
             account = s.get_account(aid)
             if account is None:
                 raise ApiError(404, f"Нет аккаунта {aid}")
+            client = tg_client()
             try:
                 telegram.link(s, client, account, channel)
             except TelegramError as exc:
@@ -1719,11 +1719,11 @@ def make_app(ctx: GuiContext) -> Bottle:
     @app.post("/api/ig/<aid:int>/telegram/test")
     @api
     def tg_test(aid: int) -> dict[str, Any]:
-        client = tg_client()
         with store() as s:
             account = s.get_account(aid)
             if account is None:
                 raise ApiError(404, f"Нет аккаунта {aid}")
+            client = tg_client()
             try:
                 telegram.send_test(client, account)
             except TelegramError as exc:
@@ -1745,6 +1745,8 @@ def make_app(ctx: GuiContext) -> Bottle:
         with store() as s:
             pub = services.get_pub(s, pub_id)
             post = s.get_tg_post(pub_id)
+            if pub.status != PublicationStatus.PUBLISHED:
+                raise ApiError(409, "Reel ещё не опубликован в Instagram")
             if post is None:
                 acc = acc_of(s, pub)
                 if acc is None or not acc.tg_chat_id:

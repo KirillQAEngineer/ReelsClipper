@@ -302,3 +302,22 @@ def test_big_reel_without_cover_sends_text(env: Env) -> None:
     env.queue()
     env.run()
     assert "text" in env.tg.sent[0] and "Instagram:" in env.tg.sent[0]["text"]
+
+
+def test_report_md_shows_telegram_but_json_schema_untouched(env: Env) -> None:
+    import json
+
+    from reelsclipper.stages.report import tg_by_clip
+
+    env.link()
+    env.queue()
+    env.run()
+    job = env.store.get_job(env.job.id)
+    md = (job.job_dir / "report.md").read_text(encoding="utf-8")
+    assert "Telegram: отправлен в канал" in md
+    publication = json.loads((job.job_dir / "report.json").read_text("utf-8"))["clips"][0][
+        "publication"
+    ]
+    assert "telegram" not in publication  # схема report.json (архив 001) не расширяется
+    pubs = env.store.job_publications(job.id)
+    assert tg_by_clip(env.store, pubs) == {1: "sent"}
