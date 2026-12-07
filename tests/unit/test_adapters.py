@@ -318,3 +318,14 @@ def test_faster_whisper_decodes_audio_with_locked_av(
     wav = FFmpeg().extract_wav(landscape_video.path, tmp_path / "a.wav")
     samples = decode_audio(str(wav), sampling_rate=16000)
     assert abs(len(samples) / 16000 - landscape_video.duration_s) < 0.5
+
+
+def test_tg_video_kbps_fits_target() -> None:
+    from reelsclipper.adapters.ffmpeg import TG_MIN_VIDEO_KBPS, tg_video_kbps
+
+    target = 48 * 1024 * 1024
+    kbps = tg_video_kbps(60, target)
+    assert kbps > TG_MIN_VIDEO_KBPS
+    assert (kbps + 96) * 1000 / 8 * 60 < target  # размер ниже цели
+    assert tg_video_kbps(3600, target) < TG_MIN_VIDEO_KBPS  # час не сжать: обложка со ссылкой
+    assert tg_video_kbps(0, target) == 0

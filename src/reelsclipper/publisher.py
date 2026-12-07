@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
 import time
 from collections.abc import Callable
 from contextlib import AbstractContextManager
@@ -18,6 +19,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from reelsclipper.adapters.telegram import VIDEO_MAX_BYTES, VIDEO_TARGET_BYTES
 from reelsclipper.config import Settings
 from reelsclipper.core.publish_state import (
     ErrorKind,
@@ -374,6 +376,9 @@ class Publisher:
     cut: Callable[[Path, Path, float], Any] | None = None
     # Клиент Telegram (#109); без него создаётся из токена бота при первой отправке.
     tg_factory: Callable[[], Any] | None = None
+    # Сжатие Reel под лимит Telegram: (источник, результат, длина в секундах, байт); без него
+    # слишком большой Reel уходит как обложка со ссылкой.
+    tg_compress: Callable[[Path, Path, float, int], Any] | None = None
     poll_interval_s: float = POLL_INTERVAL_S
     poll_timeout_s: float = POLL_TIMEOUT_S
     _clients: dict[int | None, Any] = field(default_factory=dict, init=False)
@@ -729,19 +734,58 @@ class Publisher:
                 raise FileNotFoundError(reel)
             client = self._tg()
             post = self.store.update_tg_post(post.id, status=TgStatus.SENDING, error=None)
-            message_id = client.send_video(
-                post.chat_id,
-                reel,
-                tg_caption(asset.caption, pub.permalink),
-                job.job_dir / asset.cover_preview,
-            )
+            caption = tg_caption(asset.caption, pub.permalink)
+            cover = job.job_dir / asset.cover_preview
+            video, why = self._tg_video(reel, job.job_dir, asset)
+            if video is not None:
+                message_id = client.send_video(post.chat_id, video, caption, cover)
+            elif cover.exists():
+                message_id = client.send_photo(post.chat_id, cover, caption)
+            else:
+                message_id = client.send_text(post.chat_id, caption)
         except Exception as exc:
             self._tg_failed(post, str(exc) or type(exc).__name__)
             return
         self.store.update_tg_post(
-            post.id, status=TgStatus.SENT, message_id=message_id, sent_at=now, error=None
+            post.id, status=TgStatus.SENT, message_id=message_id, sent_at=now, error=why
         )
+        if why:
+            self.notify(f"В Telegram ушёл пост без видео: {self._hook(pub)}. {why}")
         self.log.info("telegram.sent", pub=pub.id, chat=post.chat_id, message=message_id)
+
+    def _tg_video(
+        self, reel: Path, job_dir: Path, asset: PublishAsset
+    ) -> tuple[Path | None, str | None]:
+        """Файл для Telegram: сам Reel, облегчённая копия или ``None`` (тогда обложка).
+
+        Второй элемент: почему вместо видео уходит обложка (``None``, если видео есть).
+        """
+        limit = VIDEO_MAX_BYTES
+        if reel.stat().st_size <= limit:
+            return reel, None
+        small = reel.with_name(f"tg_{reel.name}")
+        if (
+            small.exists()
+            and small.stat().st_mtime >= reel.stat().st_mtime
+            and small.stat().st_size <= limit
+        ):
+            return small, None
+        if self.tg_compress is None:
+            return None, f"файл {reel.stat().st_size / 1e6:.0f} МБ больше лимита Telegram 50 МБ"
+        part = small.with_name(f"{small.stem}.{os.getpid()}.part.mp4")
+        try:
+            self.tg_compress(reel, part, asset.duration_s, VIDEO_TARGET_BYTES)
+            if part.stat().st_size > limit:
+                part.unlink(missing_ok=True)
+                return None, "после сжатия видео всё ещё больше 50 МБ"
+            os.replace(part, small)  # в кеше только целая копия
+        except Exception as exc:
+            part.unlink(missing_ok=True)
+            return None, f"видео не сжать до 50 МБ ({' '.join(mask(str(exc)).split())})"
+        finally:
+            part.unlink(missing_ok=True)
+        self.log.info("telegram.compressed", src=reel.name, mb=round(small.stat().st_size / 1e6, 1))
+        return small, None
 
     def _tg_failed(self, post: TgPost, reason: str) -> None:
         reason = " ".join(mask(reason).split())

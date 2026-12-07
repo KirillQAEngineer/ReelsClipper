@@ -34,7 +34,10 @@ class StreamInfo:
 
 
 def _run(cmd: list[str], **kw: Any) -> subprocess.CompletedProcess[str]:
-    proc = subprocess.run(cmd, capture_output=True, text=True, check=False, **kw)
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, check=False, **kw)
+    except subprocess.TimeoutExpired:
+        raise FFmpegError(f"{Path(cmd[0]).name} не уложился в {kw.get('timeout')} с") from None
     if proc.returncode != 0:
         tail = (proc.stderr or "").strip().splitlines()[-3:]
         raise FFmpegError(f"{Path(cmd[0]).name} завершился с ошибкой: {' | '.join(tail)}")
@@ -46,6 +49,19 @@ def low_priority_kwargs() -> dict[str, Any]:
     if sys.platform == "win32":
         return {"creationflags": getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)}
     return {"preexec_fn": lambda: os.nice(10)}
+
+
+TG_AUDIO_KBPS = 96
+TG_MIN_VIDEO_KBPS = 250  # ниже картинка рассыпается: лучше отправить обложку со ссылкой
+TG_SAFETY = 0.94  # запас на контейнер и разброс битрейта
+
+
+def tg_video_kbps(duration_s: float, target_bytes: int) -> int:
+    """Битрейт видео, при котором ролик заведомо уложится в ``target_bytes``."""
+    if duration_s <= 0:
+        return 0
+    total = target_bytes * 8 * TG_SAFETY / duration_s / 1000
+    return int(total - TG_AUDIO_KBPS)
 
 
 def half_cores() -> int:
@@ -548,6 +564,78 @@ class FFmpeg:
                 str(dest),
             ]
         )
+        return dest
+
+    def compress_to_size(self, src: Path, dest: Path, duration_s: float, target_bytes: int) -> Path:
+        """Облегчённая копия Reel не больше ``target_bytes`` (лимит Telegram, #109).
+
+        Один проход с битрейтом, посчитанным из длины ролика; тот же кадр 9:16, метаданные
+        сброшены, процесс низкого приоритета и на половине ядер (Mac на 8 ГБ).
+        """
+        kbps = tg_video_kbps(duration_s, target_bytes)
+        tags = self.probe(src).get("format", {}).get("tags", {}) or {}
+        if kbps < TG_MIN_VIDEO_KBPS:
+            raise FFmpegError(f"ролик {duration_s:.0f} с не сжать до лимита: битрейт {kbps} кбит/с")
+        encoded = dest.with_name(f"{dest.name}.enc.mp4")
+        _run(
+            [
+                self.ffmpeg,
+                "-hide_banner",
+                "-nostdin",
+                "-y",
+                "-i",
+                str(src),
+                "-map",
+                "0:v:0",
+                "-map",
+                "0:a:0?",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "veryfast",
+                "-b:v",
+                f"{kbps}k",
+                "-maxrate",
+                f"{int(kbps * 1.2)}k",
+                "-bufsize",
+                f"{kbps * 2}k",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "aac",
+                "-b:a",
+                f"{TG_AUDIO_KBPS}k",
+                "-threads",
+                str(half_cores()),
+                "-map_metadata",
+                "-1",
+                "-map_metadata:s",
+                "-1",
+                "-map_chapters",
+                "-1",
+                "-fflags",
+                "+bitexact",
+                "-flags:v",
+                "+bitexact",
+                "-flags:a",
+                "+bitexact",
+                "-movflags",
+                "+faststart",
+                str(encoded),
+            ],
+            timeout=max(600.0, duration_s * 20),
+            **low_priority_kwargs(),
+        )
+        try:
+            # libx264 пишет «encoder» в поток: чистая перепаковка с метаданными Reel (принцип IV).
+            self.remux_clean(
+                encoded,
+                dest,
+                creation_time=str(tags.get("creation_time") or ""),
+                uid=str(tags.get("comment") or ""),
+            )
+        finally:
+            encoded.unlink(missing_ok=True)
         return dest
 
     def remux_clean(self, src: Path, dest: Path, *, creation_time: str, uid: str) -> Path:

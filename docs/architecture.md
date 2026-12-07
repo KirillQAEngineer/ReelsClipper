@@ -143,7 +143,9 @@ src/reelsclipper/
                   [005] свой ключ у каждого аккаунта, перенос общего ключа;
                   [006] токен бота Telegram (ключ `telegram`, фолбэк REELSCLIPPER_TG_BOT_TOKEN);
                   [006] в publisher.py: _plan_telegram (строка tg_posts после публикации),
-                      run_telegram (после прохода по всем аккаунтам; sending не повторяется)
+                      run_telegram (после прохода по всем аккаунтам; sending не повторяется);
+                  [006] _tg_video (#123): Reel больше 50 МБ -> кеш publish/tg_*.mp4 через
+                      FFmpeg.compress_to_size, иначе обложка или текст
   telegram.py     [006] привязка канала Telegram к аккаунту: make_client (токен из keyring),
                       link (проверка прав бота), unlink, send_test, prepare_send (очередь отправки для `tg send`)
   accounts.py     [005] несколько аккаунтов: добавить (вход 002), основной, удалить с
@@ -316,7 +318,15 @@ Telegram (фича 006, схема v8, #121): колонки `ig_accounts.tg_cha
 `pending` после прохода по всем аккаунтам: `sending` на время загрузки, потом `sent` или `failed`
 (с уведомлением). Автоповторов нет, `sending` после прерывания переводится в `failed` и ждёт
 `tg send`. Подпись собирает `core/tg_caption.py`: обрезка по слову до 1024, хэштеги и ссылка
-на Reel в Instagram остаются. Токен бота лежит в keyring
+на Reel в Instagram остаются. Большие Reels (#123): `publisher._tg_video` отдаёт сам файл,
+если он до 50 МБ, иначе облегчённую копию `publish/tg_<имя Reel>.mp4` (кеш; пишется в
+`.part.mp4` и `os.replace`, устаревшая по mtime пересобирается). Копию делает
+`FFmpeg.compress_to_size`: один проход libx264 с битрейтом из длины ролика на цель 48 МБ
+(аудио 96 кбит/с, запас 6%), половина ядер, низкий приоритет, метаданные Reel возвращает
+чистая перепаковка `remux_clean`. Если сжать нельзя (битрейт ниже 250 кбит/с, сбой,
+результат всё ещё больше 50 МБ), уходит `sendPhoto` с обложкой, описанием и ссылкой
+(обложка до 10 МБ), а без обложки `sendMessage`. Статус `sent`, причина в `tg_posts.error`,
+уведомление «пост без видео». Токен бота лежит в keyring
 (`reelsclipper`/`telegram`) или в `REELSCLIPPER_TG_BOT_TOKEN`, в базе его нет.
 
 Свой ролик (фича 005, US5, R10): задача `jobs.kind = upload`, `url = file://<имя файла>`
