@@ -91,7 +91,7 @@ metadata -> prepare   субтитры 2–4 слова (ASS, libass) + хук �
 src/reelsclipper/
   __main__.py     [+] python -m reelsclipper
   cli.py          [+] Typer: run [--pick] [--new], resume, pick, status [--json], jobs,
-                      stage [--force], doctor, caption, ig login/status/logout, tg login/status/channels/link/unlink/test [006], queue add/list/
+                      stage [--force], doctor, caption, ig login/status/logout, tg login/status/channels/link/unlink/test/send [006], queue add/list/
                       move/remove/restore/retry/now, publish --due, gui, app install/uninstall;
                       коды 0/1/2/3/4/5/130
   services.py     [003] общая логика CLI и окна: задачи, Instagram, очередь, описания,
@@ -141,9 +141,11 @@ src/reelsclipper/
                       остаётся в очереди до следующего прохода (`queue now` код 5)
   secrets.py      [002] токен в keyring с фолбэком на .env, маскирование в логах;
                   [005] свой ключ у каждого аккаунта, перенос общего ключа;
-                  [006] токен бота Telegram (ключ `telegram`, фолбэк REELSCLIPPER_TG_BOT_TOKEN)
+                  [006] токен бота Telegram (ключ `telegram`, фолбэк REELSCLIPPER_TG_BOT_TOKEN);
+                  [006] в publisher.py: _plan_telegram (строка tg_posts после публикации),
+                      run_telegram (после прохода по всем аккаунтам; sending не повторяется)
   telegram.py     [006] привязка канала Telegram к аккаунту: make_client (токен из keyring),
-                      link (проверка прав бота), unlink, send_test; отправки Reel пока нет
+                      link (проверка прав бота), unlink, send_test, prepare_send (очередь отправки для `tg send`)
   accounts.py     [005] несколько аккаунтов: добавить (вход 002), основной, удалить с
                       переводом или снятием Reels из плана (AccountInUse, код 4), вид без токена
   analytics.py    [#115] «Аналитика»: каналы аккаунта (@username вручную), ролики через Business
@@ -183,6 +185,7 @@ src/reelsclipper/
                       разбор «01.12 18:00 / +2d», план догона
                       [005] слоты «время + каждый день / дни недели / числа месяца»
                       (REELSCLIPPER_SCHEDULE, JSON), разбор «пн,ср 18:00», «1,15 12:00»
+    tg_caption.py     [006] подпись Reel для Telegram: обрезка по слову до 1024, хэштеги и ссылка на Reel
     publish_state.py  [002] переходы статуса публикации, решение после сбоя, классы ошибок
     reels_limits.py   [002] требования Instagram к файлу и описанию до загрузки
     trim.py           [005] границы фраз (пауза ≥ 0,25 с), snap_to_phrase, упор в начало и
@@ -208,7 +211,7 @@ src/reelsclipper/
                       tmdb [004] (httpx: поиск фильма, данные на русском, постеры iso_639_1=null;
                       ключ v3 или v4, маскируется),
                       telegram [006] (httpx, api.telegram.org: getMe, каналы из getUpdates,
-                      проверка прав бота, sendMessage; токен в адресе, ошибки без адреса и
+                      проверка прав бота, sendMessage, sendVideo (multipart, лимит 50 МБ и подпись 1024 до загрузки); токен в адресе, ошибки без адреса и
                       через secrets.mask; TelegramError с видом auth/chat/rights/net/limit/size)
   stages/         [+] download, analyze, select, render, metadata, prepare [002], report
                       + общие помощники; metadata.clean_and_check общая для клипов и Reels;
@@ -308,8 +311,12 @@ scripts/
 Telegram (фича 006, схема v8, #121): колонки `ig_accounts.tg_chat_id`, `tg_chat_title`,
 `tg_linked_at` (канал аккаунта; в канал идут только Reels, вышедшие после `tg_linked_at`) и
 таблица `tg_posts` (одна отправка на опубликованный Reel, `UNIQUE(publication_id)`, статус
-`pending/sending/sent/failed`, `message_id`, `sent_at`, `error` с маской). Строки в `tg_posts`
-пока никто не пишет: отправка Reel придёт в #122-#124. Токен бота лежит в keyring
+`pending/sending/sent/failed`, `message_id`, `sent_at`, `error` с маской). Строку в `tg_posts`
+(#122) ставит `publisher._plan_telegram` после публикации Reel; `run_telegram` отправляет
+`pending` после прохода по всем аккаунтам: `sending` на время загрузки, потом `sent` или `failed`
+(с уведомлением). Автоповторов нет, `sending` после прерывания переводится в `failed` и ждёт
+`tg send`. Подпись собирает `core/tg_caption.py`: обрезка по слову до 1024, хэштеги и ссылка
+на Reel в Instagram остаются. Токен бота лежит в keyring
 (`reelsclipper`/`telegram`) или в `REELSCLIPPER_TG_BOT_TOKEN`, в базе его нет.
 
 Свой ролик (фича 005, US5, R10): задача `jobs.kind = upload`, `url = file://<имя файла>`
@@ -361,6 +368,7 @@ add --account` его перекрывает. Ёмкость слота: оди�
 | `reelsclipper ig login [--token …] [--ig-user-id …]` / `ig status [@имя]` / `ig logout` | подключить аккаунт Instagram или добавить ещё один (токен скрытым вводом; ключ EAA… через Facebook Login, при необходимости с ID аккаунта), проверить доступ и квоту, выйти из основного |
 | `reelsclipper ig accounts [--json]` / `ig default @имя` / `ig logout @имя [--move-to @имя \| --unqueue]` | список аккаунтов, основной, удалить аккаунт (с Reels в плане без решения код 4) (фича 005) |
 | `reelsclipper tg login [--remove]` / `tg status` / `tg channels` / `tg link @канал\|id [@имя]` / `tg unlink [@имя]` / `tg test [@имя]` | Telegram-канал аккаунта (фича 006): токен бота скрытым вводом в Keychain, бот и каналы, привязка и отвязка, тестовое сообщение |
+| `reelsclipper tg send ПУБЛИКАЦИЯ [--again]` | отправить опубликованный Reel в канал аккаунта вручную (после сбоя или прерывания); `--again` повторяет уже отправленный (фича 006) |
 | `reelsclipper queue add <задача> --account @имя` / `queue account <№> @имя` | поставить Reels в другой аккаунт, сменить аккаунт строки плана (фича 005) |
 | `reelsclipper queue add <задача>` | поставить Reels задачи в очередь по слотам |
 | `reelsclipper queue [list] [--all] [--json]` | план публикаций в местном времени |
