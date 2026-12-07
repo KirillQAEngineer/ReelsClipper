@@ -12,7 +12,7 @@ import pytest
 
 from reelsclipper import services
 from reelsclipper.config import Settings
-from reelsclipper.errors import IgAuthError, IgTransientError
+from reelsclipper.errors import IgAuthError, IgError, IgTransientError
 from reelsclipper.gui.server import GuiContext, make_app
 from reelsclipper.models import (
     CaptionEntry,
@@ -1540,3 +1540,25 @@ def test_analytics_needs_facebook_token(gui: dict[str, Any], memory_keyring: Mem
     ]
     assert call(app, "GET", "/api/analytics?account=999").status == 404
     assert call(app, "GET", "/api/analytics?account=x").status == 400
+
+
+def test_analytics_transient_error_per_channel_continues(
+    gui: dict[str, Any], memory_keyring: MemoryKeyring
+) -> None:
+    from reelsclipper.errors import IgTransientError
+
+    app, ig = gui["app"], gui["ig"]
+    aid = _login_eaa(gui)
+    ig.channels = {"one": _channel_media(900), "two": [_video(i, 40) for i in range(5)]}
+    for name in ("one", "two"):
+        call(app, "POST", "/api/analytics/channels", {"account_id": aid, "username": name})
+    ig.fail["discovery"] = IgTransientError("лимит запросов")
+    d = call(app, "GET", "/api/analytics").json
+    by = {c["username"]: c for c in d["channels"]}
+    assert by["one"]["status"] == "error" and "лимит" in by["one"]["error"]
+    assert by["two"]["status"] == "ok" and by["two"]["videos"] == 5
+    assert "@one" in d["problem"]
+    # Другая ошибка Instagram (не «не найден») не делает канал недоступным.
+    ig.fail["discovery"] = IgError("Permission denied", 10)
+    again = call(app, "GET", "/api/analytics?refresh=1").json
+    assert {c["username"]: c["status"] for c in again["channels"]}["one"] == "error"

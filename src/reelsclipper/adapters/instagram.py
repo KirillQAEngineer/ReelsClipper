@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import re
 import time
 from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
@@ -346,6 +347,8 @@ class InstagramClient:
         """
         if not self.facebook:
             raise IgError("Business Discovery работает только с ключом Facebook Login (EAA…)")
+        if not re.fullmatch(r"[A-Za-z0-9._]{1,30}", username):
+            raise IgError("Имя канала: буквы, цифры, точка и подчёркивание", 100)
         fields = (
             "id,permalink,thumbnail_url,media_url,caption,timestamp,media_type,"
             "media_product_type,like_count,comments_count,view_count"

@@ -1805,7 +1805,7 @@ async function viewAnalytics(accountId, refresh = false) {
   }
   const statusText = { ok: "ок", unavailable: "недоступен", new: "ещё не загружен", error: "ошибка" };
   const slides = d.viral.map((v) => `<article class="slide">
-      <a href="${/^https:\/\//.test(v.permalink) ? h(v.permalink) : "#"}" target="_blank" rel="noreferrer" class="slide-thumb" style="background-image:url('${/^https:\/\//.test(v.thumb) ? h(v.thumb) : ""}')"><span class="slide-x">${h(String(v.times).replace(".", ","))}× медианы</span></a>
+      <a href="${/^https:\/\//.test(v.permalink) ? h(v.permalink) : "#"}" target="_blank" rel="noreferrer" class="slide-thumb" data-thumb="${/^https:\/\//.test(v.thumb) ? h(encodeURI(v.thumb)) : ""}"><span class="slide-x">${h(String(v.times).replace(".", ","))}× медианы</span></a>
       <div class="slide-body"><b>@${h(v.channel)}</b>
         <div class="small muted">${h(v.caption)}</div>
         <div class="slide-stats small"><span>${fmtNum(v.likes)} лайков</span><span>${fmtNum(v.comments)} комментариев</span><span>${v.views == null ? "просмотры: нет данных" : `${fmtNum(v.views)} просмотров`}</span></div></div></article>`).join("");
@@ -1828,6 +1828,9 @@ async function viewAnalytics(accountId, refresh = false) {
   document.getElementById("an-acc").onchange = (ev) => { location.hash = `#/analytics/${ev.target.value}`; };
   const btn = document.getElementById("an-refresh");
   btn.onclick = () => { btn.disabled = true; btn.textContent = "Обновляю…"; viewAnalytics(d.account_id, true); };
+  document.querySelectorAll(".slide-thumb[data-thumb]").forEach((el) => {
+    if (el.dataset.thumb) el.style.backgroundImage = `url("${el.dataset.thumb}")`;
+  });
   const car = document.getElementById("carousel");
   document.querySelectorAll(".car-btn").forEach((b) => { b.onclick = () => car.scrollBy({ left: Number(b.dataset.dir) * 300, behavior: "smooth" }); });
   document.querySelectorAll("[data-del]").forEach((b) => {

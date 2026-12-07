@@ -1121,7 +1121,8 @@ class Store:
 
     def channel_media(self, channel_id: int) -> list[dict[str, Any]]:
         rows = self._conn.execute(
-            "SELECT * FROM channel_media WHERE channel_id = ? ORDER BY posted_at DESC",
+            "SELECT * FROM channel_media WHERE channel_id = ?"
+            " ORDER BY posted_at IS NULL, posted_at DESC",
             (channel_id,),
         ).fetchall()
         return [dict(r) for r in rows]

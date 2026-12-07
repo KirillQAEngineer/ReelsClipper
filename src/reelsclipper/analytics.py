@@ -61,17 +61,36 @@ def _is_viral(likes: int | None, median: float) -> bool:
     return likes is not None and median > 0 and likes >= VIRAL_FACTOR * median
 
 
-def _refresh_channel(store: Store, client: Any, channel: dict[str, Any], now: datetime) -> None:
+# Коды Graph API «не найден» и «не профессиональный аккаунт»: канал недоступен для Discovery.
+UNAVAILABLE_CODES = frozenset({100, 110})
+
+
+def _refresh_channel(
+    store: Store, client: Any, channel: dict[str, Any], now: datetime
+) -> str | None:
+    """Обновляет один канал. Возвращает причину сбоя, который оставил прежние данные.
+
+    Ключ и дневная квота (``IgAuthError``, ``IgQuotaError``) обрывают весь проход.
+    """
     try:
         media = client.business_discovery(channel["username"], FETCH)
-    except (IgAuthError, IgTransientError, IgQuotaError):
+    except (IgAuthError, IgQuotaError):
         raise
+    except IgTransientError as exc:
+        reason = error_phrase(exc)
+        store.save_channel(channel["id"], "error", reason, None, now)
+        return f"@{channel['username']}: {reason}"
     except IgError as exc:
+        if exc.code not in UNAVAILABLE_CODES and exc.code is not None:
+            reason = error_phrase(exc)
+            store.save_channel(channel["id"], "error", reason, None, now)
+            return f"@{channel['username']}: {reason}"
         # Не найден, не Business/Creator или возрастное ограничение.
         store.save_channel(channel["id"], "unavailable", error_phrase(exc), [], now)
-        return
+        return None
     videos = [m for m in media if m["video"]][:MEDIAN_OF]
     store.save_channel(channel["id"], "ok", None, videos, now)
+    return None
 
 
 def view(
@@ -104,11 +123,17 @@ def view(
             problem = NEED_FACEBOOK
         else:
             client = client_factory(settings, token, account.ig_user_id)
+            failed: list[str] = []
             try:
                 for c in stale:
-                    _refresh_channel(store, client, c, now)
+                    reason = _refresh_channel(store, client, c, now)
+                    if reason:
+                        failed.append(reason)
             except IgError as exc:
                 problem = f"Не обновилось: {error_phrase(exc)}"
+            else:
+                if failed:
+                    problem = "Не обновилось: " + "; ".join(failed[:3])
             finally:
                 close = getattr(client, "close", None)
                 if callable(close):
