@@ -1388,3 +1388,29 @@ def test_account_detail_without_access_shows_saved(
     assert d["totals"]["reels"] == 1 and d["totals"]["likes"] is None
     assert "нет доступа" in d["stats_problem"]
     assert not [c for c in gui["ig"].calls if c[0] == "stats"]
+
+
+def test_account_detail_skips_deleted_reel(
+    gui: dict[str, Any], memory_keyring: MemoryKeyring
+) -> None:
+    from reelsclipper.errors import IgError
+
+    app, ig = gui["app"], gui["ig"]
+    call(app, "POST", "/api/ig/login", {"token": SECRET_TOKEN})
+    aid = call(app, "GET", "/api/ig").json["accounts"][0]["id"]
+    _published(gui, None, 2, "a")
+    ig.stats = {"a1": {"likes": 7, "comments": 0, "views": None}}
+    real = ig.media_stats
+
+    def flaky(media_id: str) -> dict[str, int | None]:
+        if media_id == "a0":
+            raise IgError("Reel удалён", 100)
+        return real(media_id)
+
+    ig.media_stats = flaky  # type: ignore[method-assign]
+    d = call(app, "GET", f"/api/ig/{aid}/detail").json
+    assert d["stats_problem"] is None and d["totals"]["likes"] == 7
+    stat_calls = len([c for c in ig.calls if c[0] == "stats"])
+    call(app, "GET", f"/api/ig/{aid}/detail")
+    # Удалённый Reel не опрашивается повторно: статистика свежая.
+    assert len([c for c in ig.calls if c[0] == "stats"]) == stat_calls

@@ -1758,7 +1758,7 @@ async function viewAccount(id, refresh = false) {
   try { d = await api(`/api/ig/${id}/detail${refresh ? "?refresh=1" : ""}`); } catch (e) {
     return render(`<div class="row"><a href="#/ig" class="btn link">← Instagram</a></div><div class="alert bad"><span class="msg">${h(e.message)}</span></div>`);
   }
-  if (current.name !== "ig") return;
+  if (location.hash !== `#/ig/${id}`) return;  // успели уйти на другой экран или аккаунт
   const a = d.account, t = d.totals;
   const tile = (label, value, hint = "") => `<div class="stat"><div class="stat-v">${h(value)}</div><div class="stat-l">${h(label)}</div>${hint ? `<div class="stat-h">${h(hint)}</div>` : ""}</div>`;
   render(`<div class="row"><a href="#/ig" class="btn link">← Instagram</a></div>
@@ -1784,7 +1784,7 @@ async function viewAccount(id, refresh = false) {
       ${d.reels.map((r) => `<tr><td class="small" style="white-space:nowrap">${h(fmtWhen(r.published_at))}</td>
         <td><div><b>${h(r.hook || `Reel ${r.clip}`)}</b></div><div class="small muted">${h(r.caption)}</div></td>
         <td>${fmtNum(r.likes)}</td><td>${fmtNum(r.comments)}</td><td>${fmtNum(r.views)}</td>
-        <td class="actions">${r.permalink ? `<a class="btn small" href="${h(r.permalink)}" target="_blank" rel="noreferrer">Открыть</a>` : ""}</td></tr>`).join("")}
+        <td class="actions">${/^https:\/\//.test(r.permalink || "") ? `<a class="btn small" href="${h(r.permalink)}" target="_blank" rel="noreferrer">Открыть</a>` : ""}</td></tr>`).join("")}
       </tbody></table>` : `<div class="card muted">Приложение ещё не публиковало Reels в этот аккаунт.</div>`}`);
   const btn = document.getElementById("acc-refresh");
   btn.onclick = () => { btn.disabled = true; btn.textContent = "Обновляю…"; viewAccount(id, true); };

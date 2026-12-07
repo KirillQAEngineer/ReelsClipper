@@ -15,7 +15,7 @@ from reelsclipper import accounts
 from reelsclipper.adapters.instagram import is_facebook_token
 from reelsclipper.config import Settings
 from reelsclipper.core.publish_state import error_phrase
-from reelsclipper.errors import IgError
+from reelsclipper.errors import IgAuthError, IgError, IgQuotaError, IgTransientError
 from reelsclipper.models import IgAccount, IgAccountStatus, PublicationStatus
 from reelsclipper.publisher import account_of
 from reelsclipper.services import (
@@ -91,7 +91,14 @@ def detail(
             fresh: dict[str, dict[str, Any]] = {}
             try:
                 for mid in ids:
-                    fresh[mid] = client.media_stats(mid)
+                    try:
+                        fresh[mid] = client.media_stats(mid)
+                    except (IgAuthError, IgTransientError, IgQuotaError):
+                        raise
+                    except IgError:
+                        # Reel удалён или недоступен: пустая строка, чтобы не опрашивать
+                        # его при каждом открытии окна и не обрывать остальные.
+                        fresh[mid] = {"likes": None, "comments": None, "views": None}
             except IgError as exc:
                 stats_problem = f"Статистика не обновилась: {error_phrase(exc)}"
             finally:
