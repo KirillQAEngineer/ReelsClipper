@@ -1,5 +1,7 @@
 # ReelsClipper
 
+<img src="src/reelsclipper/assets/icon.png" alt="Лого ReelsClipper" width="96">
+
 Автоматическая нарезка Reels (9:16) из длинных роликов по ссылке.
 
 Статус: фичи 001–003 приняты, 004 и 005 в `main` и ждут приёмки на Mac. Фича 001: работает `reelsclipper run <ссылка>`: 5–10 клипов 9:16 с новыми метаданными и отчётом, автоматически или с ручным выбором моментов (`--pick`). После сбоя та же команда продолжает с незавершённого этапа. Приёмка на ПК владельца пройдена ([`acceptance.md`](docs/specs/001-link-to-clips/checklists/acceptance.md)).
@@ -239,7 +241,7 @@ GLOSSARY.md         глоссарий терминов проекта
 pyproject.toml, uv.lock           пакет reelsclipper и зависимости
 .env.example        все настройки REELSCLIPPER_* с комментариями
 src/reelsclipper/   код приложения (см. docs/architecture.md); gui/ окно (фича 003)
-scripts/            иконка приложения, замер нагрузки окна, деление тестов на шарды CI
+scripts/            иконка и лого (make_icon.py: icon.png, .icns для macOS, .ico для Windows), замер нагрузки окна, деление тестов на шарды CI
 tests/              unit, contract, integration; фикстуры ffmpeg и фейки
 docs/               архитектура, взаимодействие, CI/CD (ci.md)
 docs/constitution.md   конституция проекта (3.0.0)

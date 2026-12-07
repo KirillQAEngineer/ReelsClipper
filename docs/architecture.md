@@ -158,7 +158,9 @@ src/reelsclipper/
                       возобновление: зависшие running → failed «Прервано», готовые клипы
                       при перезапуске нарезки не пересоздаются
   assets/         [+] шрифт Montserrat ExtraBold (OFL) для субтитров и хука, SHA-256;
-                      иконка приложения icon.png/icon.icns (scripts/make_icon.py) [003]
+                      иконка и лого: серо-чёрное металлическое кольцо с play (#112),
+                      icon.png (окно, лого в боковой панели GUI), icon.icns (Dock,
+                      .app), icon.ico (Windows); все из scripts/make_icon.py [003]
   core/           [+] чистая логика без I/O, покрытие ≥ 80%:
     subtitles.py      [002] фрагменты 2–4 слова, перенос, ASS со стилями Sub и Hook;
                       [004] стиль заголовка из CoverStyle (размер, цвет, плашка/обводка,
@@ -231,7 +233,7 @@ tests/
                       ошибок консоли; [005] вкладки «Длина» и «Баннеры», окно своего ролика;
                       скриншоты в tests/gui/out/
 scripts/
-  make_icon.py    [003] генерация иконки (uv run --with pillow)
+  make_icon.py    [003] генерация иконки и лого во всех форматах (uv run --with pillow)
   measure_idle.py [003] CPU и память окна в простое (uv run --with psutil)
 ```
 
