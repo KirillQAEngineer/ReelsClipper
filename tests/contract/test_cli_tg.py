@@ -8,6 +8,7 @@ import pytest
 from typer.testing import CliRunner
 
 from reelsclipper import cli, telegram
+from reelsclipper.adapters.telegram import TelegramError
 from reelsclipper.config import Settings, load_settings
 from reelsclipper.secrets import get_tg_token
 from reelsclipper.store import Store
@@ -88,3 +89,66 @@ def test_link_without_token_explains(env: Settings) -> None:
     result = run("link", "@kino")
     assert result.exit_code == 2
     assert "tg login" in result.output
+
+
+def _published_pub(env: Settings) -> int:
+    from datetime import UTC, datetime, timedelta
+
+    from reelsclipper.joblog import JobLog
+    from reelsclipper.publisher import Publisher, queue_job
+    from tests.fakes import FakeInstagram as FI
+    from tests.publish_helpers import GOOD_PROBE, NOW, prepared_job
+
+    slot = datetime(2026, 12, 1, 15, 1, tzinfo=UTC)
+    with Store(env.db_path) as store:
+        account = store.get_account()
+        assert account and account.id
+        store.set_account_telegram(account.id, "-1001", "Кино", NOW - timedelta(days=1))
+        job = prepared_job(store, env, (50,))
+        queue_job(store, env, job, NOW)
+        log = JobLog(env.data_dir, name="publish.log")
+        Publisher(
+            store=store,
+            settings=env,
+            ig_factory=lambda a: FI(user_id="111"),
+            probe=lambda p: GOOD_PROBE,
+            notify=lambda m: None,
+            log=log,
+            sleep=lambda s: None,
+            tg_factory=lambda: (_ for _ in ()).throw(TelegramError("сеть", "net")),
+        ).run(slot)
+        log.close()
+        return store.job_publications(job.id)[0].id
+
+
+def test_send_resends_after_failure_and_guards_duplicates(
+    env: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tests.fakes import FakeTelegram
+
+    pub_id = _published_pub(env)
+    with Store(env.db_path) as store:
+        post = store.get_tg_post(pub_id)
+        assert post is not None and post.status.value == "failed"
+    fake = FakeTelegram()
+    monkeypatch.setattr(telegram, "make_client", lambda settings: fake)
+    result = run("send", str(pub_id))
+    assert result.exit_code == 0, result.output
+    assert len(fake.sent) == 1
+    again = run("send", str(pub_id))
+    assert again.exit_code == 2 and "--again" in again.output
+    assert run("send", str(pub_id), "--again").exit_code == 0 and len(fake.sent) == 2
+    assert run("send", "999").exit_code == 2
+
+
+def test_send_reports_failure(env: Settings, monkeypatch: pytest.MonkeyPatch) -> None:
+    from tests.fakes import FakeTelegram
+
+    pub_id = _published_pub(env)
+    monkeypatch.setattr(
+        telegram,
+        "make_client",
+        lambda settings: FakeTelegram(fail=TelegramError("нет прав", "rights")),
+    )
+    result = run("send", str(pub_id))
+    assert result.exit_code == 5 and "нет прав" in result.output

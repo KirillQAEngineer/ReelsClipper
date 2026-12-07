@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from reelsclipper.adapters.telegram import Channel, TelegramClient, TelegramError
 from reelsclipper.config import Settings
-from reelsclipper.models import IgAccount
+from reelsclipper.models import IgAccount, TgPost
 from reelsclipper.secrets import get_tg_token
 from reelsclipper.store import Store
 
@@ -39,3 +39,41 @@ def send_test(client: TelegramClient, account: IgAccount) -> None:
     if not account.tg_chat_id:
         raise TelegramError("У аккаунта нет канала: reelsclipper tg link", "chat")
     client.send_text(account.tg_chat_id, TEST_TEXT)
+
+
+def prepare_send(store: Store, pub_id: int, *, again: bool = False) -> TgPost:
+    """Ставит Reel в очередь отправки в канал аккаунта: после сбоя, прерывания или вручную.
+
+    Отправленный раньше Reel повторно уходит только с ``again`` (иначе в канале дубль).
+    """
+    from reelsclipper.models import PublicationStatus, TgStatus
+    from reelsclipper.publisher import account_of
+    from reelsclipper.store import StoreError
+
+    try:
+        pub = store.get_publication(pub_id)
+    except StoreError:
+        raise TelegramError(f"Нет публикации {pub_id}: reelsclipper queue", "chat") from None
+    if pub.status != PublicationStatus.PUBLISHED:
+        raise TelegramError("Reel ещё не опубликован в Instagram", "chat")
+    owner = account_of(store)(pub.account_id)
+    account = store.get_account(owner)
+    if account is None or not account.tg_chat_id:
+        raise TelegramError("У аккаунта нет канала: reelsclipper tg link", "chat")
+    post = store.get_tg_post(pub_id)
+    if post is None:
+        store.add_tg_post(pub_id, account.tg_chat_id)
+        post = store.get_tg_post(pub_id)
+        assert post is not None
+        return post
+    if post.status == TgStatus.SENT and not again:
+        raise TelegramError("Уже отправлен в канал; чтобы продублировать, добавь --again", "chat")
+    if post.status in (TgStatus.PENDING, TgStatus.SENDING) and not again:
+        raise TelegramError("Отправка уже в очереди или идёт", "chat")
+    return store.update_tg_post(
+        post.id,
+        status=TgStatus.PENDING,
+        error=None,
+        message_id=None,
+        chat_id=account.tg_chat_id,
+    )

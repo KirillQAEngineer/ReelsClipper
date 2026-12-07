@@ -253,7 +253,7 @@ def test_tg_post_one_per_publication_and_cascade(store: Store, settings: Setting
     done = store.update_tg_post(post.id, status=TgStatus.SENT, message_id=9, sent_at=NOW)
     assert done.status == TgStatus.SENT and done.message_id == 9
     with pytest.raises(Exception, match="Нельзя менять"):
-        store.update_tg_post(post.id, chat_id="x")
+        store.update_tg_post(post.id, publication_id=2)
     assert store.list_tg_posts((TgStatus.FAILED,)) == []
     store.delete_job(job.id)
     assert store.list_tg_posts() == []
@@ -313,3 +313,54 @@ def test_rate_limit_and_webhook_messages() -> None:
         c.me()
     with pytest.raises(TelegramError, match="webhook"):
         client_for(lambda m, p: err(409, "Conflict: webhook is active")).channels()
+
+
+def test_send_video_multipart_with_thumbnail(tmp_path: Any) -> None:
+    seen: dict[str, Any] = {}
+
+    def run(request: httpx.Request) -> httpx.Response:
+        seen["path"] = request.url.path.rsplit("/", 1)[-1]
+        seen["ctype"] = request.headers["content-type"]
+        seen["body"] = request.content
+        return httpx.Response(200, json={"ok": True, "result": {"message_id": 77}})
+
+    video, thumb = tmp_path / "r.mp4", tmp_path / "c.jpg"
+    video.write_bytes(b"VIDEOBYTES")
+    thumb.write_bytes(b"THUMBBYTES")
+    c = TelegramClient(TOKEN, transport=httpx.MockTransport(run))
+    assert c.send_video("-1001", video, "подпись", thumb) == 77
+    assert seen["path"] == "sendVideo" and seen["ctype"].startswith("multipart/form-data")
+    body = seen["body"]
+    assert b"VIDEOBYTES" in body and b"THUMBBYTES" in body and b'name="thumbnail"' in body
+    assert "подпись".encode() in body
+
+
+def test_send_video_refuses_big_file_and_long_caption_before_request(tmp_path: Any) -> None:
+    def never(request: httpx.Request) -> httpx.Response:
+        raise AssertionError("запрос не должен уйти")
+
+    c = TelegramClient(TOKEN, transport=httpx.MockTransport(never))
+    big = tmp_path / "big.mp4"
+    with big.open("wb") as f:
+        f.truncate(51 * 1024 * 1024)
+    with pytest.raises(TelegramError) as info:
+        c.send_video("-1001", big, "x")
+    assert info.value.kind == "size" and "50 МБ" in str(info.value)
+    small = tmp_path / "s.mp4"
+    small.write_bytes(b"x")
+    with pytest.raises(TelegramError, match="1024"):
+        c.send_video("-1001", small, "я" * 1025)
+
+
+def test_oversized_thumbnail_is_skipped(tmp_path: Any) -> None:
+    seen: dict[str, Any] = {}
+
+    def run(request: httpx.Request) -> httpx.Response:
+        seen["body"] = request.content
+        return httpx.Response(200, json={"ok": True, "result": {"message_id": 1}})
+
+    video, thumb = tmp_path / "r.mp4", tmp_path / "c.jpg"
+    video.write_bytes(b"V")
+    thumb.write_bytes(b"T" * (201 * 1024))
+    TelegramClient(TOKEN, transport=httpx.MockTransport(run)).send_video("-1001", video, "p", thumb)
+    assert b'name="thumbnail"' not in seen["body"]

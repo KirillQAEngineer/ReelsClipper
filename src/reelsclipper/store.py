@@ -209,7 +209,7 @@ ACCOUNT_COLUMNS_V8 = [
     ("tg_chat_title", "TEXT"),
     ("tg_linked_at", "TEXT"),
 ]
-_TG_FIELDS = ("status", "message_id", "sent_at", "error")
+_TG_FIELDS = ("status", "message_id", "sent_at", "error", "chat_id")
 _STORY_FIELDS = (
     "status",
     "attempts",
@@ -710,7 +710,11 @@ class Store:
                 )
 
     def set_account_telegram(
-        self, account_id: int, chat_id: str | None, title: str | None = None
+        self,
+        account_id: int,
+        chat_id: str | None,
+        title: str | None = None,
+        linked_at: datetime | None = None,
     ) -> IgAccount:
         """Привязывает канал Telegram к аккаунту или (``chat_id=None``) снимает привязку."""
         if self.get_account(account_id) is None:
@@ -722,7 +726,7 @@ class Store:
                 (
                     chat_id,
                     title if chat_id else None,
-                    _dt(utcnow()) if chat_id else None,
+                    _dt(linked_at or utcnow()) if chat_id else None,
                     account_id,
                 ),
             )
