@@ -166,6 +166,7 @@ function route() {
   if (name === "jobs" && parts[1] && parts[2] === "pick") return viewPick(parts[1]);
   if (name === "jobs" && parts[1]) return viewJob(parts[1]);
   if (name === "queue") return viewQueue();
+  if (name === "ig" && parts[1]) return viewAccount(Number(parts[1]));
   if (name === "ig") return viewIg();
   if (name === "templates") return viewTemplates(parts[1]);
   if (name === "settings") return viewSettings();
@@ -1707,7 +1708,7 @@ async function viewIg() {
     : soon(a) ? `<span class="acc-dot warn"></span>скоро истечёт` : `<span class="acc-dot ok"></span>активен`;
   box.innerHTML = `<table class="plan accounts"><thead><tr><th>Аккаунт</th><th>Статус</th><th>Доступ до</th><th>В плане</th><th></th></tr></thead><tbody>
     ${list.map((a) => `<tr data-aid="${a.id}">
-      <td><b>@${h(a.username)}</b> <span class="small muted">${h(a.type)}</span>${a.is_default ? ` <span class="tag-fixed">основной</span>` : ""}</td>
+      <td><a href="#/ig/${a.id}" class="acc-link"><b>@${h(a.username)}</b></a> <span class="small muted">${h(a.type)}</span>${a.is_default ? ` <span class="tag-fixed">основной</span>` : ""}</td>
       <td class="small" style="white-space:nowrap">${dot(a)}</td>
       <td class="small">${h(a.access_until)}</td>
       <td class="small">${a.queued}</td>
@@ -1737,6 +1738,56 @@ async function viewIg() {
       return deleteAccount(a, list);
     };
   });
+}
+
+// --- Окно аккаунта (#114) -------------------------------------------------------------
+
+function fmtNum(n) {
+  if (n == null) return "нет данных";
+  return Number(n).toLocaleString("ru-RU");
+}
+
+function fmtWhen(iso) {
+  if (!iso) return "";
+  return new Date(iso).toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" });
+}
+
+async function viewAccount(id, refresh = false) {
+  if (!refresh) render(`<div class="row"><a href="#/ig" class="btn link">← Instagram</a></div><div class="card muted">Загружаю статистику…</div>`);
+  let d;
+  try { d = await api(`/api/ig/${id}/detail${refresh ? "?refresh=1" : ""}`); } catch (e) {
+    return render(`<div class="row"><a href="#/ig" class="btn link">← Instagram</a></div><div class="alert bad"><span class="msg">${h(e.message)}</span></div>`);
+  }
+  if (location.hash !== `#/ig/${id}`) return;  // успели уйти на другой экран или аккаунт
+  const a = d.account, t = d.totals;
+  const tile = (label, value, hint = "") => `<div class="stat"><div class="stat-v">${h(value)}</div><div class="stat-l">${h(label)}</div>${hint ? `<div class="stat-h">${h(hint)}</div>` : ""}</div>`;
+  render(`<div class="row"><a href="#/ig" class="btn link">← Instagram</a></div>
+    <div class="row"><h1 style="margin:0">@${h(a.username)}</h1><span class="small muted">${h(a.type)}</span>${a.is_default ? `<span class="tag-fixed">основной</span>` : ""}<span class="spacer"></span>
+      <button class="btn" id="acc-refresh">Обновить</button></div>
+    ${d.problem ? `<div class="alert bad"><span class="msg">${h(d.problem)}</span></div>` : ""}
+    <div class="card"><div class="acc-info small">
+      <div><span class="muted">Вход:</span> ${h(d.login || "ключа нет")}</div>
+      <div><span class="muted">Доступ до:</span> ${h(a.access_until)}</div>
+      <div><span class="muted">Публикации за сутки:</span> ${d.quota ? `${d.quota.used} из ${d.quota.total}` : "не проверить"}</div>
+      <div><span class="muted">В плане:</span> ${a.queued}</div></div></div>
+    <h2>Активность аккаунта</h2>
+    <div class="stats">
+      ${tile("Reels опубликовано", fmtNum(t.reels))}
+      ${tile("Лайки", fmtNum(t.likes))}
+      ${tile("Комментарии", fmtNum(t.comments))}
+      ${tile("Просмотры", fmtNum(t.views), t.views == null && t.reels ? "нужно право instagram_manage_insights" : "")}
+      ${tile("Сторис", fmtNum(t.stories), "опубликованные приложением")}
+    </div>
+    <div class="small muted" style="margin:6px 0 12px">${d.stats_updated_at ? `Статистика от ${h(fmtWhen(d.stats_updated_at))}, обновляется раз в сутки.` : "Статистики ещё нет."}${d.stats_problem ? ` <span class="bad-text">${h(d.stats_problem)}</span>` : ""}</div>
+    <h2>Reels, опубликованные приложением</h2>
+    ${d.reels.length ? `<table class="plan"><thead><tr><th>Дата</th><th>Reel</th><th>Лайки</th><th>Комментарии</th><th>Просмотры</th><th></th></tr></thead><tbody>
+      ${d.reels.map((r) => `<tr><td class="small" style="white-space:nowrap">${h(fmtWhen(r.published_at))}</td>
+        <td><div><b>${h(r.hook || `Reel ${r.clip}`)}</b></div><div class="small muted">${h(r.caption)}</div></td>
+        <td>${fmtNum(r.likes)}</td><td>${fmtNum(r.comments)}</td><td>${fmtNum(r.views)}</td>
+        <td class="actions">${/^https:\/\//.test(r.permalink || "") ? `<a class="btn small" href="${h(r.permalink)}" target="_blank" rel="noreferrer">Открыть</a>` : ""}</td></tr>`).join("")}
+      </tbody></table>` : `<div class="card muted">Приложение ещё не публиковало Reels в этот аккаунт.</div>`}`);
+  const btn = document.getElementById("acc-refresh");
+  btn.onclick = () => { btn.disabled = true; btn.textContent = "Обновляю…"; viewAccount(id, true); };
 }
 
 function guide() {

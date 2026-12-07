@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
@@ -11,7 +12,7 @@ import pytest
 
 from reelsclipper import services
 from reelsclipper.config import Settings
-from reelsclipper.errors import IgAuthError
+from reelsclipper.errors import IgAuthError, IgTransientError
 from reelsclipper.gui.server import GuiContext, make_app
 from reelsclipper.models import (
     CaptionEntry,
@@ -1303,3 +1304,113 @@ def test_upload_stream_job_and_delete(
     row = next(j for j in listed if j["id"] == job_id)
     assert row["kind"] == "upload" and row["kind_label"] == "Свой ролик"
     assert row["title"] == "file://Мой ролик.mp4"  # название из файла после этапа загрузки
+
+
+# --- окно аккаунта (#114) ------------------------------------------------------------------
+
+
+def _published(gui: dict[str, Any], account_id: int | None, n: int, media: str) -> None:
+    with _store(gui) as s:
+        job = prepared_job(s, gui["settings"], tuple(50 for _ in range(n)))
+        services.queue_add(s, gui["settings"], job, NOW, account_id=account_id)
+        for i, pub in enumerate(p for p in s.list_publications() if p.job_id == job.id):
+            s.update_publication(
+                pub.id,
+                status=PublicationStatus.PUBLISHED,
+                media_id=f"{media}{i}",
+                permalink=f"https://www.instagram.com/reel/{media}{i}/",
+                published_at=NOW,
+            )
+
+
+def test_account_detail_stats_cache_and_refresh(
+    gui: dict[str, Any], memory_keyring: MemoryKeyring
+) -> None:
+    app, ig = gui["app"], gui["ig"]
+    second = FakeInstagram(user_id="222", username="second")
+    other_token = "IGAAsecondAccountToken123456789"
+    gui["ctx"].client_factory = lambda settings, token, user_id=None: (
+        second if token == other_token else ig
+    )
+    call(app, "POST", "/api/ig/login", {"token": SECRET_TOKEN})
+    call(app, "POST", "/api/ig/login", {"token": other_token})
+    first_id, second_id = (a["id"] for a in call(app, "GET", "/api/ig").json["accounts"])
+    _published(gui, None, 2, "a")
+    _published(gui, second_id, 1, "b")
+    ig.stats = {
+        "a0": {"likes": 10, "comments": 1, "views": None},
+        "a1": {"likes": 30, "comments": 4, "views": None},
+    }
+
+    r = call(app, "GET", f"/api/ig/{first_id}/detail")
+    assert r.status == 200
+    d = r.json
+    assert SECRET_TOKEN.encode() not in r.body
+    assert d["account"]["username"] == "kirill_reels"
+    assert d["login"].startswith("Instagram Login")
+    assert d["quota"] == {"used": 0, "total": 100} and d["problem"] is None
+    assert sorted(x["permalink"] for x in d["reels"]) == [
+        "https://www.instagram.com/reel/a0/",
+        "https://www.instagram.com/reel/a1/",
+    ]
+    assert d["totals"] == {"reels": 2, "likes": 40, "comments": 5, "views": None, "stories": 0}
+    assert d["stats_problem"] is None and d["stats_updated_at"]
+    assert len([c for c in ig.calls if c[0] == "stats"]) == 2
+
+    # Меньше суток: из базы, без запросов; кнопка «Обновить» запрашивает заново.
+    ig.stats["a0"] = {"likes": 99, "comments": 1, "views": 500}
+    assert call(app, "GET", f"/api/ig/{first_id}/detail").json["totals"]["likes"] == 40
+    assert len([c for c in ig.calls if c[0] == "stats"]) == 2
+    fresh = call(app, "GET", f"/api/ig/{first_id}/detail?refresh=1").json
+    assert fresh["totals"]["likes"] == 129 and fresh["totals"]["views"] == 500
+
+    # Через сутки обновляется само; ошибка сети оставляет сохранённое и объясняет.
+    gui["ctx"].now = lambda: NOW + timedelta(hours=25)
+    ig.fail["stats"] = IgTransientError("сеть упала")
+    late = call(app, "GET", f"/api/ig/{first_id}/detail").json
+    assert late["totals"]["likes"] == 129 and "не обновилась" in late["stats_problem"]
+
+    other = call(app, "GET", f"/api/ig/{second_id}/detail").json
+    assert [x["permalink"] for x in other["reels"]] == ["https://www.instagram.com/reel/b0/"]
+    assert call(app, "GET", "/api/ig/999/detail").status == 404
+
+
+def test_account_detail_without_access_shows_saved(
+    gui: dict[str, Any], memory_keyring: MemoryKeyring
+) -> None:
+    app = gui["app"]
+    call(app, "POST", "/api/ig/login", {"token": SECRET_TOKEN})
+    aid = call(app, "GET", "/api/ig").json["accounts"][0]["id"]
+    _published(gui, None, 1, "a")
+    call(app, "POST", "/api/ig/logout")
+    d = call(app, "GET", f"/api/ig/{aid}/detail").json
+    assert d["problem"] and d["quota"] is None
+    assert d["totals"]["reels"] == 1 and d["totals"]["likes"] is None
+    assert "нет доступа" in d["stats_problem"]
+    assert not [c for c in gui["ig"].calls if c[0] == "stats"]
+
+
+def test_account_detail_skips_deleted_reel(
+    gui: dict[str, Any], memory_keyring: MemoryKeyring
+) -> None:
+    from reelsclipper.errors import IgError
+
+    app, ig = gui["app"], gui["ig"]
+    call(app, "POST", "/api/ig/login", {"token": SECRET_TOKEN})
+    aid = call(app, "GET", "/api/ig").json["accounts"][0]["id"]
+    _published(gui, None, 2, "a")
+    ig.stats = {"a1": {"likes": 7, "comments": 0, "views": None}}
+    real = ig.media_stats
+
+    def flaky(media_id: str) -> dict[str, int | None]:
+        if media_id == "a0":
+            raise IgError("Reel удалён", 100)
+        return real(media_id)
+
+    ig.media_stats = flaky  # type: ignore[method-assign]
+    d = call(app, "GET", f"/api/ig/{aid}/detail").json
+    assert d["stats_problem"] is None and d["totals"]["likes"] == 7
+    stat_calls = len([c for c in ig.calls if c[0] == "stats"])
+    call(app, "GET", f"/api/ig/{aid}/detail")
+    # Удалённый Reel не опрашивается повторно: статистика свежая.
+    assert len([c for c in ig.calls if c[0] == "stats"]) == stat_calls

@@ -306,3 +306,49 @@ def test_upload_retriable_rupload_error_is_transient(tmp_path: Path) -> None:
 
     with pytest.raises(IgTransientError):
         _client(handler).upload("c1", reel)
+
+
+# --- статистика медиа (окно аккаунта, #114) -----------------------------------------------
+
+
+def _stats_handler(insights: httpx.Response) -> Callable[[httpx.Request], httpx.Response]:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/m1/insights"):
+            assert request.url.params["metric"] == "views"
+            return insights
+        assert request.url.path.endswith("/m1")
+        assert request.url.params["fields"] == "like_count,comments_count"
+        return httpx.Response(200, json={"like_count": 120, "comments_count": 7, "id": "m1"})
+
+    return handler
+
+
+def test_media_stats_with_views() -> None:
+    insights = httpx.Response(
+        200, json={"data": [{"name": "views", "period": "lifetime", "values": [{"value": 4300}]}]}
+    )
+    assert _client(_stats_handler(insights)).media_stats("m1") == {
+        "likes": 120,
+        "comments": 7,
+        "views": 4300,
+    }
+
+
+def test_media_stats_without_insights_permission_has_no_views() -> None:
+    denied = httpx.Response(
+        400, json={"error": {"message": "Permission missing", "code": 10, "type": "OAuthException"}}
+    )
+    assert _client(_stats_handler(denied)).media_stats("m1") == {
+        "likes": 120,
+        "comments": 7,
+        "views": None,
+    }
+
+
+def test_media_stats_bad_token_and_network_still_fail() -> None:
+    expired = httpx.Response(400, json={"error": {"message": "Session expired", "code": 190}})
+    with pytest.raises(IgAuthError):
+        _client(_stats_handler(expired)).media_stats("m1")
+    down = httpx.Response(503, json={"error": {"message": "down", "code": 2}})
+    with pytest.raises(IgTransientError):
+        _client(_stats_handler(down)).media_stats("m1")

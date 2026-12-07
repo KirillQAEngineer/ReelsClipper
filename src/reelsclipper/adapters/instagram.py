@@ -310,3 +310,46 @@ class InstagramClient:
         )
         rows = data.get("data")
         return [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
+
+    def media_stats(self, media_id: str) -> dict[str, int | None]:
+        """Лайки, комментарии и просмотры своего медиа (#114).
+
+        Просмотры берутся из insights (метрика ``views``) и требуют права
+        ``instagram_manage_insights``; без него и при любой ошибке insights, кроме сети и
+        недействительного ключа, ``views`` равно ``None`` («нет данных», не ноль).
+        """
+        data = self._get(media_id, fields="like_count,comments_count")
+        stats: dict[str, int | None] = {
+            "likes": _int(data.get("like_count")),
+            "comments": _int(data.get("comments_count")),
+            "views": None,
+        }
+        try:
+            insights = self._get(f"{media_id}/insights", metric="views")
+        except (IgTransientError, IgQuotaError):
+            raise
+        except IgError as exc:
+            if exc.code == 190:
+                raise
+            return stats
+        stats["views"] = _metric(insights, "views")
+        return stats
+
+
+def _int(value: Any) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _metric(insights: Mapping[str, Any], name: str) -> int | None:
+    """Значение метрики из ответа insights: ``values[0].value`` или ``total_value.value``."""
+    rows = insights.get("data")
+    for row in rows if isinstance(rows, list) else []:
+        if not isinstance(row, dict) or row.get("name") != name:
+            continue
+        values = row.get("values")
+        if isinstance(values, list) and values and isinstance(values[0], dict):
+            return _int(values[0].get("value"))
+        total = row.get("total_value")
+        if isinstance(total, dict):
+            return _int(total.get("value"))
+    return None

@@ -143,6 +143,8 @@ src/reelsclipper/
                   [005] свой ключ у каждого аккаунта, перенос общего ключа
   accounts.py     [005] несколько аккаунтов: добавить (вход 002), основной, удалить с
                       переводом или снятием Reels из плана (AccountInUse, код 4), вид без токена
+  account_detail.py [#114] окно аккаунта: вход, лимит, Reels приложения и их статистика
+                      (лайки, комментарии, просмотры из insights), кеш `media_stats` на сутки
   osscheduler.py  [002] автозапуск publish --due: plist launchd, systemd timer, schtasks;
                       отметка последнего прохода publish.last
   config.py       [+] настройки REELSCLIPPER_* и .env, пороги длительности, только локальный Ollama
@@ -262,6 +264,8 @@ scripts/
 
 Фича 002 добавляет в базу таблицы `ig_account` (одна строка, токен вне базы) и
 `publications` (очередь и статусы публикаций, уникальная пара задача + клип).
+Схема v5 (#114) добавляет `media_stats`: лайки, комментарии и просмотры (`NULL` = нет
+данных) опубликованных Reels по `media_id` и время обновления.
 Раскладка: [`contracts/job-folder.md`](specs/002-instagram-publishing/contracts/job-folder.md).
 
 Фича 004 (схема v3): таблица `templates` (шаблоны по ключу аккаунта `default` или
@@ -413,6 +417,13 @@ ReelsClipper.app (~/Applications, скрипт запускает .venv прое
                   с banners и POST .../banners/preview (кадр с баннерами до сохранения)
        POST /api/uploads (сырое тело, X-Filename), POST /api/jobs/upload, DELETE
                   /api/uploads/<id> -> свой ролик (005, US5), воркер upload --job
+       GET /api/ig/<id>/detail[?refresh=1] -> окно аккаунта (#114, маршрут #/ig/<id>):
+                  вход (IGAA/EAA), доступ до, лимит за сутки, итоги и последние 50 Reels,
+                  опубликованных приложением, со статистикой. Статистика из `media_stats`;
+                  старше суток или по кнопке «Обновить» запрашивается у Instagram
+                  (поля like_count, comments_count, insights views; без права
+                  instagram_manage_insights просмотры «нет данных»). Ошибка Instagram не
+                  роняет окно: сохранённые цифры и причина в `stats_problem`. Сторис = 0 до #116
        тяжёлые операции -> python -m reelsclipper.worker <op> (nice 10, heavy.lock,
                            data_dir/workers/<id>.json), живут после закрытия окна
   интерфейс опрашивает /api/state: 1 с при работе, 15 с в простое, не опрашивает свернутым
