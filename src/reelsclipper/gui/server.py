@@ -1780,6 +1780,19 @@ def make_app(ctx: GuiContext) -> Bottle:
             account = accounts.set_default(s, aid)
             return accounts.view(s, settings, account, ctx.now())
 
+    @app.post("/api/ig/<aid:int>/stories")
+    @api
+    def ig_stories(aid: int) -> dict[str, Any]:
+        """Включатель автосторис аккаунта (#116)."""
+        settings = ctx.settings()
+        enabled = bool(body().get("enabled"))
+        with store() as s:
+            try:
+                account = accounts.set_stories(s, aid, enabled)
+            except ServiceError as exc:
+                raise ApiError(404, exc.message) from None
+            return accounts.view(s, settings, account, ctx.now())
+
     @app.get("/api/ig/<aid:int>/status")
     @api
     def ig_account_status(aid: int) -> dict[str, Any]:

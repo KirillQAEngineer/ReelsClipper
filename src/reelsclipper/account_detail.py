@@ -147,8 +147,8 @@ def detail(
             "likes": summed("likes"),
             "comments": summed("comments"),
             "views": summed("views"),
-            # Сторис, опубликованные приложением: появятся с автосторис (#116).
-            "stories": 0,
+            # Сторис, опубликованные приложением (автосторис, #116).
+            "stories": store.count_stories(account.id or 0),
         },
         "reels": reels,
     }

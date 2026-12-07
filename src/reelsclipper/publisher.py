@@ -40,6 +40,8 @@ from reelsclipper.models import (
     Publication,
     PublicationStatus,
     PublishAsset,
+    Story,
+    StoryStatus,
     utcnow,
 )
 from reelsclipper.secrets import can_store, mask, set_token
@@ -58,6 +60,14 @@ WARN_EVERY = timedelta(hours=24)
 MEDIA_LOOKBACK = timedelta(days=1)
 # Планировщик ОС запускает проход каждые 5 минут: слот старше 15 минут считается пропущенным.
 CATCH_UP_GRACE = timedelta(minutes=15)
+
+SS = StoryStatus
+STORY_GIVE_UP = timedelta(hours=12)  # сторис старше этого уже не выкладывается (она живёт сутки)
+STORY_ATTEMPTS = 3
+STORY_RETRY = timedelta(minutes=10)
+STORY_MIN_S = 3.0
+STORY_MAX_BYTES = 100 * 1024 * 1024
+STORY_TAIL_S = 0.5  # запас при обрезке: «ровно 60 с» после -c copy бывает 60.02
 
 PAUSE_TEXT = "Доступ к Instagram истёк. Очередь на паузе: reelsclipper ig login."
 
@@ -357,6 +367,8 @@ class Publisher:
     notify: Callable[[str], None]
     log: JobLog
     sleep: Callable[[float], None] = time.sleep
+    # Обрезка до лимита сторис: (источник, результат, секунд); без неё длинный Reel не режется.
+    cut: Callable[[Path, Path, float], Any] | None = None
     poll_interval_s: float = POLL_INTERVAL_S
     poll_timeout_s: float = POLL_TIMEOUT_S
     _clients: dict[int | None, Any] = field(default_factory=dict, init=False)
@@ -454,6 +466,8 @@ class Publisher:
                 for pub in self.store.due_publications(now):
                     if (only is None or pub.id == only) and self._mine(pub, owner):
                         self._publish(pub, now)
+                if only is None:
+                    self._stories(now)
             except _Stop:
                 self._result.paused = True
         self._account = None
@@ -642,6 +656,7 @@ class Publisher:
             except Exception as exc:
                 self.log.warning("publish.permalink_failed", pub=pub.id, error=mask(str(exc)))
         self._result.published.append(pub.id)
+        self._plan_story(pub, when)
         self.log.info("publish.done", pub=pub.id, media=media_id, permalink=link)
         self._report(pub)
         if pub.caught_up:
@@ -651,6 +666,167 @@ class Publisher:
             )
         else:
             self.notify(f"Reel опубликован: «{asset.hook}». {link}".rstrip())
+
+    # --- автосторис (#116) ---------------------------------------------------------------
+
+    def _plan_story(self, pub: Publication, when: datetime) -> None:
+        """К новому Reel аккаунта с включённым автосторис ставится одна сторис."""
+        account = self._account and self.store.get_account(self._account.id)
+        if account is None or not account.stories_enabled:
+            return
+        due = when + timedelta(minutes=self.settings.story_delay_min)
+        if self.store.add_story(pub.id, account.id, due):
+            self.log.info("story.planned", pub=pub.id, account=account.username, due=due)
+
+    def _stories(self, now: datetime) -> None:
+        """Сторис текущего аккаунта: незавершённые разбираются, наступившие выходят."""
+        account = self._account and self.store.get_account(self._account.id)
+        if account is None:
+            return
+        open_ = (SS.QUEUED, SS.UPLOADING, SS.PUBLISHING)
+        for st in self.store.list_stories(open_):
+            if st.account_id != account.id:
+                continue
+            if not account.stories_enabled:
+                self.store.update_story(st.id, status=SS.SKIPPED, error="автосторис отключены")
+                continue
+            if st.next_attempt_at is not None and st.next_attempt_at > now:
+                continue
+            if st.status == SS.QUEUED and st.due_at > now:
+                continue
+            self._story(st, now)
+
+    def _story(self, st: Story, now: datetime) -> None:
+        try:
+            if now - st.due_at > STORY_GIVE_UP:
+                self.store.update_story(st.id, status=SS.SKIPPED, error="пропущена: слишком поздно")
+                return
+            if st.container_id and st.status == SS.PUBLISHING:
+                st = self._story_resume(st)
+            elif st.status != SS.QUEUED:
+                # Сбой посреди загрузки: файл мог уйти не весь, начинаем с нового контейнера.
+                st = self.store.update_story(st.id, status=SS.QUEUED, container_id=None)
+            if st.status == SS.QUEUED:
+                st = self._story_upload(st)
+            if st.status == SS.PUBLISHING:
+                self._story_publish(st, now)
+        except _Stop:
+            raise
+        except Exception as exc:
+            self._story_failed(st, exc, now)
+
+    def _story_resume(self, st: Story) -> Story:
+        """Прерванную публикацию сторис не дублируем: сначала смотрим статус контейнера."""
+        assert st.container_id is not None
+        code = self.ig().container_status(st.container_id)[0].upper()
+        if code == "PUBLISHED":
+            self.log.info("story.done", story=st.id, media=None)
+            return self.store.update_story(
+                st.id, status=SS.PUBLISHED, published_at=utcnow(), error=None
+            )
+        if code == "FINISHED":
+            return st
+        if code in ("ERROR", "EXPIRED"):
+            return self.store.update_story(st.id, status=SS.QUEUED, container_id=None)
+        # Контейнер ещё обрабатывается: ждём, новый не создаём (иначе возможен дубль).
+        raise IgTransientError("Instagram ещё обрабатывает сторис")
+
+    def _story_file(self, pub: Publication) -> tuple[Path, bool]:
+        """Файл сторис: тот же ролик, что ушёл в Reel; длиннее лимита обрезается с начала."""
+        job, asset = self._job_asset(pub)
+        reel = job.job_dir / asset.file
+        if not reel.exists():
+            raise FileNotFoundError(reel)
+        duration = float(self.probe(reel).get("format", {}).get("duration") or 0)
+        if duration < STORY_MIN_S:
+            raise _Unfit(f"ролик {duration:.1f} с, сторис от 3 с")
+        limit = float(self.settings.story_max_s)
+        if duration > limit:
+            if self.cut is None:
+                raise _Unfit(f"ролик {duration:.0f} с, сторис до {limit:.0f} с")
+            dest = job.job_dir / f"story_{pub.clip_index}.mp4"
+            try:
+                self.cut(reel, dest, limit - STORY_TAIL_S)
+            except BaseException:
+                dest.unlink(missing_ok=True)
+                raise
+            return dest, True
+        return reel, False
+
+    def _story_upload(self, st: Story) -> Story:
+        used, total = self.ig().publishing_limit()
+        if used >= total:
+            # Суточный лимит занят: сторис ждёт, это не сбой и не попытка.
+            self.store.update_story(
+                st.id, next_attempt_at=utcnow() + timedelta(hours=1), error="суточный лимит"
+            )
+            self.log.info("story.quota", story=st.id)
+            return st
+        pub = self.store.get_publication(st.publication_id)
+        path, temp = self._story_file(pub)
+        try:
+            if path.stat().st_size > STORY_MAX_BYTES:
+                raise _Unfit(f"файл {path.stat().st_size / 1e6:.0f} МБ, сторис до 100 МБ")
+            container_id = self.ig().create_story_container()
+            st = self.store.update_story(st.id, status=SS.UPLOADING, container_id=container_id)
+            client = self.ig()
+            client.on_upload_progress = None
+            client.upload(container_id, path)
+        finally:
+            if temp:
+                path.unlink(missing_ok=True)
+        waited = 0.0
+        while True:
+            code, detail = self.ig().container_status(container_id)
+            code = code.upper()
+            if code == "FINISHED":
+                break
+            if code in ("ERROR", "EXPIRED"):
+                raise IgTransientError(f"Instagram не обработал сторис: {detail or code}")
+            if waited >= self.poll_timeout_s:
+                raise IgTransientError("Instagram слишком долго обрабатывает сторис")
+            self.sleep(self.poll_interval_s)
+            waited += self.poll_interval_s
+        return self.store.update_story(st.id, status=SS.PUBLISHING)
+
+    def _story_publish(self, st: Story, now: datetime) -> None:
+        assert st.container_id is not None
+        media_id = self.ig().publish(st.container_id)
+        self.store.update_story(
+            st.id, status=SS.PUBLISHED, media_id=media_id, published_at=utcnow(), error=None
+        )
+        self.log.info("story.done", story=st.id, media=media_id)
+        name = f" @{self._account.username}" if self._account else ""
+        self.notify(f"Сторис{name} опубликована.")
+
+    def _story_failed(self, st: Story, exc: BaseException, now: datetime) -> None:
+        if isinstance(exc, IgAuthError):
+            if st.status != SS.PUBLISHING:
+                self.store.update_story(st.id, status=SS.QUEUED, container_id=None)
+            self._lose_access(exc)
+            raise _Stop from None
+        attempts = st.attempts + 1
+        fatal = classify_error(exc) == ErrorKind.FATAL
+        phrase = error_phrase(exc)
+        if fatal or attempts >= STORY_ATTEMPTS:
+            self.store.update_story(
+                st.id, status=SS.FAILED, attempts=attempts, container_id=None, error=phrase
+            )
+            self.log.error("story.failed", story=st.id, error=phrase)
+            self.notify(f"Сторис не вышла: {phrase}")
+            return
+        # Ответ publish мог потеряться при уже вышедшей сторис: контейнер сохраняем, и
+        # повтор сверит его статус (_story_resume), а не выложит вторую сторис.
+        keep = st.status == SS.PUBLISHING and st.container_id is not None
+        self.store.update_story(
+            st.id,
+            status=SS.PUBLISHING if keep else SS.QUEUED,
+            attempts=attempts,
+            container_id=st.container_id if keep else None,
+            next_attempt_at=now + STORY_RETRY * attempts,
+            error=phrase,
+        )
+        self.log.warning("story.retry", story=st.id, attempts=attempts, error=phrase)
 
     # --- сбои ---------------------------------------------------------------------------
 

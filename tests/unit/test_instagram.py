@@ -152,6 +152,18 @@ def test_network_error_is_transient() -> None:
     assert TOKEN not in str(info.value)
 
 
+def test_create_story_container_has_no_caption() -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={"id": "s1"})
+
+    client = _client(handler, user_id=UID)
+    assert client.create_story_container() == "s1"
+    assert _form(seen[0]) == {"media_type": "STORIES", "upload_type": "resumable"}
+
+
 def test_error_message_is_masked() -> None:
     client = _client(_error(400, code=100, message=f"bad access_token={TOKEN}"), user_id=UID)
     with pytest.raises(IgError) as info:
