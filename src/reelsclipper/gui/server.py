@@ -30,6 +30,7 @@ from bottle import Bottle, HTTPResponse, request, response, static_file
 from reelsclipper import (
     account_detail,
     accounts,
+    analytics,
     envfile,
     films,
     metadata_view,
@@ -62,7 +63,13 @@ from reelsclipper.progress import eta_seconds, stage_progress
 from reelsclipper.publisher import read_progress
 from reelsclipper.secrets import can_store, mask
 from reelsclipper.services import QUEUE_LABELS, TYPE_LABELS, ServiceError
-from reelsclipper.store import AccountNotFound, JobNotFound, Store
+from reelsclipper.store import (
+    AccountNotFound,
+    ChannelConflict,
+    ChannelNotFound,
+    JobNotFound,
+    Store,
+)
 
 STATIC = resources.files("reelsclipper.gui") / "static"
 JOB_LIMIT = 50
@@ -1784,6 +1791,67 @@ def make_app(ctx: GuiContext) -> Bottle:
             problem = mask(exc.message.replace(": reelsclipper ig login", ""))
             return {"quota": None, "problem": problem}
         return {"quota": {"used": used, "total": total}, "problem": None}
+
+    @app.get("/api/analytics")
+    @api
+    def analytics_view() -> dict[str, Any]:
+        """«Аналитика» (#115): каналы аккаунта и карусель залетевших роликов."""
+        settings = ctx.settings()
+        if not settings.db_path.exists():
+            return {"accounts": [], "account_id": None}
+        raw = request.query.get("account")
+        if raw and not raw.isdigit():
+            raise ApiError(400, "Номер аккаунта числом", "account")
+        with store() as s:
+            listing: list[dict[str, Any]] = [
+                {"id": a.id, "username": a.username, "is_default": a.is_default}
+                for a in s.list_accounts()
+            ]
+            if not listing:
+                return {"accounts": [], "account_id": None}
+            aid: int = (
+                int(raw)
+                if raw
+                else int(next((a["id"] for a in listing if a["is_default"]), listing[0]["id"]))
+            )
+            try:
+                data = analytics.view(
+                    s,
+                    settings,
+                    ctx.client_factory,
+                    aid,
+                    ctx.now(),
+                    refresh=request.query.get("refresh") == "1",
+                )
+            except AccountNotFound:
+                raise ApiError(404, "Аккаунт не найден") from None
+        return {"accounts": listing, **data}
+
+    @app.post("/api/analytics/channels")
+    @api
+    def analytics_add() -> dict[str, Any]:
+        data = body()
+        account_id = data.get("account_id")
+        if not isinstance(account_id, int) or isinstance(account_id, bool):
+            raise ApiError(400, "Номер аккаунта числом", "account_id")
+        with store() as s:
+            try:
+                return analytics.add_channel(s, account_id, str(data.get("username") or ""))
+            except AccountNotFound:
+                raise ApiError(404, "Аккаунт не найден", "account_id") from None
+            except ChannelConflict as exc:
+                raise ApiError(409, str(exc), "username") from None
+
+    @app.delete("/api/analytics/channels/<cid:int>")
+    @api
+    def analytics_remove(cid: int) -> Any:
+        with store() as s:
+            try:
+                analytics.remove_channel(s, cid)
+            except ChannelNotFound:
+                raise ApiError(404, "Канал не найден") from None
+        response.status = 204
+        return None
 
     @app.get("/api/ig/<aid:int>/detail")
     @api

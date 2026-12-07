@@ -12,7 +12,7 @@ import pytest
 
 from reelsclipper import services
 from reelsclipper.config import Settings
-from reelsclipper.errors import IgAuthError, IgTransientError
+from reelsclipper.errors import IgAuthError, IgError, IgTransientError
 from reelsclipper.gui.server import GuiContext, make_app
 from reelsclipper.models import (
     CaptionEntry,
@@ -1414,3 +1414,151 @@ def test_account_detail_skips_deleted_reel(
     call(app, "GET", f"/api/ig/{aid}/detail")
     # Удалённый Reel не опрашивается повторно: статистика свежая.
     assert len([c for c in ig.calls if c[0] == "stats"]) == stat_calls
+
+
+# --- «Аналитика» (#115) --------------------------------------------------------------------
+
+EAA_TOKEN = "EAAfacebookLoginToken1234567890"
+
+
+def _video(i: int, likes: int | None, kind: bool = True) -> dict[str, Any]:
+    return {
+        "id": f"m{i}",
+        "permalink": f"https://www.instagram.com/reel/m{i}/",
+        "thumb": f"https://cdn.example/m{i}.jpg",
+        "caption": f"Ролик {i}",
+        "timestamp": f"2026-12-0{(i % 7) + 1}T10:00:00+0000",
+        "video": kind,
+        "likes": likes,
+        "comments": i,
+        "views": None,
+    }
+
+
+def _channel_media(spike_likes: int, count: int = 25) -> list[dict[str, Any]]:
+    rows = [_video(i, 100 + i) for i in range(count)]
+    rows[3] = _video(3, spike_likes)
+    rows.append(_video(99, 5000, kind=False))  # фото не считается
+    return rows
+
+
+def _login_eaa(gui: dict[str, Any]) -> int:
+    ok = call(gui["app"], "POST", "/api/ig/login", {"token": EAA_TOKEN, "ig_user_id": "1784"})
+    assert ok.status == 200
+    return int(call(gui["app"], "GET", "/api/ig").json["accounts"][0]["id"])
+
+
+def test_analytics_viral_carousel_and_channels(
+    gui: dict[str, Any], memory_keyring: MemoryKeyring
+) -> None:
+    app, ig = gui["app"], gui["ig"]
+    aid = _login_eaa(gui)
+    ig.channels = {
+        "hot.channel": _channel_media(900),
+        "calm.channel": [_video(i, 50) for i in range(10)],
+    }
+
+    added = call(
+        app, "POST", "/api/analytics/channels", {"account_id": aid, "username": "@Hot.Channel"}
+    )
+    assert added.status == 200 and added.json["username"] == "hot.channel"
+    assert (
+        call(
+            app, "POST", "/api/analytics/channels", {"account_id": aid, "username": "hot.channel"}
+        ).status
+        == 409
+    )
+    assert (
+        call(
+            app, "POST", "/api/analytics/channels", {"account_id": aid, "username": "bad name!"}
+        ).status
+        == 422
+    )
+    call(app, "POST", "/api/analytics/channels", {"account_id": aid, "username": "calm.channel"})
+    call(app, "POST", "/api/analytics/channels", {"account_id": aid, "username": "private.one"})
+
+    r = call(app, "GET", "/api/analytics")
+    assert r.status == 200 and EAA_TOKEN.encode() not in r.body
+    d = r.json
+    assert d["account_id"] == aid and d["discovery"] and d["problem"] is None
+    by_name = {c["username"]: c for c in d["channels"]}
+    assert by_name["hot.channel"]["status"] == "ok" and by_name["hot.channel"]["videos"] == 25
+    assert by_name["private.one"]["status"] == "unavailable" and by_name["private.one"]["error"]
+    # Один залетевший ролик: 900 лайков при медиане около 112; у ровного канала их нет.
+    assert [v["media_id"] for v in d["viral"]] == ["m3"]
+    top = d["viral"][0]
+    assert top["channel"] == "hot.channel" and top["likes"] == 900 and top["times"] >= 7
+    assert top["permalink"].startswith("https://") and top["thumb"]
+    assert len([c for c in ig.calls if c[0] == "discovery"]) == 3
+
+    # Меньше суток: из базы; «Обновить» запрашивает снова.
+    call(app, "GET", "/api/analytics")
+    assert len([c for c in ig.calls if c[0] == "discovery"]) == 3
+    call(app, "GET", "/api/analytics?refresh=1")
+    assert len([c for c in ig.calls if c[0] == "discovery"]) == 6
+
+    # Удаление канала убирает его ролики из карусели.
+    cid = by_name["hot.channel"]["id"]
+    assert call(app, "DELETE", f"/api/analytics/channels/{cid}").status == 204
+    assert call(app, "DELETE", f"/api/analytics/channels/{cid}").status == 404
+    assert call(app, "GET", "/api/analytics").json["viral"] == []
+
+
+def test_analytics_top_ten_and_network_error_keeps_saved(
+    gui: dict[str, Any], memory_keyring: MemoryKeyring
+) -> None:
+    from reelsclipper.errors import IgTransientError
+
+    app, ig = gui["app"], gui["ig"]
+    aid = _login_eaa(gui)
+    rows = [_video(i, 10) for i in range(14)]
+    for i in range(12):
+        rows[i] = _video(i, 1000 + i)  # 12 залетевших из 14, медиана большая
+    rows += [_video(20 + i, 10) for i in range(11)]
+    ig.channels = {"big": rows}
+    call(app, "POST", "/api/analytics/channels", {"account_id": aid, "username": "big"})
+    d = call(app, "GET", "/api/analytics").json
+    assert len(d["viral"]) == 10
+    assert d["viral"][0]["likes"] >= d["viral"][-1]["likes"]
+
+    ig.fail["discovery"] = IgTransientError("сеть упала")
+    again = call(app, "GET", "/api/analytics?refresh=1").json
+    assert again["problem"] and "не обновилось" in again["problem"].lower()
+    assert len(again["viral"]) == 10
+
+
+def test_analytics_needs_facebook_token(gui: dict[str, Any], memory_keyring: MemoryKeyring) -> None:
+    app = gui["app"]
+    assert call(app, "GET", "/api/analytics").json["accounts"] == []
+    call(app, "POST", "/api/ig/login", {"token": SECRET_TOKEN})
+    aid = call(app, "GET", "/api/ig").json["accounts"][0]["id"]
+    call(app, "POST", "/api/analytics/channels", {"account_id": aid, "username": "someone"})
+    d = call(app, "GET", "/api/analytics").json
+    assert d["discovery"] is False and "Facebook Login" in d["problem"]
+    assert d["channels"][0]["status"] == "new" and not [
+        c for c in gui["ig"].calls if c[0] == "discovery"
+    ]
+    assert call(app, "GET", "/api/analytics?account=999").status == 404
+    assert call(app, "GET", "/api/analytics?account=x").status == 400
+
+
+def test_analytics_transient_error_per_channel_continues(
+    gui: dict[str, Any], memory_keyring: MemoryKeyring
+) -> None:
+    from reelsclipper.errors import IgTransientError
+
+    app, ig = gui["app"], gui["ig"]
+    aid = _login_eaa(gui)
+    ig.channels = {"one": _channel_media(900), "two": [_video(i, 40) for i in range(5)]}
+    for name in ("one", "two"):
+        call(app, "POST", "/api/analytics/channels", {"account_id": aid, "username": name})
+    ig.fail["discovery"] = IgTransientError("лимит запросов")
+    d = call(app, "GET", "/api/analytics").json
+    by = {c["username"]: c for c in d["channels"]}
+    assert by["one"]["status"] == "error" and "лимит" in by["one"]["error"]
+    assert by["two"]["status"] == "ok" and by["two"]["videos"] == 5
+    assert "@one" in d["problem"]
+    # Другая ошибка Instagram (не «не найден») не делает канал недоступным.
+    ig.fail["discovery"] = IgError("Permission denied", 10)
+    again = call(app, "GET", "/api/analytics?refresh=1").json
+    assert {c["username"]: c["status"] for c in again["channels"]}["one"] == "error"

@@ -11,7 +11,7 @@ from typing import Any
 from keyring.backend import KeyringBackend
 from keyring.errors import KeyringError
 
-from reelsclipper.errors import SourceRejected
+from reelsclipper.errors import IgError, SourceRejected
 from reelsclipper.models import Language, LLMVerdict, Segment, Transcript, Word
 
 
@@ -174,6 +174,7 @@ class FakeInstagram:
     media: list[dict[str, Any]] = field(default_factory=list)
     refreshed: int = 0
     stats: dict[str, dict[str, int | None]] = field(default_factory=dict)
+    channels: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     expires_in: int | None = None  # срок ключа Facebook Login: 0 бессрочный, None неизвестно
 
     def _maybe_fail(self, point: str) -> None:
@@ -274,6 +275,14 @@ class FakeInstagram:
         self._auth()
         self.calls.append(("recent", limit))
         return list(reversed(self.media))[:limit]
+
+    def business_discovery(self, username: str, limit: int = 50) -> list[dict[str, Any]]:
+        self._auth()
+        self._maybe_fail("discovery")
+        self.calls.append(("discovery", username))
+        if username not in self.channels:
+            raise IgError("Unable to find the requested user", 110)
+        return list(self.channels[username])[:limit]
 
     def media_stats(self, media_id: str) -> dict[str, int | None]:
         self._auth()

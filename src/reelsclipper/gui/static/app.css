@@ -379,3 +379,12 @@ details.dl .menu { position: absolute; right: 0; top: calc(100% + 4px); z-index:
 .stat-l { font-size: 12px; color: var(--muted); margin-top: 2px; }
 .stat-h { font-size: 11px; color: var(--muted); margin-top: 4px; }
 .bad-text { color: var(--bad, #d33); }
+
+/* Аналитика (#115) */
+.carousel-wrap { display: flex; align-items: center; gap: 8px; }
+.carousel { display: flex; gap: 12px; overflow-x: auto; scroll-snap-type: x mandatory; padding: 4px 2px 10px; flex: 1; scrollbar-width: thin; }
+.slide { flex: 0 0 220px; scroll-snap-align: start; border: 1px solid var(--line); background: var(--panel); border-radius: 10px; overflow: hidden; }
+.slide-thumb { display: block; aspect-ratio: 9/12; background: #222 center / cover; position: relative; }
+.slide-x { position: absolute; left: 8px; bottom: 8px; background: rgba(0,0,0,.7); color: #fff; font-size: 12px; border-radius: 6px; padding: 2px 7px; }
+.slide-body { padding: 10px 12px; }
+.slide-stats { display: flex; flex-direction: column; gap: 2px; margin-top: 8px; }

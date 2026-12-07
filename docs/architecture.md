@@ -143,6 +143,9 @@ src/reelsclipper/
                   [005] свой ключ у каждого аккаунта, перенос общего ключа
   accounts.py     [005] несколько аккаунтов: добавить (вход 002), основной, удалить с
                       переводом или снятием Reels из плана (AccountInUse, код 4), вид без токена
+  analytics.py    [#115] «Аналитика»: каналы аккаунта (@username вручную), ролики через Business
+                      Discovery (только ключ EAA, только Business/Creator), отбор залетевших
+                      (лайков >= 2 × медиана последних 25 видео канала), топ-10, кеш на сутки
   account_detail.py [#114] окно аккаунта: вход, лимит, Reels приложения и их статистика
                       (лайки, комментарии, просмотры из insights), кеш `media_stats` на сутки
   osscheduler.py  [002] автозапуск publish --due: plist launchd, systemd timer, schtasks;
@@ -265,7 +268,10 @@ scripts/
 Фича 002 добавляет в базу таблицы `ig_account` (одна строка, токен вне базы) и
 `publications` (очередь и статусы публикаций, уникальная пара задача + клип).
 Схема v5 (#114) добавляет `media_stats`: лайки, комментарии и просмотры (`NULL` = нет
-данных) опубликованных Reels по `media_id` и время обновления.
+данных) опубликованных Reels по `media_id` и время обновления. Схема v6 (#115):
+`analytics_channels` (канал аккаунта, статус ok/unavailable/new, причина, время обновления;
+уникальна пара аккаунт + имя, удаляется вместе с аккаунтом) и `channel_media` (последние
+25 видео канала: ссылка, превью, лайки, комментарии, просмотры).
 Раскладка: [`contracts/job-folder.md`](specs/002-instagram-publishing/contracts/job-folder.md).
 
 Фича 004 (схема v3): таблица `templates` (шаблоны по ключу аккаунта `default` или
@@ -424,6 +430,13 @@ ReelsClipper.app (~/Applications, скрипт запускает .venv прое
                   (поля like_count, comments_count, insights views; без права
                   instagram_manage_insights просмотры «нет данных»). Ошибка Instagram не
                   роняет окно: сохранённые цифры и причина в `stats_problem`. Сторис = 0 до #116
+       GET /api/analytics[?account=<id>&refresh=1] -> раздел «Аналитика» (#115, маршрут
+                  #/analytics[/<id>]): переключатель аккаунта, каналы со статусом, карусель
+                  залетевших. Каналы старше суток обновляются при открытии (один запрос
+                  Business Discovery на канал); ключ IGAA даёт `problem` с пояснением, сохранённые
+                  данные остаются. POST /api/analytics/channels {account_id, username},
+                  DELETE /api/analytics/channels/<id>. Недоступный канал не ломает остальные,
+                  сеть и ключ обрывают обновление с причиной в `problem`
        тяжёлые операции -> python -m reelsclipper.worker <op> (nice 10, heavy.lock,
                            data_dir/workers/<id>.json), живут после закрытия окна
   интерфейс опрашивает /api/state: 1 с при работе, 15 с в простое, не опрашивает свернутым
