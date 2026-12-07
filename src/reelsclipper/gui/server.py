@@ -28,6 +28,7 @@ import bottle
 from bottle import Bottle, HTTPResponse, request, response, static_file
 
 from reelsclipper import (
+    account_detail,
     accounts,
     envfile,
     films,
@@ -61,7 +62,7 @@ from reelsclipper.progress import eta_seconds, stage_progress
 from reelsclipper.publisher import read_progress
 from reelsclipper.secrets import can_store, mask
 from reelsclipper.services import QUEUE_LABELS, TYPE_LABELS, ServiceError
-from reelsclipper.store import JobNotFound, Store
+from reelsclipper.store import AccountNotFound, JobNotFound, Store
 
 STATIC = resources.files("reelsclipper.gui") / "static"
 JOB_LIMIT = 50
@@ -1783,6 +1784,20 @@ def make_app(ctx: GuiContext) -> Bottle:
             problem = mask(exc.message.replace(": reelsclipper ig login", ""))
             return {"quota": None, "problem": problem}
         return {"quota": {"used": used, "total": total}, "problem": None}
+
+    @app.get("/api/ig/<aid:int>/detail")
+    @api
+    def ig_account_detail(aid: int) -> dict[str, Any]:
+        """Окно аккаунта (#114): доступ, лимит, Reels приложения со статистикой."""
+        settings = ctx.settings()
+        refresh = request.query.get("refresh") == "1"
+        with store() as s:
+            try:
+                return account_detail.detail(
+                    s, settings, ctx.client_factory, aid, ctx.now(), refresh=refresh
+                )
+            except AccountNotFound:
+                raise ApiError(404, "Аккаунт не найден") from None
 
     @app.delete("/api/ig/<aid:int>")
     @api

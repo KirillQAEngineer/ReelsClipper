@@ -173,6 +173,7 @@ class FakeInstagram:
     containers: dict[str, dict[str, Any]] = field(default_factory=dict)
     media: list[dict[str, Any]] = field(default_factory=list)
     refreshed: int = 0
+    stats: dict[str, dict[str, int | None]] = field(default_factory=dict)
     expires_in: int | None = None  # срок ключа Facebook Login: 0 бессрочный, None неизвестно
 
     def _maybe_fail(self, point: str) -> None:
@@ -273,6 +274,12 @@ class FakeInstagram:
         self._auth()
         self.calls.append(("recent", limit))
         return list(reversed(self.media))[:limit]
+
+    def media_stats(self, media_id: str) -> dict[str, int | None]:
+        self._auth()
+        self._maybe_fail("stats")
+        self.calls.append(("stats", media_id))
+        return dict(self.stats.get(media_id, {"likes": 0, "comments": 0, "views": None}))
 
     @property
     def published_count(self) -> int:

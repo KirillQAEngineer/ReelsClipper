@@ -141,6 +141,11 @@ class _Instagram:
     def me(self) -> dict[str, Any]:
         return {"user_id": "1", "username": "demo.reels", "account_type": "MEDIA_CREATOR"}
 
+    def media_stats(self, media_id: str) -> dict[str, int | None]:
+        """Окно аккаунта (#114): правдоподобные цифры без сети."""
+        seed = sum(map(ord, media_id))
+        return {"likes": 800 + seed * 37 % 4000, "comments": 12 + seed % 90, "views": None}
+
 
 def _video(path: Path, duration: float) -> None:
     ffmpeg = shutil.which("ffmpeg")
@@ -255,6 +260,8 @@ def build(root: Path) -> Settings:
                 media_id="1",
                 permalink="https://www.instagram.com/reel/demo/",
             )
+            # Окно аккаунта (#114): ключа в демо нет, статистика уже сохранена.
+            store.save_media_stats({"1": {"likes": 1840, "comments": 63, "views": 21500}}, now)
         if len(pubs) > 1:
             store.update_publication(
                 pubs[1].id,

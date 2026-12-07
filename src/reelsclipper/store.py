@@ -116,6 +116,13 @@ CREATE TABLE IF NOT EXISTS templates (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS templates_one_default
     ON templates(account_key) WHERE is_default = 1;
+CREATE TABLE IF NOT EXISTS media_stats (
+    media_id    TEXT PRIMARY KEY,
+    likes       INTEGER,
+    comments    INTEGER,
+    views       INTEGER,
+    updated_at  TEXT NOT NULL
+);
 """
 JOB_COLUMNS_V3 = (
     ("account_key", f"TEXT NOT NULL DEFAULT '{DEFAULT_ACCOUNT}'"),
@@ -130,8 +137,9 @@ PUBLICATION_COLUMNS_V4 = (
 
 # Версия схемы (PRAGMA user_version): 1 = фича 001, 2 = фича 002 (этап prepare, публикации),
 # 3 = фича 004 (шаблоны, аккаунт и шаблон задачи), 4 = фича 005 (несколько аккаунтов,
-# баннеры, аккаунт и точное время у публикации, вид задачи).
-SCHEMA_VERSION = 4
+# баннеры, аккаунт и точное время у публикации, вид задачи), 5 = окно аккаунта (#114:
+# статистика опубликованных Reels ``media_stats``).
+SCHEMA_VERSION = 5
 INFLIGHT = (
     PublicationStatus.UPLOADING,
     PublicationStatus.PROCESSING,
@@ -972,6 +980,41 @@ class Store:
         data["caught_up"] = bool(data["caught_up"])
         data["fixed"] = bool(data["fixed"])
         return Publication.model_validate(data)
+
+    # --- статистика опубликованных Reels (#114) ------------------------------------------
+
+    def media_stats(self, media_ids: list[str]) -> dict[str, dict[str, Any]]:
+        """Сохранённая статистика медиа: ``likes``, ``comments``, ``views`` (``None`` — нет
+        данных) и ``updated_at``.
+        """
+        if not media_ids:
+            return {}
+        marks = ",".join("?" * len(media_ids))
+        rows = self._conn.execute(
+            f"SELECT * FROM media_stats WHERE media_id IN ({marks})", media_ids
+        ).fetchall()
+        return {
+            r["media_id"]: {
+                "likes": r["likes"],
+                "comments": r["comments"],
+                "views": r["views"],
+                "updated_at": datetime.fromisoformat(r["updated_at"]),
+            }
+            for r in rows
+        }
+
+    def save_media_stats(self, stats: dict[str, dict[str, Any]], now: datetime) -> None:
+        with self._tx() as c:
+            c.executemany(
+                "INSERT INTO media_stats (media_id, likes, comments, views, updated_at)"
+                " VALUES (?, ?, ?, ?, ?) ON CONFLICT(media_id) DO UPDATE SET"
+                " likes=excluded.likes, comments=excluded.comments, views=excluded.views,"
+                " updated_at=excluded.updated_at",
+                [
+                    (mid, v.get("likes"), v.get("comments"), v.get("views"), _dt(now))
+                    for mid, v in stats.items()
+                ],
+            )
 
     def _row(self, sql: str, *params: object) -> sqlite3.Row | None:
         row: sqlite3.Row | None = self._conn.execute(sql, params).fetchone()
