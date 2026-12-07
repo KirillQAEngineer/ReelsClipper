@@ -195,3 +195,90 @@ def test_prepare_send_rules(env: Env) -> None:
         telegram.prepare_send(env.store, pub.id)
     env.link()
     assert telegram.prepare_send(env.store, pub.id).status == TgStatus.PENDING
+
+
+def _big_reel(env: Env) -> Any:
+    from reelsclipper.models import PublishAsset
+    from reelsclipper.stages import read_json
+
+    asset = PublishAsset.model_validate(read_json(env.job.job_dir / "publish" / "clip_01.json"))
+    reel = env.job.job_dir / asset.file
+    with reel.open("wb") as f:
+        f.truncate(60 * 1024 * 1024)
+    return reel
+
+
+def _publisher_with(env: Env, compress: Any) -> Publisher:
+    pub = env.publisher()
+    pub.tg_compress = compress
+    return pub
+
+
+def test_big_reel_is_compressed_and_cached(env: Env) -> None:
+    env.link()
+    reel = _big_reel(env)
+    calls: list[tuple[float, int]] = []
+
+    def compress(src: Any, dest: Any, secs: float, size: int) -> None:
+        calls.append((secs, size))
+        dest.write_bytes(b"s" * 1000)
+
+    env.queue()
+    _publisher_with(env, compress).run(SLOT + timedelta(minutes=1))
+    (sent,) = env.tg.sent
+    assert sent["video"].name == f"tg_{reel.name}" and calls == [(5.0, 48 * 1024 * 1024)]
+    assert env.post().status == TgStatus.SENT and env.post().error is None
+    (pub,) = env.store.job_publications(env.job.id)
+    env.store.update_tg_post(env.post().id, status=TgStatus.PENDING)
+    _publisher_with(env, compress).run_telegram(SLOT + timedelta(hours=1), only=pub.id)
+    assert len(calls) == 1 and len(env.tg.sent) == 2  # копия взята из кеша
+
+
+def test_big_reel_without_compressor_sends_cover_with_note(env: Env) -> None:
+    env.link()
+    _big_reel(env)
+    cover = env.job.job_dir / "publish" / "cover_01.jpg"
+    cover.write_bytes(b"jpg")
+    env.queue()
+    env.run()
+    (sent,) = env.tg.sent
+    assert sent["photo"] == cover and "Instagram:" in sent["caption"]
+    post = env.post()
+    assert post.status == TgStatus.SENT and "больше лимита" in post.error
+    assert any("обложка вместо видео" in n for n in env.notes)
+
+
+def test_compression_failure_falls_back_to_cover(env: Env) -> None:
+    env.link()
+    _big_reel(env)
+    (env.job.job_dir / "publish" / "cover_01.jpg").write_bytes(b"jpg")
+
+    def boom(src: Any, dest: Any, secs: float, size: int) -> None:
+        dest.write_bytes(b"partial")
+        raise RuntimeError("ffmpeg упал")
+
+    env.queue()
+    _publisher_with(env, boom).run(SLOT + timedelta(minutes=1))
+    assert "photo" in env.tg.sent[0] and "ffmpeg упал" in env.post().error
+    assert not list(env.job.job_dir.glob("publish/tg_*"))
+
+
+def test_still_too_big_after_compression_falls_back(env: Env) -> None:
+    env.link()
+    _big_reel(env)
+
+    def not_small(src: Any, dest: Any, secs: float, size: int) -> None:
+        with dest.open("wb") as f:
+            f.truncate(55 * 1024 * 1024)
+
+    env.queue()
+    _publisher_with(env, not_small).run(SLOT + timedelta(minutes=1))
+    assert "всё ещё больше" in env.post().error and not list(env.job.job_dir.glob("publish/tg_*"))
+
+
+def test_big_reel_without_cover_sends_text(env: Env) -> None:
+    env.link()
+    _big_reel(env)
+    env.queue()
+    env.run()
+    assert "text" in env.tg.sent[0] and "Instagram:" in env.tg.sent[0]["text"]

@@ -48,6 +48,19 @@ def low_priority_kwargs() -> dict[str, Any]:
     return {"preexec_fn": lambda: os.nice(10)}
 
 
+TG_AUDIO_KBPS = 96
+TG_MIN_VIDEO_KBPS = 250  # ниже картинка рассыпается: лучше отправить обложку со ссылкой
+TG_SAFETY = 0.94  # запас на контейнер и разброс битрейта
+
+
+def tg_video_kbps(duration_s: float, target_bytes: int) -> int:
+    """Битрейт видео, при котором ролик заведомо уложится в ``target_bytes``."""
+    if duration_s <= 0:
+        return 0
+    total = target_bytes * 8 * TG_SAFETY / duration_s / 1000
+    return int(total - TG_AUDIO_KBPS)
+
+
 def half_cores() -> int:
     return max(1, (os.cpu_count() or 2) // 2)
 
@@ -547,6 +560,63 @@ class FFmpeg:
                 "+faststart",
                 str(dest),
             ]
+        )
+        return dest
+
+    def compress_to_size(self, src: Path, dest: Path, duration_s: float, target_bytes: int) -> Path:
+        """Облегчённая копия Reel не больше ``target_bytes`` (лимит Telegram, #109).
+
+        Один проход с битрейтом, посчитанным из длины ролика; тот же кадр 9:16, метаданные
+        сброшены, процесс низкого приоритета и на половине ядер (Mac на 8 ГБ).
+        """
+        kbps = tg_video_kbps(duration_s, target_bytes)
+        if kbps < TG_MIN_VIDEO_KBPS:
+            raise FFmpegError(f"ролик {duration_s:.0f} с не сжать до лимита: битрейт {kbps} кбит/с")
+        _run(
+            [
+                self.ffmpeg,
+                "-hide_banner",
+                "-nostdin",
+                "-y",
+                "-i",
+                str(src),
+                "-map",
+                "0:v:0",
+                "-map",
+                "0:a:0?",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "veryfast",
+                "-b:v",
+                f"{kbps}k",
+                "-maxrate",
+                f"{int(kbps * 1.2)}k",
+                "-bufsize",
+                f"{kbps * 2}k",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "aac",
+                "-b:a",
+                f"{TG_AUDIO_KBPS}k",
+                "-threads",
+                str(half_cores()),
+                "-map_metadata",
+                "-1",
+                "-map_chapters",
+                "-1",
+                "-fflags",
+                "+bitexact",
+                "-flags:v",
+                "+bitexact",
+                "-flags:a",
+                "+bitexact",
+                "-movflags",
+                "+faststart",
+                str(dest),
+            ],
+            **low_priority_kwargs(),
         )
         return dest
 

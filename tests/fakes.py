@@ -362,5 +362,18 @@ class FakeTelegram:
         )
         return self.next_id
 
+    def send_photo(self, chat_id: str, photo: Any, caption: str) -> int:
+        if self.fail is not None:
+            raise self.fail
+        self.next_id += 1
+        self.sent.append(
+            {"chat_id": chat_id, "photo": photo, "caption": caption, "id": self.next_id}
+        )
+        return self.next_id
+
     def send_text(self, chat_id: str, text: str) -> int:
-        return 1
+        if self.fail is not None:
+            raise self.fail
+        self.next_id += 1
+        self.sent.append({"chat_id": chat_id, "text": text, "id": self.next_id})
+        return self.next_id

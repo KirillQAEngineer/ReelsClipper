@@ -869,6 +869,9 @@ def _publisher(store: Store, settings: Settings, log: JobLog) -> Publisher:
         notify=_notifier(settings, log),
         log=log,
         cut=lambda src, dest, seconds: make_adapters(settings).ffmpeg.cut_head(src, dest, seconds),
+        tg_compress=lambda src, dest, secs, size: make_adapters(settings).ffmpeg.compress_to_size(
+            src, dest, secs, size
+        ),
     )
 
 

@@ -22,6 +22,8 @@ TIMEOUT_S = 30.0
 ADMIN_STATUSES = frozenset({"administrator", "creator"})
 TOKEN_RE = re.compile(r"^\d{5,}:[A-Za-z0-9_\-]{20,}$")
 VIDEO_MAX_BYTES = 50 * 1024 * 1024  # лимит Bot API на загрузку файла
+VIDEO_TARGET_BYTES = 48 * 1024 * 1024  # цель сжатия: запас до лимита
+PHOTO_MAX_BYTES = 10 * 1024 * 1024
 CAPTION_MAX = 1024  # лимит подписи к видео и фото
 THUMB_MAX_BYTES = 200 * 1024  # больше Telegram обложку игнорирует
 TEXT_MAX = 4096  # лимит sendMessage; подпись видео короче (1024), её проверяет отправка Reel
@@ -190,4 +192,13 @@ class TelegramClient:
         msg = self.call(
             "sendVideo", files=files, chat_id=chat_id, caption=caption, supports_streaming="true"
         )
+        return int(msg["message_id"]) if isinstance(msg, dict) and "message_id" in msg else 0
+
+    def send_photo(self, chat_id: str, photo: Path, caption: str) -> int:
+        """Обложка с описанием и ссылкой, если видео не помещается в лимит."""
+        if photo.stat().st_size > PHOTO_MAX_BYTES:
+            raise TelegramError("Обложка больше 10 МБ", "size")
+        if len(caption) > CAPTION_MAX:
+            raise TelegramError(f"Подпись {len(caption)} символов, лимит {CAPTION_MAX}", "size")
+        msg = self.call("sendPhoto", files={"photo": photo}, chat_id=chat_id, caption=caption)
         return int(msg["message_id"]) if isinstance(msg, dict) and "message_id" in msg else 0

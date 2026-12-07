@@ -364,3 +364,18 @@ def test_oversized_thumbnail_is_skipped(tmp_path: Any) -> None:
     thumb.write_bytes(b"T" * (201 * 1024))
     TelegramClient(TOKEN, transport=httpx.MockTransport(run)).send_video("-1001", video, "p", thumb)
     assert b'name="thumbnail"' not in seen["body"]
+
+
+def test_send_photo_and_limits(tmp_path: Any) -> None:
+    seen: dict[str, Any] = {}
+
+    def run(request: httpx.Request) -> httpx.Response:
+        seen["path"] = request.url.path.rsplit("/", 1)[-1]
+        return httpx.Response(200, json={"ok": True, "result": {"message_id": 5}})
+
+    photo = tmp_path / "c.jpg"
+    photo.write_bytes(b"jpg")
+    c = TelegramClient(TOKEN, transport=httpx.MockTransport(run))
+    assert c.send_photo("-1001", photo, "подпись") == 5 and seen["path"] == "sendPhoto"
+    with pytest.raises(TelegramError, match="1024"):
+        c.send_photo("-1001", photo, "я" * 1025)
