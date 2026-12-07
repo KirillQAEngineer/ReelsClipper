@@ -190,6 +190,9 @@ def view(store: Store, settings: Settings, account: IgAccount, now: datetime) ->
         "expired": expired,
         "is_default": account.is_default,
         "stories_enabled": account.stories_enabled,
+        "telegram": {"chat_id": account.tg_chat_id, "title": account.tg_chat_title}
+        if account.tg_chat_id
+        else None,
         "queued": len(queued_rows(store, account)),
     }
 

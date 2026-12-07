@@ -328,6 +328,12 @@ Telegram (фича 006, схема v8, #121): колонки `ig_accounts.tg_cha
 (обложка до 10 МБ), а без обложки `sendMessage`. Статус `sent`, причина в `tg_posts.error`,
 уведомление «пост без видео». Токен бота лежит в keyring
 (`reelsclipper`/`telegram`) или в `REELSCLIPPER_TG_BOT_TOKEN`, в базе его нет.
+Окно (#124): вкладка «Telegram» (`viewTelegram` в app.js), маршруты в «Способах взаимодействия».
+Повторную отправку из окна запускает воркер `tg_send` (лёгкая операция, как `publish_now`;
+вызывает `reelsclipper tg send <pub> [--again]`). В `report.md` строку «Telegram: …» по номеру
+клипа добавляет `stages/report.tg_by_clip` из `tg_posts`; `report.json` и его схема (архив 001)
+не меняются. Представление аккаунта (`accounts.view`, `ig accounts --json`) получило поле
+`telegram`: `{chat_id, title}` или `null`.
 
 Свой ролик (фича 005, US5, R10): задача `jobs.kind = upload`, `url = file://<имя файла>`
 (без пути на ПК). Этапы те же, ветки по виду задачи: `download` переносит
@@ -469,6 +475,17 @@ ReelsClipper.app (~/Applications, скрипт запускает .venv прое
                   данные остаются. POST /api/analytics/channels {account_id, username},
                   DELETE /api/analytics/channels/<id>. Недоступный канал не ломает остальные,
                   сеть и ключ обрывают обновление с причиной в `problem`
+       GET /api/tg -> {configured, accounts: [{id, username, chat_id, title}]} (006, #124, вкладка
+                  «Telegram», #/telegram); PUT /api/tg {token} проверяет getMe и кладёт токен в
+                  Keychain (422 при плохом токене или без хранилища); DELETE /api/tg убирает токен;
+                  GET /api/tg/channels -> {bot, channels: [{chat_id, title}]} (getUpdates);
+                  POST /api/ig/<id>/telegram {channel} привязывает канал, DELETE отвязывает,
+                  POST /api/ig/<id>/telegram/test шлёт тестовое сообщение. Ошибки Telegram: 422,
+                  сеть 502, нет токена 409
+       POST /api/queue/<id>/telegram {again?} -> повторная отправка Reel в канал, воркер tg_send
+                  (202, без дублей по публикации; 409: Reel не опубликован, нет канала, уже
+                  отправлен без again, отправка идёт). Публикации в /api/queue и в клипах задачи
+                  несут `telegram: {status, label, error, sent_at}` или null
        тяжёлые операции -> python -m reelsclipper.worker <op> (nice 10, heavy.lock,
                            data_dir/workers/<id>.json), живут после закрытия окна
   интерфейс опрашивает /api/state: 1 с при работе, 15 с в простое, не опрашивает свернутым

@@ -50,6 +50,8 @@ def test_spawn_writes_record_and_argv(tmp_path: Path) -> None:
         ("prepare", {}, ["stage", "prepare", "J"]),
         ("caption", {"clip": 2}, ["stage", "prepare", "J", "--force"]),
         ("publish_now", {"pub": 7}, ["queue", "now", "7"]),
+        ("tg_send", {"pub": 7}, ["tg", "send", "7"]),
+        ("tg_send", {"pub": 7, "again": True}, ["tg", "send", "7", "--again"]),
     ],
 )
 def test_cli_args(op: str, args: dict[str, object], expected: list[str]) -> None:
