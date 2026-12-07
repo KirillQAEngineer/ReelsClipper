@@ -65,6 +65,7 @@ app = typer.Typer(
     help="Нарезка Reels 9:16 из длинного ролика по ссылке, локально на ПК.",
     no_args_is_help=True,
     add_completion=False,
+    pretty_exceptions_show_locals=False,
 )
 
 EXIT_OK = 0
@@ -1035,7 +1036,7 @@ def tg_status() -> None:
         with client:
             bot = client.me()
     except TelegramError as exc:
-        _fail(str(exc), 5)
+        _fail(str(exc), EXIT_PUBLISH)
     typer.echo(f"Бот: @{bot.username}")
     rows = []
     if settings.db_path.exists():
@@ -1057,7 +1058,7 @@ def tg_channels() -> None:
         with client:
             found = client.channels()
     except TelegramError as exc:
-        _fail(str(exc), 5)
+        _fail(str(exc), EXIT_PUBLISH)
     if not found:
         typer.echo(
             "Новых каналов нет. Добавь бота админом канала и повтори, "

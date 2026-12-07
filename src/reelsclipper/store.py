@@ -39,6 +39,7 @@ from reelsclipper.models import (
     TgStatus,
     utcnow,
 )
+from reelsclipper.secrets import mask
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS jobs (
@@ -202,8 +203,8 @@ INFLIGHT = (
     PublicationStatus.PROCESSING,
     PublicationStatus.PUBLISHING,
 )
-ACCOUNT_COLUMNS_V7 = [
-    ("stories_enabled", "INTEGER NOT NULL DEFAULT 0"),
+ACCOUNT_COLUMNS_V7 = [("stories_enabled", "INTEGER NOT NULL DEFAULT 0")]
+ACCOUNT_COLUMNS_V8 = [
     ("tg_chat_id", "TEXT"),
     ("tg_chat_title", "TEXT"),
     ("tg_linked_at", "TEXT"),
@@ -322,7 +323,7 @@ class Store:
         for table, columns in (
             ("jobs", JOB_COLUMNS_V3),
             ("publications", PUBLICATION_COLUMNS_V4),
-            ("ig_accounts", ACCOUNT_COLUMNS_V7),
+            ("ig_accounts", ACCOUNT_COLUMNS_V7 + ACCOUNT_COLUMNS_V8),
         ):
             have = {r["name"] for r in self._conn.execute(f"PRAGMA table_info({table})")}
             for name, decl in columns:
@@ -1017,6 +1018,8 @@ class Store:
         unknown = set(fields) - set(_TG_FIELDS)
         if unknown:
             raise StoreError(f"Нельзя менять поля отправки в Telegram: {sorted(unknown)}")
+        if isinstance(fields.get("error"), str):
+            fields["error"] = mask(fields["error"])
         names = (*fields, "updated_at")
         values = [
             _dt(v) if isinstance(v, datetime) else v.value if hasattr(v, "value") else v

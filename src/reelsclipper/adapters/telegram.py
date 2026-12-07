@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Any
 
@@ -17,10 +18,12 @@ from reelsclipper.secrets import mask, remember
 API = "https://api.telegram.org"
 TIMEOUT_S = 30.0
 ADMIN_STATUSES = frozenset({"administrator", "creator"})
+TOKEN_RE = re.compile(r"^\d{5,}:[A-Za-z0-9_\-]{20,}$")
+TEXT_MAX = 4096  # лимит sendMessage; подпись видео короче (1024), её проверяет отправка Reel
 
 
 class TelegramError(RuntimeError):
-    """Ошибка Telegram одной фразой; ``kind``: auth, chat, rights, net, other."""
+    """Ошибка Telegram одной фразой; ``kind``: auth, chat, rights, net, limit, size, other."""
 
     def __init__(self, message: str, kind: str = "other") -> None:
         super().__init__(mask(" ".join(message.split())))
@@ -60,7 +63,12 @@ class TelegramClient:
         transport: httpx.BaseTransport | None = None,
         timeout: float = TIMEOUT_S,
     ) -> None:
+        token = token.strip()
         remember(token)
+        if not TOKEN_RE.match(token):
+            raise TelegramError(
+                "Токен бота выглядит неверно: он вида 123456:ABC… от @BotFather", "auth"
+            )
         self._token = token
         self._http = httpx.Client(transport=transport, timeout=timeout)
 
@@ -76,7 +84,7 @@ class TelegramClient:
     def call(self, method: str, **params: Any) -> Any:
         try:
             resp = self._http.post(f"{API}/bot{self._token}/{method}", json=params)
-        except httpx.HTTPError as exc:
+        except Exception as exc:  # адрес с токеном не должен попасть в трейсбек
             raise TelegramError(
                 f"Telegram недоступен ({type(exc).__name__}): проверь интернет", "net"
             ) from None
@@ -88,10 +96,20 @@ class TelegramClient:
             return data.get("result")
         description = str(data.get("description", "")) if isinstance(data, dict) else ""
         low = description.lower()
-        if resp.status_code == 401:
+        if resp.status_code in (401, 404):
             raise TelegramError("Токен бота не подошёл: проверь его у @BotFather", "auth")
+        if resp.status_code == 409:
+            raise TelegramError(
+                "У бота настроен webhook, список каналов недоступен: укажи канал через tg link",
+                "chat",
+            )
         if resp.status_code == 429:
-            raise TelegramError("Telegram просит подождать: слишком много запросов", "net")
+            wait = (
+                (data.get("parameters") or {}).get("retry_after")
+                if isinstance(data, dict)
+                else None
+            )
+            raise TelegramError(f"Telegram просит подождать {wait or 'немного'} с", "limit")
         if "chat not found" in low or "channel_invalid" in low:
             raise TelegramError("Канал не найден: проверь @имя или id и что бот добавлен", "chat")
         if resp.status_code == 403 or "not enough rights" in low or "need administrator" in low:
@@ -137,5 +155,7 @@ class TelegramClient:
         return _channel(chat)
 
     def send_text(self, chat_id: str, text: str) -> int:
+        if len(text) > TEXT_MAX:
+            raise TelegramError(f"Текст {len(text)} символов, лимит Telegram {TEXT_MAX}", "size")
         msg = self.call("sendMessage", chat_id=chat_id, text=text)
         return int(msg["message_id"]) if isinstance(msg, dict) and "message_id" in msg else 0

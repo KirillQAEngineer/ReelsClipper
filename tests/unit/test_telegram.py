@@ -285,3 +285,31 @@ def test_migration_v7_adds_telegram(tmp_path: Any) -> None:
         )
         acc = store.get_account()
         assert acc is not None and acc.tg_chat_id is None
+
+
+def test_bad_token_format_rejected_without_leak() -> None:
+    with pytest.raises(TelegramError) as info:
+        TelegramClient("abc def\nxyz")
+    assert info.value.kind == "auth" and "abc" not in str(info.value)
+
+
+def test_send_text_over_limit_is_refused_before_request() -> None:
+    def never(method: str, params: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        raise AssertionError("запрос не должен уйти")
+
+    with pytest.raises(TelegramError) as info:
+        client_for(never).send_text("-1001", "я" * 5000)
+    assert info.value.kind == "size"
+
+
+def test_rate_limit_and_webhook_messages() -> None:
+    c = client_for(
+        lambda m, p: (
+            429,
+            {"ok": False, "description": "Too Many", "parameters": {"retry_after": 7}},
+        )
+    )
+    with pytest.raises(TelegramError, match="7 с"):
+        c.me()
+    with pytest.raises(TelegramError, match="webhook"):
+        client_for(lambda m, p: err(409, "Conflict: webhook is active")).channels()
