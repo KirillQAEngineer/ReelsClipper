@@ -146,11 +146,13 @@ NETWORK_LIBS = {"requests", "httpx", "aiohttp", "urllib3", "socket", "http"}
 # Instagram Graph API для публикации (фича 002, конституция, принцип V).
 # Окно (фича 003): gui/single.py говорит только через локальный unix-сокет (один экземпляр).
 # Фича 004: TMDB для постеров фильмов, только по выбору владельца и с его ключом.
+# Фича 006: Telegram Bot API для кросспостинга, только с токеном бота владельца.
 NETWORK_ALLOWED = {
     "adapters/downloader.py",
     "adapters/faces.py",
     "adapters/instagram.py",
     "adapters/tmdb.py",
+    "adapters/telegram.py",
     "gui/single.py",
 }
 
