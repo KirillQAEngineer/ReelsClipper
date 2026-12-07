@@ -429,7 +429,8 @@ class Publisher:
 
         try:
             job = self.store.get_job(pub.job_id)
-            update_publications(job, self.settings, self.store.job_publications(job.id))
+            tgs = {t.publication_id: t.status.value for t in self.store.list_tg_posts()}
+            update_publications(job, self.settings, self.store.job_publications(job.id), tgs)
         except Exception as exc:  # отчёт не должен ломать публикацию
             self.log.warning("publish.report_failed", pub=pub.id, error=mask(str(exc)))
 
@@ -752,6 +753,7 @@ class Publisher:
         if why:
             self.notify(f"В Telegram ушёл пост без видео: {self._hook(pub)}. {why}")
         self.log.info("telegram.sent", pub=pub.id, chat=post.chat_id, message=message_id)
+        self._report(pub)
 
     def _tg_video(
         self, reel: Path, job_dir: Path, asset: PublishAsset
@@ -791,6 +793,8 @@ class Publisher:
         reason = " ".join(mask(reason).split())
         self.store.update_tg_post(post.id, status=TgStatus.FAILED, error=reason)
         self.log.warning("telegram.failed", pub=post.publication_id, error=reason)
+        with contextlib.suppress(Exception):
+            self._report(self.store.get_publication(post.publication_id))
         hook = self._hook(self.store.get_publication(post.publication_id))
         self.notify(
             f"Reel не ушёл в Telegram: {hook}. {reason}. "

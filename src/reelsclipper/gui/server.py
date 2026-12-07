@@ -21,7 +21,7 @@ from datetime import datetime
 from functools import wraps
 from importlib import resources
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 from urllib.parse import quote, unquote, urlparse
 
 import bottle
@@ -35,10 +35,12 @@ from reelsclipper import (
     films,
     metadata_view,
     services,
+    telegram,
     templates,
     uploads,
     worker,
 )
+from reelsclipper.adapters.telegram import TelegramError
 from reelsclipper.assets import ICON_PNG
 from reelsclipper.config import Settings, load_settings
 from reelsclipper.locks import is_locked, job_lock_path
@@ -56,13 +58,14 @@ from reelsclipper.models import (
     Publication,
     PublicationStatus,
     Stage,
+    TgPost,
     utcnow,
 )
 from reelsclipper.pipeline import LABELS
 from reelsclipper.progress import eta_seconds, stage_progress
 from reelsclipper.publisher import read_progress
 from reelsclipper.secrets import can_store, mask
-from reelsclipper.services import QUEUE_LABELS, TYPE_LABELS, ServiceError
+from reelsclipper.services import QUEUE_LABELS, TG_LABELS, TYPE_LABELS, ServiceError
 from reelsclipper.store import (
     AccountNotFound,
     ChannelConflict,
@@ -111,6 +114,7 @@ class GuiContext:
     workdir: Path = field(default_factory=Path.cwd)
     ffmpeg_factory: Callable[[], Any] | None = None
     tmdb_factory: Callable[[str], Any] = field(default_factory=lambda: _tmdb_client)
+    tg_factory: Callable[[str], Any] = field(default_factory=lambda: _tg_client)
     stop_worker: Callable[[Path, worker.WorkerRun], bool] = worker.stop
     _sched_cache: tuple[float, dict[str, Any]] | None = None
 
@@ -124,6 +128,12 @@ class GuiContext:
         from reelsclipper.adapters.ffmpeg import FFmpeg
 
         return FFmpeg()
+
+
+def _tg_client(token: str) -> Any:
+    from reelsclipper.adapters.telegram import TelegramClient
+
+    return TelegramClient(token)
 
 
 def _tmdb_client(key: str) -> Any:
@@ -427,7 +437,9 @@ def make_app(ctx: GuiContext) -> Bottle:
                     "publish": entry.publish if entry else True,
                     # Фича 005: выбранный аккаунт Reel (None = основной).
                     "account_id": entry.account_id if entry else None,
-                    "publication": pub_view(ctx.settings(), pub, job, account=acc_of(s, pub))
+                    "publication": pub_view(
+                        ctx.settings(), pub, job, account=acc_of(s, pub), tg=s.get_tg_post(pub.id)
+                    )
                     if pub
                     else None,
                 }
@@ -438,6 +450,17 @@ def make_app(ctx: GuiContext) -> Bottle:
         """Куда уйдёт Reel строки плана: свой аккаунт или (``NULL``) основной."""
         return s.get_account(p.account_id) if p.account_id else s.get_account()
 
+    def tg_view(tg: TgPost | None) -> dict[str, Any] | None:
+        """Отметка Telegram у публикации: ``None``, если канала у аккаунта не было."""
+        if tg is None:
+            return None
+        return {
+            "status": tg.status.value,
+            "label": TG_LABELS[tg.status.value],
+            "error": tg.error,
+            "sent_at": tg.sent_at,
+        }
+
     def pub_view(
         settings: Settings,
         p: Publication,
@@ -445,9 +468,11 @@ def make_app(ctx: GuiContext) -> Bottle:
         hook: str = "",
         caption: str = "",
         account: IgAccount | None = None,
+        tg: TgPost | None = None,
     ) -> dict[str, Any]:
         when = p.published_at if p.status == PublicationStatus.PUBLISHED else p.slot_at
         return {
+            "telegram": tg_view(tg),
             "account": {"id": account.id, "username": account.username} if account else None,
             "id": p.id,
             "job_id": p.job_id,
@@ -1579,6 +1604,158 @@ def make_app(ctx: GuiContext) -> Bottle:
         delete_tmdb_key()
         return {"configured": False}
 
+    # --- Telegram (#109) ---------------------------------------------------------------
+
+    def tg_fail(exc: TelegramError) -> NoReturn:
+        raise ApiError(502 if exc.kind == "net" else 422, str(exc)) from None
+
+    def tg_client() -> Any:
+        from reelsclipper.secrets import get_tg_token
+
+        token = get_tg_token(ctx.settings())
+        if not token:
+            raise ApiError(409, "Токен бота не задан: вкладка Telegram")
+        try:
+            return ctx.tg_factory(token)
+        except TelegramError as exc:
+            tg_fail(exc)
+
+    def tg_state() -> dict[str, Any]:
+        from reelsclipper.secrets import get_tg_token
+
+        settings = ctx.settings()
+        accounts_: list[dict[str, Any]] = []
+        if settings.db_path.exists():
+            with store() as s:
+                accounts_ = [
+                    {
+                        "id": a.id,
+                        "username": a.username,
+                        "chat_id": a.tg_chat_id,
+                        "title": a.tg_chat_title,
+                    }
+                    for a in s.list_accounts()
+                ]
+        return {"configured": bool(get_tg_token(settings)), "accounts": accounts_}
+
+    @app.get("/api/tg")
+    @api
+    def tg_status() -> dict[str, Any]:
+        return tg_state()
+
+    @app.put("/api/tg")
+    @api
+    def tg_save() -> dict[str, Any]:
+        from reelsclipper.secrets import set_tg_token
+
+        token = str(body().get("token") or "").strip()
+        try:
+            client = ctx.tg_factory(token)
+            try:
+                bot = client.me()
+            finally:
+                client.close()
+        except TelegramError as exc:
+            raise ApiError(422, str(exc), "token") from None
+        if not set_tg_token(token):
+            raise ApiError(
+                422, "Системного хранилища нет: добавь токен в .env как REELSCLIPPER_TG_BOT_TOKEN"
+            )
+        return {**tg_state(), "bot": bot.username}
+
+    @app.delete("/api/tg")
+    @api
+    def tg_delete() -> dict[str, Any]:
+        from reelsclipper.secrets import delete_tg_token
+
+        delete_tg_token()
+        return tg_state()
+
+    @app.get("/api/tg/channels")
+    @api
+    def tg_channels() -> dict[str, Any]:
+        client = tg_client()
+        try:
+            bot = client.me()
+            found = client.channels()
+        except TelegramError as exc:
+            tg_fail(exc)
+        finally:
+            client.close()
+        return {
+            "bot": bot.username,
+            "channels": [{"chat_id": c.chat_id, "title": c.label} for c in found],
+        }
+
+    @app.post("/api/ig/<aid:int>/telegram")
+    @api
+    def tg_link(aid: int) -> dict[str, Any]:
+        channel = str(body().get("channel") or "").strip()
+        if not channel:
+            raise ApiError(422, "Укажи канал: @имя или id", "channel")
+        client = tg_client()
+        with store() as s:
+            account = s.get_account(aid)
+            if account is None:
+                raise ApiError(404, f"Нет аккаунта {aid}")
+            try:
+                telegram.link(s, client, account, channel)
+            except TelegramError as exc:
+                tg_fail(exc)
+            finally:
+                client.close()
+        return tg_state()
+
+    @app.delete("/api/ig/<aid:int>/telegram")
+    @api
+    def tg_unlink(aid: int) -> dict[str, Any]:
+        with store() as s:
+            account = s.get_account(aid)
+            if account is None:
+                raise ApiError(404, f"Нет аккаунта {aid}")
+            telegram.unlink(s, account)
+        return tg_state()
+
+    @app.post("/api/ig/<aid:int>/telegram/test")
+    @api
+    def tg_test(aid: int) -> dict[str, Any]:
+        client = tg_client()
+        with store() as s:
+            account = s.get_account(aid)
+            if account is None:
+                raise ApiError(404, f"Нет аккаунта {aid}")
+            try:
+                telegram.send_test(client, account)
+            except TelegramError as exc:
+                tg_fail(exc)
+            finally:
+                client.close()
+        return {"sent": True}
+
+    @app.post("/api/queue/<pub_id:int>/telegram")
+    @api
+    def queue_telegram(pub_id: int) -> dict[str, Any]:
+        """«Отправить в Telegram ещё раз»: отправка идёт в фоне, как «Опубликовать сейчас»."""
+        settings = ctx.settings()
+        again = bool(body().get("again"))
+        existing = worker.find_active(settings.data_dir, "tg_send", pub=pub_id)
+        if existing is not None:
+            response.status = 202
+            return {"worker": worker_view(existing)}
+        with store() as s:
+            pub = services.get_pub(s, pub_id)
+            post = s.get_tg_post(pub_id)
+            if post is None:
+                acc = acc_of(s, pub)
+                if acc is None or not acc.tg_chat_id:
+                    raise ApiError(409, "У аккаунта нет канала Telegram: вкладка Telegram")
+            if post is not None and post.status.value == "sent" and not again:
+                raise ApiError(409, "Уже отправлен в канал")
+            if post is not None and post.status.value in ("pending", "sending"):
+                raise ApiError(409, "Отправка уже в очереди или идёт")
+        response.status = 202
+        return spawn("tg_send", {"pub": pub_id, "again": again}, pub.job_id)
+
     @app.post("/api/jobs/<job_id>/queue")
     @api
     def job_queue(job_id: str) -> dict[str, Any]:
@@ -1612,6 +1789,7 @@ def make_app(ctx: GuiContext) -> Bottle:
             return []
         with store() as s:
             pubs = services.list_plan(s, str(request.query.get("all") or "0") == "1")
+            tgs = {t.publication_id: t for t in s.list_tg_posts()}
             return [
                 pub_view(
                     settings,
@@ -1620,6 +1798,7 @@ def make_app(ctx: GuiContext) -> Bottle:
                     str(r["hook"] or ""),
                     str(r["caption"]),
                     account=r["account"],
+                    tg=tgs.get(r["pub"].id),
                 )
                 for r in services.plan_rows(s, pubs)
             ]
@@ -1631,7 +1810,7 @@ def make_app(ctx: GuiContext) -> Bottle:
             job = None
             with contextlib.suppress(JobNotFound):
                 job = s.get_job(pub.job_id)
-            return pub_view(settings, pub, job, account=acc_of(s, pub))
+            return pub_view(settings, pub, job, account=acc_of(s, pub), tg=s.get_tg_post(pub.id))
 
     @app.post("/api/queue/<pub_id:int>/move")
     @api

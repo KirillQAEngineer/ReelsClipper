@@ -168,6 +168,7 @@ function route() {
   if (name === "queue") return viewQueue();
   if (name === "ig" && parts[1]) return viewAccount(Number(parts[1]));
   if (name === "ig") return viewIg();
+  if (name === "telegram") return viewTelegram();
   if (name === "analytics") return viewAnalytics(Number(parts[1]) || null);
   if (name === "templates") return viewTemplates(parts[1]);
   if (name === "settings") return viewSettings();
@@ -1601,7 +1602,7 @@ async function loadPlan() {
         <div class="small muted">${h(r.job_title)} · клип ${h(r.clip)}</div>
         ${pubProgress(r)}${pubError(r)}</td>
       <td class="small">${["queued", "paused", "failed"].includes(r.status) && accList().length > 1 ? accSelect(`data-pacc="${r.id}"`, r.account?.id, busyPubs.has(r.job_id)) : r.account ? "@" + h(r.account.username) : "—"}</td>
-      <td>${badge(r.status, r.status_label)}${r.permalink ? `<div class="small"><a href="${h(r.permalink)}" target="_blank" rel="noreferrer">Открыть Reel</a></div>` : ""}</td>
+      <td>${badge(r.status, r.status_label)}${tgMark(r)}${r.permalink ? `<div class="small"><a href="${h(r.permalink)}" target="_blank" rel="noreferrer">Открыть Reel</a></div>` : ""}</td>
       <td class="actions">${planActions(r, busyPubs.has(r.job_id))}</td></tr>`).join("")}
     </tbody></table>`;
   box.querySelectorAll("[data-pact]").forEach((el) => {
@@ -1626,9 +1627,16 @@ function localInput(iso) {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 
+function tgMark(r) {
+  const t = r.telegram;
+  if (!t) return "";
+  const bad = t.status === "failed";
+  return `<div class="small ${bad ? "" : "muted"}" ${t.error ? `title="${h(t.error)}"` : ""}>Telegram: ${bad ? `<b>${h(t.label)}</b>` : h(t.label)}${bad && t.error ? `<div class="muted">${h(t.error)}</div>` : ""}</div>`;
+}
+
 function planActions(r, busy) {
   const b = (act, label, cls = "") => `<button class="btn small ${cls}" data-pact="${act}" ${busy ? "disabled" : ""}>${label}</button>`;
-  if (r.status === "published") return "";
+  if (r.status === "published") return r.telegram?.status === "failed" ? b("tg", "Отправить в Telegram ещё раз", "primary") : "";
   if (r.status === "removed") return b("restore", "Вернуть");
   const inflight = ["uploading", "processing", "publishing"].includes(r.status);
   const cancel = `<button class="btn small danger" data-pact="cancel">Отменить</button>`;
@@ -1661,6 +1669,7 @@ function pubAction(id, act, rows) {
   if (act === "restore") return go("restore", {}, "Вернулось в очередь");
   if (act === "slot") return go("at", { slot: true }, "Вернулось в слоты расписания");
   if (act === "retry") return go("retry", {}, "Повторю при следующем проходе");
+  if (act === "tg") return go("telegram", {}, "Отправляю в Telegram…");
   if (act === "cancel") return confirmBox(`Отменить загрузку «${r.hook || "клип " + r.clip}»? Reel вернётся в план на ближайший свободный слот.`, "Отменить загрузку", () => go("cancel", {}, "Загрузка отменена, Reel снова в плане"));
   if (act === "now") return confirmBox(`Опубликовать «${r.hook || "клип " + r.clip}» в Instagram прямо сейчас?`, "Опубликовать", () => go("now", {}, "Публикую…"), false);
   if (act === "move") {
@@ -1686,6 +1695,76 @@ function pubAction(id, act, rows) {
       }
     };
   }
+}
+
+// --- Telegram (#109) -----------------------------------------------------------------
+
+async function viewTelegram() {
+  render(`<h1>Telegram</h1><div id="tg" class="card muted">Проверяю…</div><div id="tg-acc"></div>`);
+  let st;
+  try { st = await api("/api/tg"); } catch (e) { return fail(e); }
+  const box = document.getElementById("tg");
+  box.classList.remove("muted");
+  if (!st.configured) {
+    box.innerHTML = `<p class="small muted" style="margin-top:0">Reels, которые выходят в Instagram, будут автоматически уходить и в твой Telegram-канал.
+      1. В Telegram открой @BotFather, отправь /newbot и скопируй токен. 2. Добавь бота администратором канала с правом публикации.</p>
+      <form id="tg-form" autocomplete="off"><label class="field"><span>Токен бота</span><input type="password" name="token" placeholder="Токен не показывается после сохранения"><div class="field-error"></div></label>
+      <div class="row"><span class="spacer"></span><button class="btn primary">Проверить и сохранить</button></div></form>`;
+    const form = document.getElementById("tg-form");
+    form.onsubmit = async (ev) => {
+      ev.preventDefault();
+      form.querySelector(".field-error").textContent = "";
+      try {
+        const r = await api("/api/tg", { method: "PUT", body: { token: form.elements.token.value.trim() } });
+        toast(`Бот @${r.bot} подключён`);
+        viewTelegram();
+      } catch (e) { form.querySelector(".field-error").textContent = e.message; }
+    };
+    return;
+  }
+  box.innerHTML = `<div class="row"><span>Бот подключён, токен в Связке ключей</span><span class="spacer"></span>
+    <button class="btn small" id="tg-find">Найти каналы бота</button><button class="btn small link danger" id="tg-del">Удалить токен</button></div>
+    <div class="small muted" id="tg-found" style="margin-top:8px">Каналы, где бота недавно назначили админом, появятся после «Найти каналы». Приватный канал можно указать по id.</div>`;
+  let found = [];
+  document.getElementById("tg-del").onclick = () => confirmBox("Удалить токен бота? Reels перестанут уходить в Telegram.", "Удалить", async () => {
+    try { await api("/api/tg", { method: "DELETE" }); toast("Токен удалён"); viewTelegram(); } catch (e) { fail(e); }
+  });
+  const accBox = document.getElementById("tg-acc");
+  const drawAccounts = () => {
+    accBox.innerHTML = `<h2>Каналы аккаунтов</h2><div class="card"><table class="plan"><thead><tr><th>Аккаунт</th><th>Канал</th><th></th></tr></thead><tbody>
+      ${st.accounts.map((a) => `<tr data-aid="${a.id}"><td><b>@${h(a.username)}</b></td>
+        <td class="small">${a.chat_id ? h(a.title || a.chat_id) : `<span class="muted">не привязан</span>`}</td>
+        <td class="actions">${a.chat_id
+          ? `<button class="btn small" data-tg="test">Тест</button> <button class="btn small link danger" data-tg="unlink">Отвязать</button>`
+          : `<input list="tg-ch" data-tg="chan" placeholder="@канал или id" size="22"> <button class="btn small primary" data-tg="link">Привязать</button>`}</td></tr>`).join("")}
+      </tbody></table><datalist id="tg-ch">${found.map((c) => `<option value="${h(c.chat_id)}">${h(c.title)}</option>`).join("")}</datalist>
+      <div class="small muted" style="margin-top:8px">В канал уходят только Reels, вышедшие после привязки. Один канал можно привязать к нескольким аккаунтам.</div></div>`;
+    accBox.querySelectorAll("[data-tg]").forEach((el) => {
+      const aid = Number(el.closest("tr")?.dataset.aid);
+      if (el.dataset.tg === "link") el.onclick = async () => {
+        const v = el.closest("tr").querySelector("[data-tg=chan]").value.trim();
+        try { st = await api(`/api/ig/${aid}/telegram`, { method: "POST", body: { channel: v } }); toast("Канал привязан"); drawAccounts(); } catch (e) { fail(e); }
+      };
+      if (el.dataset.tg === "unlink") el.onclick = async () => {
+        try { st = await api(`/api/ig/${aid}/telegram`, { method: "DELETE" }); toast("Канал отвязан"); drawAccounts(); } catch (e) { fail(e); }
+      };
+      if (el.dataset.tg === "test") el.onclick = async () => {
+        try { await api(`/api/ig/${aid}/telegram/test`, { method: "POST", body: {} }); toast("Тестовое сообщение отправлено"); } catch (e) { fail(e); }
+      };
+    });
+  };
+  document.getElementById("tg-find").onclick = async () => {
+    try {
+      const r = await api("/api/tg/channels");
+      found = r.channels;
+      document.getElementById("tg-found").textContent = found.length
+        ? `Найдено: ${found.map((c) => c.title).join(", ")}. Выбери в поле «Канал» ниже.`
+        : `У бота @${r.bot} нет новых каналов. Добавь его администратором канала или укажи канал по @имени.`;
+      drawAccounts();
+    } catch (e) { fail(e); }
+  };
+  if (!st.accounts.length) accBox.innerHTML = `<div class="card muted">Сначала подключи аккаунт Instagram: <a href="#/ig">Instagram</a>.</div>`;
+  else drawAccounts();
 }
 
 // --- Instagram (US2) -----------------------------------------------------------------

@@ -63,6 +63,12 @@ QUEUE_LABELS = {
     "paused": "пауза",
     "removed": "снят",
 }
+TG_LABELS = {
+    "pending": "ждёт отправки",
+    "sending": "отправляется",
+    "sent": "отправлен",
+    "failed": "ошибка",
+}
 KIND_LABELS = {
     "launchd": "macOS LaunchAgent",
     "systemd": "systemd user timer",

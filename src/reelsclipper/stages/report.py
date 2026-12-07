@@ -124,9 +124,18 @@ STATE_LABELS = {
 }
 
 
-def publication_view(p: Publication) -> dict[str, Any]:
+TG_LABELS = {
+    "pending": "ждёт отправки",
+    "sending": "отправляется",
+    "sent": "отправлен в канал",
+    "failed": "не отправлен",
+}
+
+
+def publication_view(p: Publication, tg: str | None = None) -> dict[str, Any]:
     """Поля публикации для отчёта (data-model.md › Clip в отчёте, FR-026)."""
     return {
+        "telegram": tg,
         "status": p.status,
         "slot_at": p.slot_at,
         "published_at": p.published_at,
@@ -141,11 +150,17 @@ def job_publication_views(settings: Settings, job_id: str) -> dict[int, dict[str
     if not settings.db_path.exists():
         return {}
     with Store(settings.db_path) as store:
-        return {p.clip_index: publication_view(p) for p in store.job_publications(job_id)}
+        tgs = {t.publication_id: t.status.value for t in store.list_tg_posts()}
+        return {
+            p.clip_index: publication_view(p, tgs.get(p.id)) for p in store.job_publications(job_id)
+        }
 
 
 def update_publications(
-    job: Job, settings: Settings, publications: list[Publication]
+    job: Job,
+    settings: Settings,
+    publications: list[Publication],
+    tg: dict[int, str] | None = None,
 ) -> Path | None:
     """Обновляет статусы публикации в готовом отчёте без пересчёта клипов (T040)."""
     path = job.job_dir / "report.json"
@@ -154,7 +169,8 @@ def update_publications(
     report = JobReport.model_validate_json(
         path.read_text(encoding="utf-8"), context={"settings": job_settings(settings, job)}
     )
-    by_index = {p.clip_index: publication_view(p) for p in publications}
+    tg = tg or {}
+    by_index = {p.clip_index: publication_view(p, tg.get(p.id)) for p in publications}
     clips = [
         c.model_copy(update={"publication": ReportPublication.model_validate(by_index[c.index])})
         if c.index in by_index
@@ -215,6 +231,8 @@ def render_markdown(report: JobReport, tz: tzinfo | None = None) -> str:
             lines.append(
                 f"Публикация: {STATE_LABELS.get(p.status.value, p.status.value)}{stamp}{tail}"
             )
+            if p.telegram:
+                lines.append(f"Telegram: {TG_LABELS.get(p.telegram, p.telegram)}")
     return "\n".join(lines) + "\n"
 
 
