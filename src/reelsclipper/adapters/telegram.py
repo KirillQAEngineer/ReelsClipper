@@ -8,7 +8,9 @@
 from __future__ import annotations
 
 import re
+from contextlib import ExitStack
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -19,6 +21,9 @@ API = "https://api.telegram.org"
 TIMEOUT_S = 30.0
 ADMIN_STATUSES = frozenset({"administrator", "creator"})
 TOKEN_RE = re.compile(r"^\d{5,}:[A-Za-z0-9_\-]{20,}$")
+VIDEO_MAX_BYTES = 50 * 1024 * 1024  # лимит Bot API на загрузку файла
+CAPTION_MAX = 1024  # лимит подписи к видео и фото
+THUMB_MAX_BYTES = 200 * 1024  # больше Telegram обложку игнорирует
 TEXT_MAX = 4096  # лимит sendMessage; подпись видео короче (1024), её проверяет отправка Reel
 
 
@@ -81,9 +86,19 @@ class TelegramClient:
     def __exit__(self, *exc: object) -> None:
         self.close()
 
-    def call(self, method: str, **params: Any) -> Any:
+    def call(self, method: str, *, files: dict[str, Path] | None = None, **params: Any) -> Any:
+        url = f"{API}/bot{self._token}/{method}"
         try:
-            resp = self._http.post(f"{API}/bot{self._token}/{method}", json=params)
+            if files:
+                with ExitStack() as stack:
+                    opened = {
+                        k: (v.name, stack.enter_context(v.open("rb"))) for k, v in files.items()
+                    }
+                    resp = self._http.post(
+                        url, data={k: str(v) for k, v in params.items()}, files=opened
+                    )
+            else:
+                resp = self._http.post(url, json=params)
         except Exception as exc:  # адрес с токеном не должен попасть в трейсбек
             raise TelegramError(
                 f"Telegram недоступен ({type(exc).__name__}): проверь интернет", "net"
@@ -158,4 +173,21 @@ class TelegramClient:
         if len(text) > TEXT_MAX:
             raise TelegramError(f"Текст {len(text)} символов, лимит Telegram {TEXT_MAX}", "size")
         msg = self.call("sendMessage", chat_id=chat_id, text=text)
+        return int(msg["message_id"]) if isinstance(msg, dict) and "message_id" in msg else 0
+
+    def send_video(self, chat_id: str, video: Path, caption: str, thumb: Path | None = None) -> int:
+        """Reel в канал. Лимиты проверяются до загрузки: файл до 50 МБ, подпись до 1024."""
+        size = video.stat().st_size
+        if size > VIDEO_MAX_BYTES:
+            raise TelegramError(
+                f"Файл {size / 1e6:.0f} МБ, лимит Telegram {VIDEO_MAX_BYTES // 2**20} МБ", "size"
+            )
+        if len(caption) > CAPTION_MAX:
+            raise TelegramError(f"Подпись {len(caption)} символов, лимит {CAPTION_MAX}", "size")
+        files = {"video": video}
+        if thumb is not None and thumb.exists() and thumb.stat().st_size <= THUMB_MAX_BYTES:
+            files["thumbnail"] = thumb
+        msg = self.call(
+            "sendVideo", files=files, chat_id=chat_id, caption=caption, supports_streaming="true"
+        )
         return int(msg["message_id"]) if isinstance(msg, dict) and "message_id" in msg else 0

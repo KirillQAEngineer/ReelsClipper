@@ -337,3 +337,30 @@ class MemoryKeyring(KeyringBackend):
 
     def delete_password(self, service: str, username: str) -> None:
         self.data.pop((service, username), None)
+
+
+@dataclass
+class FakeTelegram:
+    """Фейковый клиент Telegram: журнал отправок и сбой по требованию."""
+
+    sent: list[dict[str, Any]] = field(default_factory=list)
+    fail: BaseException | None = None
+    next_id: int = 100
+
+    def send_video(self, chat_id: str, video: Any, caption: str, thumb: Any = None) -> int:
+        if self.fail is not None:
+            raise self.fail
+        self.next_id += 1
+        self.sent.append(
+            {
+                "chat_id": chat_id,
+                "video": video,
+                "caption": caption,
+                "thumb": thumb,
+                "id": self.next_id,
+            }
+        )
+        return self.next_id
+
+    def send_text(self, chat_id: str, text: str) -> int:
+        return 1

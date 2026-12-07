@@ -1110,6 +1110,38 @@ def tg_unlink(
     typer.echo("Канал отвязан." if had else "У аккаунта не было канала.")
 
 
+@tg_app.command("send")
+def tg_send(
+    pub_id: int = typer.Argument(..., metavar="ПУБЛИКАЦИЯ", help="Номер из reelsclipper queue."),
+    again: bool = typer.Option(False, "--again", help="Отправить ещё раз, даже если уже ушло."),
+) -> None:
+    """Отправить опубликованный Reel в канал аккаунта (после сбоя или вручную)."""
+    from reelsclipper import telegram
+    from reelsclipper.adapters.telegram import TelegramError
+    from reelsclipper.models import TgStatus
+
+    settings = _settings()
+    if not settings.db_path.exists():
+        _fail("Нет публикации: reelsclipper queue", EXIT_ARGS)
+    log = JobLog(settings.data_dir, name=PUBLISH_LOG)
+    try:
+        with Store(settings.db_path) as store:
+            try:
+                telegram.prepare_send(store, pub_id, again=again)
+            except TelegramError as exc:
+                _fail(str(exc), EXIT_ARGS)
+            with publish_lock(settings.publish_lock) as locked:
+                if not locked:
+                    _fail("Идёт другой проход публикации, повтори через минуту.", EXIT_STAGE)
+                _publisher(store, settings, log).run_telegram(_now(), only=pub_id)
+            post = store.get_tg_post(pub_id)
+    finally:
+        log.close()
+    if post is None or post.status != TgStatus.SENT:
+        _fail(f"Не отправлено: {post.error if post else 'нет данных'}", EXIT_PUBLISH)
+    typer.echo("Отправлено в канал.")
+
+
 @tg_app.command("test")
 def tg_test(
     ref: str | None = typer.Argument(None, metavar="[@аккаунт|id]", help="Без него основной."),

@@ -30,6 +30,7 @@ from reelsclipper.core.publish_state import (
 )
 from reelsclipper.core.reels_limits import publish_problems
 from reelsclipper.core.schedule import assign_slots, next_slots, plan_catch_up
+from reelsclipper.core.tg_caption import tg_caption
 from reelsclipper.errors import IgAuthError, IgError, IgTransientError
 from reelsclipper.joblog import JobLog
 from reelsclipper.locks import job_lock, try_lock
@@ -42,6 +43,8 @@ from reelsclipper.models import (
     PublishAsset,
     Story,
     StoryStatus,
+    TgPost,
+    TgStatus,
     utcnow,
 )
 from reelsclipper.secrets import can_store, mask, set_token
@@ -369,11 +372,14 @@ class Publisher:
     sleep: Callable[[float], None] = time.sleep
     # Обрезка до лимита сторис: (источник, результат, секунд); без неё длинный Reel не режется.
     cut: Callable[[Path, Path, float], Any] | None = None
+    # Клиент Telegram (#109); без него создаётся из токена бота при первой отправке.
+    tg_factory: Callable[[], Any] | None = None
     poll_interval_s: float = POLL_INTERVAL_S
     poll_timeout_s: float = POLL_TIMEOUT_S
     _clients: dict[int | None, Any] = field(default_factory=dict, init=False)
     _account: IgAccount | None = field(default=None, init=False)
     _result: PassResult = field(default_factory=PassResult, init=False)
+    _tg_client: Any = field(default=None, init=False)
 
     # --- служебное ----------------------------------------------------------------------
 
@@ -471,6 +477,8 @@ class Publisher:
             except _Stop:
                 self._result.paused = True
         self._account = None
+        # Telegram после всех аккаунтов: медленная загрузка файла не задерживает Instagram.
+        self.run_telegram(now, only)
         return self._result
 
     def _recoverable(self, now: datetime, only: int | None) -> list[Publication]:
@@ -657,6 +665,7 @@ class Publisher:
                 self.log.warning("publish.permalink_failed", pub=pub.id, error=mask(str(exc)))
         self._result.published.append(pub.id)
         self._plan_story(pub, when)
+        self._plan_telegram(pub, when)
         self.log.info("publish.done", pub=pub.id, media=media_id, permalink=link)
         self._report(pub)
         if pub.caught_up:
@@ -666,6 +675,80 @@ class Publisher:
             )
         else:
             self.notify(f"Reel опубликован: «{asset.hook}». {link}".rstrip())
+
+    # --- кросспостинг в Telegram (#109) ---------------------------------------------------
+
+    def _plan_telegram(self, pub: Publication, when: datetime) -> None:
+        """К новому Reel аккаунта с привязанным каналом ставится одна отправка в канал."""
+        account = self._account and self.store.get_account(self._account.id)
+        if account is None or not account.tg_chat_id or account.tg_linked_at is None:
+            return
+        if when < account.tg_linked_at:
+            return  # вышло раньше привязки канала
+        if self.store.add_tg_post(pub.id, account.tg_chat_id):
+            self.log.info("telegram.planned", pub=pub.id, chat=account.tg_chat_id)
+
+    def run_telegram(self, now: datetime, only: int | None = None) -> None:
+        """Отправляет в каналы ожидающие Reels. Сбой Telegram не трогает Instagram.
+
+        Строка в статусе «отправляется» осталась от прерванного прохода: файл мог уйти,
+        поэтому автоматически не повторяется, владелец решает сам (``tg send``).
+        """
+        for post in self.store.list_tg_posts((TgStatus.PENDING, TgStatus.SENDING)):
+            if only is not None and post.publication_id != only:
+                continue
+            try:
+                if post.status == TgStatus.SENDING:
+                    self._tg_failed(
+                        post, "отправка прервалась: проверь канал и отправь заново (tg send)"
+                    )
+                else:
+                    self._tg_send(post, now)
+            except Exception as exc:  # Telegram никогда не ломает проход публикации
+                self.log.warning("telegram.error", post=post.id, error=mask(str(exc)))
+
+    def _tg(self) -> Any:
+        if self._tg_client is None:
+            if self.tg_factory is not None:
+                self._tg_client = self.tg_factory()
+            else:
+                from reelsclipper import telegram
+
+                self._tg_client = telegram.make_client(self.settings)
+        return self._tg_client
+
+    def _tg_send(self, post: TgPost, now: datetime) -> None:
+        pub = self.store.get_publication(post.publication_id)
+        try:
+            job, asset = self._job_asset(pub)
+            reel = job.job_dir / asset.file
+            if not reel.exists():
+                raise FileNotFoundError(reel)
+            client = self._tg()
+            post = self.store.update_tg_post(post.id, status=TgStatus.SENDING, error=None)
+            message_id = client.send_video(
+                post.chat_id,
+                reel,
+                tg_caption(asset.caption, pub.permalink),
+                job.job_dir / asset.cover_preview,
+            )
+        except Exception as exc:
+            self._tg_failed(post, str(exc) or type(exc).__name__)
+            return
+        self.store.update_tg_post(
+            post.id, status=TgStatus.SENT, message_id=message_id, sent_at=now, error=None
+        )
+        self.log.info("telegram.sent", pub=pub.id, chat=post.chat_id, message=message_id)
+
+    def _tg_failed(self, post: TgPost, reason: str) -> None:
+        reason = " ".join(mask(reason).split())
+        self.store.update_tg_post(post.id, status=TgStatus.FAILED, error=reason)
+        self.log.warning("telegram.failed", pub=post.publication_id, error=reason)
+        hook = self._hook(self.store.get_publication(post.publication_id))
+        self.notify(
+            f"Reel не ушёл в Telegram: {hook}. {reason}. "
+            f"Повтор: reelsclipper tg send {post.publication_id}"
+        )
 
     # --- автосторис (#116) ---------------------------------------------------------------
 
