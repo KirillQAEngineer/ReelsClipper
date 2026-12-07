@@ -234,6 +234,26 @@ def test_big_reel_is_compressed_and_cached(env: Env) -> None:
     assert len(calls) == 1 and len(env.tg.sent) == 2  # копия взята из кеша
 
 
+def test_stale_cached_copy_is_rebuilt(env: Env) -> None:
+    import os
+
+    env.link()
+    reel = _big_reel(env)
+    old = reel.with_name(f"tg_{reel.name}")
+    old.write_bytes(b"old")
+    os.utime(old, (1, 1))  # старше Reel
+    calls: list[int] = []
+
+    def compress(src: Any, dest: Any, secs: float, size: int) -> None:
+        calls.append(1)
+        dest.write_bytes(b"new")
+
+    env.queue()
+    _publisher_with(env, compress).run(SLOT + timedelta(minutes=1))
+    assert calls == [1] and old.read_bytes() == b"new"
+    assert not list(env.job.job_dir.glob("publish/*.part.mp4"))
+
+
 def test_big_reel_without_compressor_sends_cover_with_note(env: Env) -> None:
     env.link()
     _big_reel(env)
@@ -245,7 +265,7 @@ def test_big_reel_without_compressor_sends_cover_with_note(env: Env) -> None:
     assert sent["photo"] == cover and "Instagram:" in sent["caption"]
     post = env.post()
     assert post.status == TgStatus.SENT and "больше лимита" in post.error
-    assert any("обложка вместо видео" in n for n in env.notes)
+    assert any("пост без видео" in n for n in env.notes)
 
 
 def test_compression_failure_falls_back_to_cover(env: Env) -> None:

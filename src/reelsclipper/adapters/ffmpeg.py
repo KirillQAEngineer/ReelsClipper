@@ -34,7 +34,10 @@ class StreamInfo:
 
 
 def _run(cmd: list[str], **kw: Any) -> subprocess.CompletedProcess[str]:
-    proc = subprocess.run(cmd, capture_output=True, text=True, check=False, **kw)
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, check=False, **kw)
+    except subprocess.TimeoutExpired:
+        raise FFmpegError(f"{Path(cmd[0]).name} не уложился в {kw.get('timeout')} с") from None
     if proc.returncode != 0:
         tail = (proc.stderr or "").strip().splitlines()[-3:]
         raise FFmpegError(f"{Path(cmd[0]).name} завершился с ошибкой: {' | '.join(tail)}")
@@ -570,8 +573,10 @@ class FFmpeg:
         сброшены, процесс низкого приоритета и на половине ядер (Mac на 8 ГБ).
         """
         kbps = tg_video_kbps(duration_s, target_bytes)
+        tags = self.probe(src).get("format", {}).get("tags", {}) or {}
         if kbps < TG_MIN_VIDEO_KBPS:
             raise FFmpegError(f"ролик {duration_s:.0f} с не сжать до лимита: битрейт {kbps} кбит/с")
+        encoded = dest.with_name(f"{dest.name}.enc.mp4")
         _run(
             [
                 self.ffmpeg,
@@ -604,6 +609,8 @@ class FFmpeg:
                 str(half_cores()),
                 "-map_metadata",
                 "-1",
+                "-map_metadata:s",
+                "-1",
                 "-map_chapters",
                 "-1",
                 "-fflags",
@@ -614,10 +621,21 @@ class FFmpeg:
                 "+bitexact",
                 "-movflags",
                 "+faststart",
-                str(dest),
+                str(encoded),
             ],
+            timeout=max(600.0, duration_s * 20),
             **low_priority_kwargs(),
         )
+        try:
+            # libx264 пишет «encoder» в поток: чистая перепаковка с метаданными Reel (принцип IV).
+            self.remux_clean(
+                encoded,
+                dest,
+                creation_time=str(tags.get("creation_time") or ""),
+                uid=str(tags.get("comment") or ""),
+            )
+        finally:
+            encoded.unlink(missing_ok=True)
         return dest
 
     def remux_clean(self, src: Path, dest: Path, *, creation_time: str, uid: str) -> Path:

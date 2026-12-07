@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
 import time
 from collections.abc import Callable
 from contextlib import AbstractContextManager
@@ -749,7 +750,7 @@ class Publisher:
             post.id, status=TgStatus.SENT, message_id=message_id, sent_at=now, error=why
         )
         if why:
-            self.notify(f"В Telegram ушла обложка вместо видео: {self._hook(pub)}. {why}")
+            self.notify(f"В Telegram ушёл пост без видео: {self._hook(pub)}. {why}")
         self.log.info("telegram.sent", pub=pub.id, chat=post.chat_id, message=message_id)
 
     def _tg_video(
@@ -771,14 +772,18 @@ class Publisher:
             return small, None
         if self.tg_compress is None:
             return None, f"файл {reel.stat().st_size / 1e6:.0f} МБ больше лимита Telegram 50 МБ"
+        part = small.with_name(f"{small.stem}.{os.getpid()}.part.mp4")
         try:
-            self.tg_compress(reel, small, asset.duration_s, VIDEO_TARGET_BYTES)
+            self.tg_compress(reel, part, asset.duration_s, VIDEO_TARGET_BYTES)
+            if part.stat().st_size > limit:
+                part.unlink(missing_ok=True)
+                return None, "после сжатия видео всё ещё больше 50 МБ"
+            os.replace(part, small)  # в кеше только целая копия
         except Exception as exc:
-            small.unlink(missing_ok=True)
+            part.unlink(missing_ok=True)
             return None, f"видео не сжать до 50 МБ ({' '.join(mask(str(exc)).split())})"
-        if small.stat().st_size > limit:
-            small.unlink(missing_ok=True)
-            return None, "после сжатия видео всё ещё больше 50 МБ"
+        finally:
+            part.unlink(missing_ok=True)
         self.log.info("telegram.compressed", src=reel.name, mb=round(small.stat().st_size / 1e6, 1))
         return small, None
 
