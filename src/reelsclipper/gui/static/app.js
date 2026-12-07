@@ -1770,7 +1770,10 @@ async function viewAccount(id, refresh = false) {
       <div><span class="muted">Вход:</span> ${h(d.login || "ключа нет")}</div>
       <div><span class="muted">Доступ до:</span> ${h(a.access_until)}</div>
       <div><span class="muted">Публикации за сутки:</span> ${d.quota ? `${d.quota.used} из ${d.quota.total}` : "не проверить"}</div>
-      <div><span class="muted">В плане:</span> ${a.queued}</div></div></div>
+      <div><span class="muted">В плане:</span> ${a.queued}</div></div>
+      <label class="row small" style="margin-top:10px"><input type="checkbox" id="acc-stories" ${a.stories_enabled ? "checked" : ""}>
+        <span>Автосторис: к каждому новому Reel выкладывать сторис с тем же роликом${a.stories_enabled ? "" : " (выключено)"}</span></label>
+      <div class="small muted">Сторис выходит вместе с Reel. Длиннее 60 с обрезается до первой минуты. Ссылку на Reel API в сторис не ставит.</div></div>
     <h2>Активность аккаунта</h2>
     <div class="stats">
       ${tile("Reels опубликовано", fmtNum(t.reels))}
@@ -1787,6 +1790,12 @@ async function viewAccount(id, refresh = false) {
         <td>${fmtNum(r.likes)}</td><td>${fmtNum(r.comments)}</td><td>${fmtNum(r.views)}</td>
         <td class="actions">${/^https:\/\//.test(r.permalink || "") ? `<a class="btn small" href="${h(r.permalink)}" target="_blank" rel="noreferrer">Открыть</a>` : ""}</td></tr>`).join("")}
       </tbody></table>` : `<div class="card muted">Приложение ещё не публиковало Reels в этот аккаунт.</div>`}`);
+  const stories = document.getElementById("acc-stories");
+  stories.onchange = async () => {
+    stories.disabled = true;
+    try { await api(`/api/ig/${id}/stories`, { method: "POST", body: { enabled: stories.checked } }); viewAccount(id); }
+    catch (e) { stories.checked = !stories.checked; stories.disabled = false; toast(e.message, true); }
+  };
   const btn = document.getElementById("acc-refresh");
   btn.onclick = () => { btn.disabled = true; btn.textContent = "Обновляю…"; viewAccount(id, true); };
 }

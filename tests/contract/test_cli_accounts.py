@@ -74,6 +74,19 @@ def test_ig_default_switches(runner: CliRunner, two: None, db: Store) -> None:
     assert _run(runner, "ig", "default", "@nobody").exit_code == 2
 
 
+def test_ig_stories_toggle(runner: CliRunner, two: None, db: Store) -> None:
+    assert not db.get_account().stories_enabled  # type: ignore[union-attr]
+    r = _run(runner, "ig", "stories", "@second", "on")
+    assert r.exit_code == 0 and "включены" in r.output
+    assert db.find_account("second").stories_enabled  # type: ignore[union-attr]
+    assert not db.get_account().stories_enabled  # type: ignore[union-attr]
+    assert _run(runner, "ig", "stories", "@second", "off").exit_code == 0
+    assert not db.find_account("second").stories_enabled  # type: ignore[union-attr]
+    assert _run(runner, "ig", "stories", "@second", "maybe").exit_code == 2
+    data = json.loads(_run(runner, "ig", "accounts", "--json").output)
+    assert all(a["stories_enabled"] is False for a in data["accounts"])
+
+
 def test_queue_add_account_and_change(
     runner: CliRunner, two: None, db: Store, cfg: Settings
 ) -> None:

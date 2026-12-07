@@ -865,6 +865,7 @@ def _publisher(store: Store, settings: Settings, log: JobLog) -> Publisher:
         probe=probe,
         notify=_notifier(settings, log),
         log=log,
+        cut=lambda src, dest, seconds: make_adapters(settings).ffmpeg.cut_head(src, dest, seconds),
     )
 
 
@@ -965,6 +966,23 @@ def ig_default(ref: str = typer.Argument(..., metavar="@имя|id")) -> None:
     with Store(settings.db_path) as store:
         account = accounts.set_default(store, account.id)
     typer.echo(f"Основной аккаунт: @{account.username}")
+
+
+@ig_app.command("stories")
+def ig_stories(
+    ref: str = typer.Argument(..., metavar="@имя|id"),
+    state: str = typer.Argument(..., metavar="on|off"),
+) -> None:
+    """Автосторис аккаунта: к каждому новому Reel выходит сторис с тем же роликом."""
+    if state not in ("on", "off"):
+        typer.echo("Укажи on или off")
+        raise typer.Exit(EXIT_ARGS)
+    settings = _settings()
+    account = _account_ref(settings, ref)
+    assert account is not None and account.id is not None
+    with Store(settings.db_path) as store:
+        accounts.set_stories(store, account.id, state == "on")
+    typer.echo(f"Автосторис @{account.username}: {'включены' if state == 'on' else 'выключены'}")
 
 
 @ig_app.command("logout")

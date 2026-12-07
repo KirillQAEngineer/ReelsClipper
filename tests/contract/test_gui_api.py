@@ -1562,3 +1562,14 @@ def test_analytics_transient_error_per_channel_continues(
     ig.fail["discovery"] = IgError("Permission denied", 10)
     again = call(app, "GET", "/api/analytics?refresh=1").json
     assert {c["username"]: c["status"] for c in again["channels"]}["one"] == "error"
+
+
+def test_account_stories_toggle(gui: dict[str, Any], memory_keyring: MemoryKeyring) -> None:
+    app = gui["app"]
+    call(app, "POST", "/api/ig/login", {"token": SECRET_TOKEN})
+    (acc,) = call(app, "GET", "/api/ig").json["accounts"]
+    assert acc["stories_enabled"] is False
+    r = call(app, "POST", f"/api/ig/{acc['id']}/stories", {"enabled": True})
+    assert r.status == 200 and r.json["stories_enabled"] is True
+    assert call(app, "GET", "/api/ig").json["accounts"][0]["stories_enabled"] is True
+    assert call(app, "POST", "/api/ig/999/stories", {"enabled": True}).status == 404

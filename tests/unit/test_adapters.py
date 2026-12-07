@@ -79,6 +79,17 @@ def test_ffmpeg_remux_clean_strips_everything(
     assert len(probe["streams"]) == 2  # обложка отброшена
 
 
+def test_ffmpeg_cut_head_trims_and_strips_metadata(
+    tmp_path: Path, landscape_video: SyntheticVideo
+) -> None:
+    ff = FFmpeg()
+    out = ff.cut_head(landscape_video.path, tmp_path / "story.mp4", 1.0)
+    probe = ff.probe(out)
+    assert float(probe["format"]["duration"]) <= 1.6
+    tags = probe["format"].get("tags") or {}
+    assert not ({"title", "location", "comment", "encoder"} & set(tags))
+
+
 def test_ffmpeg_errors(tmp_path: Path) -> None:
     ff = FFmpeg()
     with pytest.raises(FFmpegError):

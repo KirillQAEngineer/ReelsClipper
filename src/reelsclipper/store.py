@@ -32,6 +32,8 @@ from reelsclipper.models import (
     Stage,
     StageRun,
     StageStatus,
+    Story,
+    StoryStatus,
     TemplateBody,
     utcnow,
 )
@@ -70,7 +72,8 @@ CREATE TABLE IF NOT EXISTS ig_accounts (
     token_expires_at TEXT NOT NULL,
     status           TEXT NOT NULL,
     is_default       INTEGER NOT NULL DEFAULT 0,
-    last_warned_at   TEXT
+    last_warned_at   TEXT,
+    stories_enabled  INTEGER NOT NULL DEFAULT 0
 );
 CREATE UNIQUE INDEX IF NOT EXISTS ig_accounts_one_default
     ON ig_accounts(is_default) WHERE is_default = 1;
@@ -103,6 +106,21 @@ CREATE TABLE IF NOT EXISTS publications (
     UNIQUE (job_id, clip_index)
 );
 CREATE INDEX IF NOT EXISTS publications_slot ON publications(status, slot_at);
+CREATE TABLE IF NOT EXISTS stories (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    publication_id  INTEGER NOT NULL UNIQUE REFERENCES publications(id) ON DELETE CASCADE,
+    account_id      INTEGER REFERENCES ig_accounts(id) ON DELETE CASCADE,
+    due_at          TEXT NOT NULL,
+    status          TEXT NOT NULL,
+    attempts        INTEGER NOT NULL DEFAULT 0,
+    next_attempt_at TEXT,
+    container_id    TEXT,
+    media_id        TEXT,
+    published_at    TEXT,
+    error           TEXT,
+    updated_at      TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS stories_due ON stories(status, due_at);
 CREATE TABLE IF NOT EXISTS templates (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     account_key TEXT NOT NULL,
@@ -160,12 +178,23 @@ PUBLICATION_COLUMNS_V4 = (
 # 3 = фича 004 (шаблоны, аккаунт и шаблон задачи), 4 = фича 005 (несколько аккаунтов,
 # баннеры, аккаунт и точное время у публикации, вид задачи), 5 = окно аккаунта (#114:
 # статистика опубликованных Reels ``media_stats``), 6 = «Аналитика» (#115: каналы
-# ``analytics_channels`` и их ролики ``channel_media``).
-SCHEMA_VERSION = 6
+# ``analytics_channels`` и их ролики ``channel_media``),
+# 7 = автосторис (#116: ``stories``, ``stories_enabled`` у аккаунта).
+SCHEMA_VERSION = 7
 INFLIGHT = (
     PublicationStatus.UPLOADING,
     PublicationStatus.PROCESSING,
     PublicationStatus.PUBLISHING,
+)
+ACCOUNT_COLUMNS_V7 = [("stories_enabled", "INTEGER NOT NULL DEFAULT 0")]
+_STORY_FIELDS = (
+    "status",
+    "attempts",
+    "next_attempt_at",
+    "container_id",
+    "media_id",
+    "published_at",
+    "error",
 )
 _PUB_FIELDS = (
     "slot_at",
@@ -268,7 +297,11 @@ class Store:
 
     def _add_columns(self) -> None:
         """Колонки фич 004–005 (ALTER TABLE, если база создана раньше)."""
-        for table, columns in (("jobs", JOB_COLUMNS_V3), ("publications", PUBLICATION_COLUMNS_V4)):
+        for table, columns in (
+            ("jobs", JOB_COLUMNS_V3),
+            ("publications", PUBLICATION_COLUMNS_V4),
+            ("ig_accounts", ACCOUNT_COLUMNS_V7),
+        ):
             have = {r["name"] for r in self._conn.execute(f"PRAGMA table_info({table})")}
             for name, decl in columns:
                 if name not in have:
@@ -544,6 +577,7 @@ class Store:
     def _account(row: sqlite3.Row) -> IgAccount:
         data = dict(row)
         data["is_default"] = bool(data["is_default"])
+        data["stories_enabled"] = bool(data.get("stories_enabled"))
         return IgAccount.model_validate(data)
 
     def list_accounts(self) -> list[IgAccount]:
@@ -607,6 +641,19 @@ class Store:
         found = self._row("SELECT * FROM ig_accounts WHERE ig_user_id = ?", account.ig_user_id)
         assert found is not None
         return self._account(found)
+
+    def set_stories_enabled(self, account_id: int, enabled: bool) -> IgAccount:
+        """Включатель автосторис аккаунта (#116); вход заново его не сбрасывает."""
+        if self.get_account(account_id) is None:
+            raise AccountNotFound(f"Нет аккаунта {account_id}")
+        with self._tx() as c:
+            c.execute(
+                "UPDATE ig_accounts SET stories_enabled = ? WHERE id = ?",
+                (int(enabled), account_id),
+            )
+        account = self.get_account(account_id)
+        assert account is not None
+        return account
 
     def update_account(self, account_id: int | None = None, **fields: Any) -> IgAccount:
         current = self.get_account(account_id)
@@ -891,6 +938,58 @@ class Store:
                 if cur.rowcount:
                     added.append(self._pub(self._one_pub(c, cur.lastrowid)))
         return added
+
+    # --- автосторис (#116) ------------------------------------------------------------
+
+    @staticmethod
+    def _story(row: sqlite3.Row) -> Story:
+        return Story.model_validate(dict(row))
+
+    def add_story(self, publication_id: int, account_id: int | None, due_at: datetime) -> bool:
+        """Сторис к Reel; повторный вызов ничего не делает (одна сторис на Reel)."""
+        with self._tx() as c:
+            cur = c.execute(
+                "INSERT OR IGNORE INTO stories (publication_id, account_id, due_at, status,"
+                " updated_at) VALUES (?, ?, ?, ?, ?)",
+                (publication_id, account_id, _dt(due_at), StoryStatus.QUEUED.value, _dt(utcnow())),
+            )
+        return bool(cur.rowcount)
+
+    def list_stories(self, statuses: tuple[StoryStatus, ...] | None = None) -> list[Story]:
+        if statuses:
+            marks = ",".join("?" * len(statuses))
+            rows = self._conn.execute(
+                f"SELECT * FROM stories WHERE status IN ({marks}) ORDER BY due_at, id",
+                [s.value for s in statuses],
+            ).fetchall()
+        else:
+            rows = self._conn.execute("SELECT * FROM stories ORDER BY due_at, id").fetchall()
+        return [self._story(r) for r in rows]
+
+    def update_story(self, story_id: int, **fields: Any) -> Story:
+        unknown = set(fields) - set(_STORY_FIELDS)
+        if unknown:
+            raise StoreError(f"Нельзя менять поля сторис: {sorted(unknown)}")
+        names = (*fields, "updated_at")
+        values = [
+            _dt(v) if isinstance(v, datetime) else v.value if hasattr(v, "value") else v
+            for v in (*fields.values(), utcnow())
+        ]
+        sets = ", ".join(f"{f}=?" for f in names)
+        with self._tx() as c:
+            c.execute(f"UPDATE stories SET {sets} WHERE id=?", (*values, story_id))
+        row = self._row("SELECT * FROM stories WHERE id = ?", story_id)
+        if row is None:
+            raise StoreError(f"Сторис не найдена: {story_id}")
+        return self._story(row)
+
+    def count_stories(self, account_id: int, status: StoryStatus = StoryStatus.PUBLISHED) -> int:
+        row = self._row(
+            "SELECT COUNT(*) AS n FROM stories WHERE account_id = ? AND status = ?",
+            account_id,
+            status.value,
+        )
+        return int(row["n"]) if row else 0
 
     def get_publication(self, pub_id: int) -> Publication:
         row = self._row("SELECT * FROM publications WHERE id = ?", pub_id)

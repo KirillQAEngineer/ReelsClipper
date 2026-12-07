@@ -659,6 +659,8 @@ class IgAccount(_Model):
     token_expires_at: UtcDatetime
     status: IgAccountStatus = IgAccountStatus.ACTIVE
     last_warned_at: UtcDatetime | None = None
+    # Автосторис (#116): к каждому новому Reel аккаунта выкладывается сторис. По умолчанию выкл.
+    stories_enabled: bool = False
 
     @model_validator(mode="after")
     def _dates(self) -> IgAccount:
@@ -713,6 +715,32 @@ class Publication(_Model):
         if self.error is not None and "\n" in self.error.strip():
             raise ValueError("ошибка публикации пишется одной фразой")
         return self
+
+
+class StoryStatus(StrEnum):
+    QUEUED = "queued"
+    UPLOADING = "uploading"
+    PUBLISHING = "publishing"
+    PUBLISHED = "published"
+    FAILED = "failed"
+    SKIPPED = "skipped"
+
+
+class Story(_Model):
+    """Строка таблицы ``stories``: автосторис к опубликованному Reel (#116)."""
+
+    id: int = Field(ge=1)
+    publication_id: int = Field(ge=1)
+    account_id: int | None = Field(default=None, ge=1)
+    due_at: UtcDatetime
+    status: StoryStatus = StoryStatus.QUEUED
+    attempts: int = Field(default=0, ge=0)
+    next_attempt_at: UtcDatetime | None = None
+    container_id: str | None = None
+    media_id: str | None = None
+    published_at: UtcDatetime | None = None
+    error: str | None = None
+    updated_at: UtcDatetime = Field(default_factory=utcnow)
 
 
 ReportClip.model_rebuild()

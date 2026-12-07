@@ -96,6 +96,10 @@ class Settings(BaseSettings):
     timezone: str = Field(default_factory=_local_timezone_name)
     catchup_gap_min: int = Field(default=60, ge=15)
     auto_queue: bool = False
+    # Автосторис (#116): через сколько минут после Reel выходит сторис (0 = сразу вместе с
+    # Reel) и максимум секунд видео в сторис (лимит API 60; длиннее Reel обрезается).
+    story_delay_min: int = Field(default=0, ge=0, le=1440)
+    story_max_s: int = Field(default=60, ge=3, le=60)
     hashtags: Annotated[list[str], NoDecode] = Field(default_factory=list)
     ig_api_version: str = Field(default="v23.0", pattern=r"^v\d+\.\d+$")
     ig_access_token: SecretStr | None = None

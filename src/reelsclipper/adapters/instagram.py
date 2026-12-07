@@ -256,6 +256,14 @@ class InstagramClient:
             raise IgError("Instagram не вернул id контейнера")
         return str(container_id)
 
+    def create_story_container(self) -> str:
+        """Контейнер видеосторис (#116): без подписи, файл грузится как у Reel."""
+        data = self._post(f"{self._uid()}/media", media_type="STORIES", upload_type="resumable")
+        container_id = data.get("id")
+        if not container_id:
+            raise IgError("Instagram не вернул id контейнера сторис")
+        return str(container_id)
+
     def upload(self, container_id: str, path: Path) -> None:
         """Загрузка файла с ПК одним запросом (research.md R2, шаг 2)."""
         size = path.stat().st_size

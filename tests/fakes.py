@@ -172,6 +172,7 @@ class FakeInstagram:
     calls: list[tuple[str, Any]] = field(default_factory=list)
     containers: dict[str, dict[str, Any]] = field(default_factory=dict)
     media: list[dict[str, Any]] = field(default_factory=list)
+    stories: list[str] = field(default_factory=list)
     refreshed: int = 0
     stats: dict[str, dict[str, int | None]] = field(default_factory=dict)
     channels: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
@@ -225,6 +226,19 @@ class FakeInstagram:
         self._maybe_fail("after_create")
         return cid
 
+    def create_story_container(self) -> str:
+        self._auth()
+        self._maybe_fail("story_create")
+        cid = f"s{len(self.containers) + 1}"
+        self.containers[cid] = {
+            "kind": "story",
+            "status": "IN_PROGRESS",
+            "uploaded": False,
+            "polls": 0,
+        }
+        self.calls.append(("story_create", cid))
+        return cid
+
     def upload(self, container_id: str, path: Path) -> None:
         self._auth()
         self._maybe_fail("upload")
@@ -251,6 +265,12 @@ class FakeInstagram:
         c = self.containers[container_id]
         if c["status"] != "FINISHED":
             raise AssertionError(f"publish контейнера в статусе {c['status']}")
+        if c.get("kind") == "story":
+            self._maybe_fail("story_publish")
+            c["status"] = "PUBLISHED"
+            self.stories.append(container_id)
+            self.calls.append(("story_publish", container_id))
+            return f"19{len(self.stories):015d}"
         media_id = f"18{len(self.media) + 1:015d}"
         c["status"] = "PUBLISHED"
         c["media_id"] = media_id

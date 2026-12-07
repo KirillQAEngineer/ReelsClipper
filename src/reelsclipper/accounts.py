@@ -12,7 +12,13 @@ from datetime import datetime
 from typing import Any
 
 from reelsclipper.config import Settings
-from reelsclipper.models import IgAccount, IgAccountStatus, Publication, PublicationStatus
+from reelsclipper.models import (
+    IgAccount,
+    IgAccountStatus,
+    Publication,
+    PublicationStatus,
+    StoryStatus,
+)
 from reelsclipper.publisher import account_of, pause_queue, taken_slots
 from reelsclipper.secrets import delete_token
 from reelsclipper.services import (
@@ -183,8 +189,21 @@ def view(store: Store, settings: Settings, account: IgAccount, now: datetime) ->
         "expires_at": account.token_expires_at,
         "expired": expired,
         "is_default": account.is_default,
+        "stories_enabled": account.stories_enabled,
         "queued": len(queued_rows(store, account)),
     }
+
+
+def set_stories(store: Store, account_id: int, enabled: bool) -> IgAccount:
+    """Включить или выключить автосторис аккаунта (#116). Выключение снимает ждущие сторис."""
+    if store.get_account(account_id) is None:
+        raise ServiceError(f"Нет аккаунта {account_id}", EXIT_ARGS, "account")
+    account = store.set_stories_enabled(account_id, enabled)
+    if not enabled:
+        for st in store.list_stories((StoryStatus.QUEUED,)):
+            if st.account_id == account_id:
+                store.update_story(st.id, status=StoryStatus.SKIPPED, error="автосторис отключены")
+    return account
 
 
 def list_view(store: Store, settings: Settings, now: datetime) -> dict[str, Any]:

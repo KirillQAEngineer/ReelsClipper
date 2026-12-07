@@ -513,6 +513,43 @@ class FFmpeg:
         )
         return dest
 
+    def cut_head(self, src: Path, dest: Path, seconds: float) -> Path:
+        """Первые ``seconds`` секунд без перекодирования, метаданные сброшены (#116)."""
+        _run(
+            [
+                self.ffmpeg,
+                "-hide_banner",
+                "-nostdin",
+                "-y",
+                "-i",
+                str(src),
+                "-t",
+                f"{seconds:.2f}",
+                "-map",
+                "0:v:0",
+                "-map",
+                "0:a:0?",
+                "-c",
+                "copy",
+                "-map_metadata",
+                "-1",
+                "-map_metadata:s",
+                "-1",
+                "-map_chapters",
+                "-1",
+                "-fflags",
+                "+bitexact",
+                "-flags:v",
+                "+bitexact",
+                "-flags:a",
+                "+bitexact",
+                "-movflags",
+                "+faststart",
+                str(dest),
+            ]
+        )
+        return dest
+
     def remux_clean(self, src: Path, dest: Path, *, creation_time: str, uid: str) -> Path:
         """Перепаковка без перекодирования с полным сбросом метаданных (R8)."""
         _run(
