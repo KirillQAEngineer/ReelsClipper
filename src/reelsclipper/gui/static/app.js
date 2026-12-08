@@ -1697,77 +1697,121 @@ function pubAction(id, act, rows) {
   }
 }
 
-// --- Telegram (#109) -----------------------------------------------------------------
+// --- Telegram (#109, #129: пошаговый мастер) -------------------------------------------
+
+function tgHint(msg) {
+  const m = String(msg || "").toLowerCase();
+  if (m.includes("токен")) return "Скопируй токен целиком из ответа @BotFather на /newbot (вид 123456789:AAH…). Если потерял, в @BotFather отправь /mybots, выбери бота, API Token.";
+  if (m.includes("не найден")) return "Проверь @имя канала. У приватного канала @имени нет: нажми «Найти каналы» в шаге 3 или укажи id вида -100…";
+  if (m.includes("не админ") || m.includes("нет доступа") || m.includes("нет права")) return "В Telegram: канал, Управление каналом, Администраторы, Добавить, выбери бота и включи «Публикация сообщений».";
+  if (m.includes("не канал")) return "Нужен именно канал, не группа и не личный чат.";
+  return "";
+}
+
+function tgErr(msg) {
+  const hint = tgHint(msg);
+  return `${h(msg)}${hint ? `<div class="muted">${h(hint)}</div>` : ""}`;
+}
+
+function tgStep(n, state, title, body) {
+  const mark = { done: "Готово", todo: "Сделай сейчас", wait: "Ждёт предыдущий шаг" }[state];
+  return `<div class="card tg-step ${state}"><div class="row"><span class="tg-num">${n}</span><b>${h(title)}</b><span class="spacer"></span><span class="badge ${state === "done" ? "done" : state === "todo" ? "waiting" : ""}">${mark}</span></div><div class="tg-body">${body}</div></div>`;
+}
 
 async function viewTelegram() {
-  render(`<h1>Telegram</h1><div id="tg" class="card muted">Проверяю…</div><div id="tg-acc"></div>`);
+  render(`<h1>Telegram</h1><div class="card muted">Проверяю…</div>`);
   let st;
   try { st = await api("/api/tg"); } catch (e) { return fail(e); }
-  const box = document.getElementById("tg");
-  box.classList.remove("muted");
+  const linked = st.accounts.filter((a) => a.chat_id);
+  const s1 = st.configured ? "done" : "todo";
+  const s2 = st.configured ? "done" : "todo";
+  const s3 = !st.configured ? "wait" : linked.length ? "done" : "todo";
+  const s4 = !st.configured ? "wait" : !st.accounts.length ? "wait" : linked.length ? "done" : "todo";
+  const summary = linked.length
+    ? `Работает: Reels ${linked.map((a) => "@" + h(a.username)).join(", ")} после выхода в Instagram уходят в Telegram-канал.`
+    : "Пока не настроено: пройди четыре шага ниже сверху вниз.";
+  render(`<h1>Telegram</h1>
+    <div class="card">
+      <p style="margin-top:0"><b>Что делает этот раздел.</b> Когда Reel выходит в Instagram, приложение само выкладывает его и в твой Telegram-канал: видео, подпись, ссылка на Reel.</p>
+      <p class="small muted" style="margin-bottom:0">Зачем бот. Telegram не даёт программам писать в канал от твоего личного аккаунта, поэтому нужен бот: это просто технический «ключ» для публикации. Подписчики бота не увидят: пост выглядит как обычный пост канала. Бот ничего не читает в твоих чатах. В канал уходят только Reels, вышедшие после привязки.</p>
+      <p class="small" style="margin-bottom:0"><b>${summary}</b></p>
+    </div>
+    ${tgStep(1, s1, "Создай бота у @BotFather", `<ol class="small tg-list"><li>В Telegram найди @BotFather (с синей галочкой) и нажми Start.</li><li>Отправь команду <code>/newbot</code>.</li><li>Придумай имя бота (любое) и username, который заканчивается на <code>bot</code>.</li><li>BotFather пришлёт токен вида <code>123456789:AAH…</code>. Скопируй его.</li></ol>`)}
+    ${tgStep(2, s2, "Вставь токен бота", st.configured
+      ? `<div class="row"><span class="small">Бот подключён, токен хранится в Связке ключей, на экране не показывается.</span><span class="spacer"></span><button class="btn small link danger" id="tg-del">Удалить токен</button></div>`
+      : `<form id="tg-form" autocomplete="off"><label class="field"><span>Токен бота (от @BotFather)</span><input type="password" name="token" placeholder="123456789:AAH…"><div class="field-error"></div></label><div class="row"><span class="spacer"></span><button class="btn primary">Проверить и сохранить</button></div></form>`)}
+    ${tgStep(3, s3, "Добавь бота администратором канала", `<ol class="small tg-list"><li>Открой свой канал в Telegram, Управление каналом, Администраторы, Добавить администратора.</li><li>Найди бота по username из шага 1 и выбери его.</li><li>Оставь включённой «Публикация сообщений», остальное можно выключить, и сохрани.</li></ol>
+      ${st.configured ? `<div class="row"><button class="btn small" id="tg-find">Проверить: найти каналы бота</button><span class="small muted" id="tg-found">Покажет каналы, где бота назначили админом за последние 24 часа. Если пусто, на шаге 4 можно ввести @имя канала вручную.</span></div>` : `<div class="small muted">Станет доступно после шага 2.</div>`}`)}
+    ${tgStep(4, s4, "Привяжи канал к аккаунту Instagram", st.configured
+      ? `<div id="tg-acc"></div>` : `<div class="small muted">Станет доступно после шага 2.</div>`)}`);
   if (!st.configured) {
-    box.innerHTML = `<p class="small muted" style="margin-top:0">Reels, которые выходят в Instagram, будут автоматически уходить и в твой Telegram-канал.
-      1. В Telegram открой @BotFather, отправь /newbot и скопируй токен. 2. Добавь бота администратором канала с правом публикации.</p>
-      <form id="tg-form" autocomplete="off"><label class="field"><span>Токен бота</span><input type="password" name="token" placeholder="Токен не показывается после сохранения"><div class="field-error"></div></label>
-      <div class="row"><span class="spacer"></span><button class="btn primary">Проверить и сохранить</button></div></form>`;
     const form = document.getElementById("tg-form");
     form.onsubmit = async (ev) => {
       ev.preventDefault();
-      form.querySelector(".field-error").textContent = "";
+      const err = form.querySelector(".field-error");
+      err.textContent = "";
       try {
         const r = await api("/api/tg", { method: "PUT", body: { token: form.elements.token.value.trim() } });
-        toast(`Бот @${r.bot} подключён`);
+        toast(`Бот @${r.bot} подключён. Теперь шаг 3: добавь его админом канала`);
         viewTelegram();
-      } catch (e) { form.querySelector(".field-error").textContent = e.message; }
+      } catch (e) { err.innerHTML = tgErr(e.message); }
     };
     return;
   }
-  box.innerHTML = `<div class="row"><span>Бот подключён, токен в Связке ключей</span><span class="spacer"></span>
-    <button class="btn small" id="tg-find">Найти каналы бота</button><button class="btn small link danger" id="tg-del">Удалить токен</button></div>
-    <div class="small muted" id="tg-found" style="margin-top:8px">Каналы, где бота недавно назначили админом, появятся после «Найти каналы». Приватный канал можно указать по id.</div>`;
   let found = [];
   document.getElementById("tg-del").onclick = () => confirmBox("Удалить токен бота? Reels перестанут уходить в Telegram.", "Удалить", async () => {
     try { await api("/api/tg", { method: "DELETE" }); toast("Токен удалён"); viewTelegram(); } catch (e) { fail(e); }
   });
   const accBox = document.getElementById("tg-acc");
   const drawAccounts = () => {
-    accBox.innerHTML = `<h2>Каналы аккаунтов</h2><div class="card"><table class="plan"><thead><tr><th>Аккаунт</th><th>Канал</th><th></th></tr></thead><tbody>
+    if (!st.accounts.length) { accBox.innerHTML = `<div class="small muted">Сначала подключи аккаунт Instagram: <a href="#/ig">раздел Instagram</a>.</div>`; return; }
+    accBox.innerHTML = `<p class="small muted" style="margin-top:0">Для каждого аккаунта Instagram укажи канал, куда отправлять его Reels. Выбери из найденных в шаге 3 или введи @имя публичного канала (у приватного нет @имени: используй id вида -100…). Один канал можно привязать к нескольким аккаунтам. «Тест» отправит в канал короткое сообщение.</p>
+      <table class="plan"><thead><tr><th>Аккаунт Instagram</th><th>Telegram-канал</th><th></th></tr></thead><tbody>
       ${st.accounts.map((a) => `<tr data-aid="${a.id}"><td><b>@${h(a.username)}</b></td>
-        <td class="small">${a.chat_id ? h(a.title || a.chat_id) : `<span class="muted">не привязан</span>`}</td>
+        <td class="small">${a.chat_id ? `<span class="acc-dot ok"></span>${h(a.title || a.chat_id)}` : `<span class="muted">не привязан</span>`}</td>
         <td class="actions">${a.chat_id
           ? `<button class="btn small" data-tg="test">Тест</button> <button class="btn small link danger" data-tg="unlink">Отвязать</button>`
           : `<input list="tg-ch" data-tg="chan" placeholder="@канал или id" size="22"> <button class="btn small primary" data-tg="link">Привязать</button>`}</td></tr>`).join("")}
-      </tbody></table><datalist id="tg-ch">${found.map((c) => `<option value="${h(c.chat_id)}">${h(c.title)}</option>`).join("")}</datalist>
-      <div class="small muted" style="margin-top:8px">В канал уходят только Reels, вышедшие после привязки. Один канал можно привязать к нескольким аккаунтам.</div></div>`;
+      </tbody></table><datalist id="tg-ch">${found.map((c) => `<option value="${h(c.chat_id)}">${h(c.title)}</option>`).join("")}</datalist><div class="small field-error" id="tg-err"></div>`;
+    const errBox = document.getElementById("tg-err");
+    const fix = (e) => { errBox.innerHTML = tgErr(e.message); };
     accBox.querySelectorAll("[data-tg]").forEach((el) => {
       const aid = Number(el.closest("tr")?.dataset.aid);
       if (el.dataset.tg === "link") el.onclick = async () => {
+        errBox.textContent = "";
         const v = el.closest("tr").querySelector("[data-tg=chan]").value.trim();
-        try { st = await api(`/api/ig/${aid}/telegram`, { method: "POST", body: { channel: v } }); toast("Канал привязан"); drawAccounts(); } catch (e) { fail(e); }
+        if (!v) return fix({ message: "Укажи канал: выбери из списка или впиши @имя канала" });
+        try { await api(`/api/ig/${aid}/telegram`, { method: "POST", body: { channel: v } }); toast("Канал привязан, Reels пойдут и в Telegram"); viewTelegram(); } catch (e) { fix(e); }
       };
       if (el.dataset.tg === "unlink") el.onclick = async () => {
-        try { st = await api(`/api/ig/${aid}/telegram`, { method: "DELETE" }); toast("Канал отвязан"); drawAccounts(); } catch (e) { fail(e); }
+        try { await api(`/api/ig/${aid}/telegram`, { method: "DELETE" }); toast("Канал отвязан"); viewTelegram(); } catch (e) { fail(e); }
       };
       if (el.dataset.tg === "test") el.onclick = async () => {
-        try { await api(`/api/ig/${aid}/telegram/test`, { method: "POST", body: {} }); toast("Тестовое сообщение отправлено"); } catch (e) { fail(e); }
+        errBox.textContent = "";
+        try { await api(`/api/ig/${aid}/telegram/test`, { method: "POST", body: {} }); toast("Тестовое сообщение отправлено, загляни в канал"); } catch (e) { fix(e); }
       };
     });
   };
   document.getElementById("tg-find").onclick = async () => {
+    const box = document.getElementById("tg-found");
     try {
       const r = await api("/api/tg/channels");
       found = r.channels;
-      document.getElementById("tg-found").textContent = found.length
-        ? `Найдено: ${found.map((c) => c.title).join(", ")}. Выбери в поле «Канал» ниже.`
-        : `У бота @${r.bot} нет новых каналов. Добавь его администратором канала или укажи канал по @имени.`;
+      box.innerHTML = found.length
+        ? `<b>Найдено: ${found.map((c) => h(c.title)).join(", ")}.</b> Выбери канал в шаге 4.`
+        : `Бот @${h(r.bot)} пока не админ ни одного канала (или это было больше 24 часов назад). Добавь его админом и нажми снова, либо введи @имя канала в шаге 4.`;
       drawAccounts();
-    } catch (e) { fail(e); }
+    } catch (e) { box.innerHTML = tgErr(e.message); }
   };
-  if (!st.accounts.length) accBox.innerHTML = `<div class="card muted">Сначала подключи аккаунт Instagram: <a href="#/ig">Instagram</a>.</div>`;
-  else drawAccounts();
+  drawAccounts();
 }
 
 // --- Instagram (US2) -----------------------------------------------------------------
+
+function tgCell(a) {
+  const t = a.telegram;
+  return t ? `<span class="acc-dot ok"></span>${h(t.title || t.chat_id)}` : `<span class="muted">не привязан</span> <a href="#/telegram">подключить</a>`;
+}
 
 async function viewIg() {
   render(`<h1>Instagram</h1><div id="ig" class="card muted">Проверяю аккаунты…</div>`);
@@ -1786,10 +1830,11 @@ async function viewIg() {
   const dot = (a) => a.status !== "active" || a.expired
     ? `<span class="acc-dot bad"></span>войдите заново`
     : soon(a) ? `<span class="acc-dot warn"></span>скоро истечёт` : `<span class="acc-dot ok"></span>активен`;
-  box.innerHTML = `<table class="plan accounts"><thead><tr><th>Аккаунт</th><th>Статус</th><th>Доступ до</th><th>В плане</th><th></th></tr></thead><tbody>
+  box.innerHTML = `<table class="plan accounts"><thead><tr><th>Аккаунт</th><th>Статус</th><th>Telegram-канал</th><th>Доступ до</th><th>В плане</th><th></th></tr></thead><tbody>
     ${list.map((a) => `<tr data-aid="${a.id}">
       <td><a href="#/ig/${a.id}" class="acc-link"><b>@${h(a.username)}</b></a> <span class="small muted">${h(a.type)}</span>${a.is_default ? ` <span class="tag-fixed">основной</span>` : ""}</td>
       <td class="small" style="white-space:nowrap">${dot(a)}</td>
+      <td class="small">${tgCell(a)}</td>
       <td class="small">${h(a.access_until)}</td>
       <td class="small">${a.queued}</td>
       <td class="actions">
@@ -1848,6 +1893,7 @@ async function viewAccount(id, refresh = false) {
     <div class="card"><div class="acc-info small">
       <div><span class="muted">Вход:</span> ${h(d.login || "ключа нет")}</div>
       <div><span class="muted">Доступ до:</span> ${h(a.access_until)}</div>
+      <div><span class="muted">Telegram-канал:</span> ${tgCell(a)}</div>
       <div><span class="muted">Публикации за сутки:</span> ${d.quota ? `${d.quota.used} из ${d.quota.total}` : "не проверить"}</div>
       <div><span class="muted">В плане:</span> ${a.queued}</div></div>
       <label class="row small" style="margin-top:10px"><input type="checkbox" id="acc-stories" ${a.stories_enabled ? "checked" : ""}>
