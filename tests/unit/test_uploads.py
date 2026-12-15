@@ -190,3 +190,44 @@ def test_failed_move_returns_file(
 def test_exactly_fifteen_minutes_limit(settings: Settings, tmp_path: Path) -> None:
     msg = _reject(settings, FakeProbe(StreamInfo(1080, 1920, 30, 900.3, True)), _file(tmp_path))
     assert "длиннее 15 мин" in msg
+
+
+# --- пакет из папки (#135) ----------------------------------------------------------------
+
+
+def test_add_folder_batch(settings: Settings, tmp_path: Path) -> None:
+    from reelsclipper.store import Store
+
+    folder = tmp_path / "pack"
+    folder.mkdir()
+    (folder / "a.mp4").write_bytes(b"\0" * 100)
+    (folder / "b.mov").write_bytes(b"\0" * 120)
+    (folder / "notes.txt").write_text("текст")
+    (folder / ".hidden.mp4").write_bytes(b"\0" * 10)
+    (folder / "sub").mkdir()
+    (folder / "bad.mkv").write_bytes(b"\0" * 50)
+    good = FakeProbe(StreamInfo(1080, 1920, 30, 20.0, True))
+
+    class Picky(FakeProbe):
+        def stream_info(self, path: Path) -> StreamInfo:
+            if path.name.startswith("bad") or path.stat().st_size == 50:
+                raise FFmpegError("нет видеопотока")
+            return good.info  # type: ignore[return-value]
+
+    with Store(settings.db_path) as store:
+        items = uploads.add_folder(store, settings, Picky(None), folder, publish="queue")
+        by_name = {i.name: i for i in items}
+        assert sorted(by_name) == ["a.mp4", "b.mov", "bad.mkv", "notes.txt"]
+        assert by_name["a.mp4"].job_id and by_name["b.mov"].job_id
+        assert by_name["notes.txt"].reason == "Это не видео"
+        assert by_name["bad.mkv"].reason and "видео" in by_name["bad.mkv"].reason
+        job = store.get_job(by_name["a.mp4"].job_id or "")
+        opts = uploads.load_options(job)
+        assert opts is not None and opts.publish == "queue"
+
+
+def test_add_folder_missing_folder(settings: Settings, tmp_path: Path) -> None:
+    from reelsclipper.store import Store
+
+    with Store(settings.db_path) as store, pytest.raises(uploads.UploadError):
+        uploads.add_folder(store, settings, FakeProbe(None), tmp_path / "nope")

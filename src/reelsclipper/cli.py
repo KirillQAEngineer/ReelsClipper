@@ -1425,6 +1425,70 @@ def queue_add(
     _scheduler_hint(settings)
 
 
+@queue_app.command("add-folder")
+def queue_add_folder(
+    folder: Path = typer.Argument(..., metavar="ПАПКА", help="Папка с готовыми роликами."),
+    queue: bool = typer.Option(
+        True, "--queue/--no-queue", help="Ставить готовые Reels в план по слотам."
+    ),
+    subtitles: bool = typer.Option(False, "--subtitles", help="Крупные субтитры."),
+    hook: bool = typer.Option(False, "--hook", help="Заголовок по формуле шаблона."),
+    film: bool = typer.Option(False, "--film", help="Контент «Фильм»."),
+    account_ref: str | None = typer.Option(None, "--account", help="@имя или номер аккаунта."),
+    template: str | None = typer.Option(None, "--template", help="Шаблон (id или имя)."),
+) -> None:
+    """Пакет «Свой ролик»: каждый видеофайл папки становится задачей, идут по одной."""
+    settings = _settings()
+    adapters = make_adapters(settings)
+    if adapters.ffmpeg is not None and not adapters.ffmpeg.available():
+        _fail("Не найден ffmpeg. Установи его и проверь окружение: reelsclipper doctor", 1)
+    account = _account_ref(settings, account_ref) if account_ref else None
+    console = Console(highlight=False, soft_wrap=True)
+    with Store(settings.db_path) as store:
+        store.fail_stale_running(INTERRUPTED)
+        template_id = None
+        if template is not None:
+            try:
+                templates.ensure_templates(store, settings)
+                template_id = templates.get(store, template).id
+            except templates.TemplatesError as exc:
+                _fail(exc.message, EXIT_ARGS)
+        uploads.cleanup(settings)
+        try:
+            items = uploads.add_folder(
+                store,
+                settings,
+                adapters.ffmpeg,
+                folder.expanduser(),
+                subtitles=subtitles,
+                hook=hook,
+                content_type=ContentType.FILM if film else ContentType.OTHER,
+                account_id=account.id if account else None,
+                template_id=template_id,
+                publish="queue" if queue else "none",
+            )
+        except uploads.UploadError as exc:
+            _fail(exc.message, exc.code)
+        made = [i for i in items if i.job_id]
+        for i in items:
+            if i.reason:
+                console.print(f"Пропущен {i.name}: {i.reason}")
+        console.print(f"Задач создано: {len(made)}, пропущено: {len(items) - len(made)}.")
+        failed = 0
+        for n, item in enumerate(made, start=1):
+            assert item.job_id is not None
+            job = store.get_job(item.job_id)
+            console.print(f"[{n}/{len(made)}] {item.name}")
+            try:
+                job = _drive(store, settings, adapters, job, console, interactive=False)
+                _after_upload(store, settings, job)
+            except (typer.Exit, SystemExit):
+                failed += 1
+                console.print(f"Не удалось: {item.name}, остальные продолжаются.")
+        if failed:
+            _fail(f"Не получилось: {failed} из {len(made)}", EXIT_STAGE)
+
+
 @queue_app.command("account")
 def queue_account(
     pub_id: int = typer.Argument(..., metavar="PUB", help="Номер из queue list."),

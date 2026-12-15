@@ -187,8 +187,10 @@ function viewJobs() {
     <form class="card new-job" id="new-job" autocomplete="off">
       <input type="url" id="url" placeholder="Ссылка на ролик (YouTube и др.)" required>
       <div class="row" style="gap:8px"><button class="btn primary" type="submit">Нарезать</button>
-        <button class="btn" type="button" id="upload-btn" title="Готовый ролик с этого Mac: один Reel 9:16">Загрузить свой ролик</button></div>
+        <button class="btn" type="button" id="upload-btn" title="Готовый ролик с этого Mac: один Reel 9:16">Загрузить свой ролик</button>
+        <button class="btn" type="button" id="folder-btn" title="Все готовые ролики из папки: по задаче на файл">Загрузить папку</button></div>
       <input type="file" id="upload-file" accept="video/*,.mp4,.mov,.m4v,.mkv,.webm" hidden>
+      <input type="file" id="upload-folder" webkitdirectory multiple hidden>
       <div class="opts row">
         <label class="switch"><input type="checkbox" id="pick"><span>Выбрать моменты вручную</span></label>
         <span class="small muted" style="display:flex;align-items:center;gap:6px">Контент <span class="seg" id="content"><button type="button" class="on" data-v="other">Другое</button><button type="button" data-v="film">Фильм</button></span></span>
@@ -237,8 +239,111 @@ function viewJobs() {
     fileInput.value = "";
     if (file) uploadOwnVideo(file);
   };
+  const folderInput = document.getElementById("upload-folder");
+  document.getElementById("folder-btn").onclick = () => folderInput.click();
+  folderInput.onchange = () => {
+    const files = Array.from(folderInput.files || []);
+    folderInput.value = "";
+    if (files.length) uploadFolder(files);
+  };
   current.onState = renderJobList;
   if (STATE) renderJobList();
+}
+
+// --- Папка с готовыми роликами (#135): по задаче на файл, общие настройки ---------------
+
+const FOLDER_VIDEO = /\.(mp4|mov|m4v|mkv|webm|avi)$/i;
+const FOLDER_MAX = 100;
+
+function uploadOne(file) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", "/api/uploads");
+    xhr.setRequestHeader("X-RC-Token", TOKEN);
+    xhr.setRequestHeader("Content-Type", "application/octet-stream");
+    xhr.setRequestHeader("X-Filename", encodeURIComponent(file.name));
+    xhr.onload = () => {
+      let data = {};
+      try { data = JSON.parse(xhr.responseText); } catch (e) { data = {}; }
+      if (xhr.status === 201) resolve(data); else reject(new Error(data.error || `Ошибка ${xhr.status}`));
+    };
+    xhr.onerror = () => reject(new Error("Приложение не отвечает"));
+    xhr.send(file);
+  });
+}
+
+async function uploadFolder(all) {
+  const files = all.filter((f) => !f.name.startsWith(".") && FOLDER_VIDEO.test(f.name));
+  const skipped = all.filter((f) => !files.includes(f) && !f.name.startsWith(".")).map((f) => ({ name: f.name, reason: "Это не видео" }));
+  if (!files.length) { toast("В папке нет видеофайлов (mp4, mov, m4v, mkv, webm, avi)", true); return; }
+  if (files.length > FOLDER_MAX) { toast(`В папке больше ${FOLDER_MAX} видео: раздели её на части`, true); return; }
+  const accounts = (STATE && STATE.accounts) || [];
+  let tplList = { accounts: [] };
+  try { tplList = await api("/api/templates"); } catch (e) { /* без шаблонов: основной */ }
+  const accOpts = accounts.map((a) => `<option value="${a.id}" ${a.is_default ? "selected" : ""}>@${h(a.username)}${a.is_default ? " (основной)" : ""}</option>`).join("");
+  const total = files.reduce((s, f) => s + f.size, 0);
+  openModal(`<h2 style="margin-top:0">Папка с роликами</h2>
+    <div class="small muted">Видео: ${files.length} · ${h(fmtBytes(total))}${skipped.length ? ` · не видео пропущено: ${skipped.length}` : ""}. Каждый файл станет отдельной задачей «Свой ролик» (один Reel), обрабатываются по одной.</div>
+    <form id="fo-form" class="stack" style="margin-top:12px">
+      <div class="row" style="gap:16px;flex-wrap:wrap">
+        <label class="switch"><input type="checkbox" name="subtitles"><span>Субтитры</span></label>
+        <label class="switch"><input type="checkbox" name="hook"><span>Заголовок</span></label>
+        <span class="small muted" style="display:flex;align-items:center;gap:6px">Контент <span class="seg" id="fo-content"><button type="button" class="on" data-v="other">Другое</button><button type="button" data-v="film">Фильм</button></span></span>
+      </div>
+      ${accounts.length ? `<label>Аккаунт <select name="account">${accOpts}</select></label>` : ""}
+      <label>Шаблон <select name="template"></select></label>
+      <fieldset class="stack small" style="border:0;padding:0;margin:0">
+        <label class="radio"><input type="radio" name="publish" value="queue" checked> Готовые Reels в очередь по расписанию</label>
+        <label class="radio"><input type="radio" name="publish" value="none"> Только подготовить, не публиковать</label>
+      </fieldset>
+      <div id="fo-progress" class="small muted"></div>
+      <div class="row"><span class="spacer"></span><button type="button" class="btn" id="fo-cancel">Отмена</button>
+        <button type="submit" class="btn primary">Поставить ${files.length} задач</button></div>
+    </form>`);
+  const form = document.getElementById("fo-form");
+  let content = "other";
+  form.querySelectorAll("#fo-content button").forEach((b) => {
+    b.onclick = () => { content = b.dataset.v; form.querySelectorAll("#fo-content button").forEach((x) => x.classList.toggle("on", x === b)); };
+  });
+  const fillTemplates = () => {
+    const accId = form.elements.account ? Number(form.elements.account.value) : null;
+    const acc = accounts.find((a) => a.id === accId);
+    const key = acc && acc.account_key ? acc.account_key : tplList.account_key;
+    const group = (tplList.accounts || []).find((g) => g.key === key);
+    const items = group ? group.templates.filter((t) => !t.broken) : [];
+    form.elements.template.innerHTML = `<option value="">Основной шаблон аккаунта</option>` + items.map((t) => `<option value="${t.id}">${h(t.name)}${t.is_default ? " (основной)" : ""}</option>`).join("");
+  };
+  fillTemplates();
+  if (form.elements.account) form.elements.account.onchange = fillTemplates;
+  let stop = false;
+  document.getElementById("fo-cancel").onclick = () => { stop = true; closeModal(); poll(); };
+  form.onsubmit = async (ev) => {
+    ev.preventDefault();
+    const opts = {
+      subtitles: form.elements.subtitles.checked, hook: form.elements.hook.checked, content_type: content,
+      account_id: form.elements.account ? Number(form.elements.account.value) : null,
+      template_id: form.elements.template.value ? Number(form.elements.template.value) : null,
+      publish: form.elements.publish.value,
+    };
+    form.querySelectorAll("button[type=submit], input, select").forEach((x) => { x.disabled = true; });
+    modal.onclick = null;  // пока идёт загрузка, клик мимо окна его не закрывает
+    const prog = document.getElementById("fo-progress");
+    let made = 0;
+    for (let i = 0; i < files.length && !stop; i++) {
+      prog.textContent = `${i + 1} из ${files.length}: ${files[i].name}…`;
+      try {
+        const up = await uploadOne(files[i]);
+        await api("/api/jobs/upload", { method: "POST", body: { ...opts, upload_id: up.upload_id } });
+        made++;
+      } catch (e) { skipped.push({ name: files[i].name, reason: e.message }); }
+    }
+    if (stop) return;
+    const rows = skipped.map((s) => `<div class="small"><b>${h(s.name)}</b>: ${h(s.reason)}</div>`).join("");
+    openModal(`<h2 style="margin-top:0">Готово</h2><div>Задач создано: <b>${made}</b>${skipped.length ? `, пропущено: ${skipped.length}` : ""}.</div>
+      <div class="small muted" style="margin:6px 0">Они обрабатываются по одной, ход виден в списке задач.</div>${rows}
+      <div class="row" style="margin-top:12px"><span class="spacer"></span><button class="btn primary" id="fo-done">Ок</button></div>`);
+    document.getElementById("fo-done").onclick = () => { closeModal(); poll(); };
+  };
 }
 
 // --- Свой ролик (фича 005, US5, contracts/screens.md › «Загрузить свой ролик») ---------

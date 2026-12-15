@@ -321,6 +321,74 @@ def create_job(
     return job
 
 
+VIDEO_SUFFIXES = frozenset({".mp4", ".mov", ".m4v", ".mkv", ".webm", ".avi"})
+FOLDER_MAX = 100
+
+
+class FolderItem(BaseModel):
+    """Один файл пакета: задача создана (``job_id``) или пропущен (``reason``)."""
+
+    name: str
+    job_id: str | None = None
+    reason: str | None = None
+
+
+def add_folder(
+    store: Store,
+    settings: Settings,
+    ffmpeg: Any,
+    folder: Path,
+    *,
+    subtitles: bool = False,
+    hook: bool = False,
+    content_type: ContentType | str = ContentType.OTHER,
+    account_id: int | None = None,
+    template_id: int | None = None,
+    publish: Publish = "queue",
+) -> list[FolderItem]:
+    """Пакет «Свой ролик» из папки (#135): по задаче на видеофайл, общие настройки.
+
+    Вложенные папки и скрытые файлы не читаются. Не видео и битые файлы пропускаются с
+    причиной, остальные это не останавливает.
+    Задачи только создаются: обрабатывает их воркер или CLI по одной.
+    """
+    if not folder.is_dir():
+        raise UploadError(f"Папка не найдена: {folder.name}", 422, 2)
+    items: list[FolderItem] = []
+    files = sorted(
+        (p for p in folder.iterdir() if p.is_file() and not p.name.startswith(".")),
+        key=lambda p: p.name.lower(),
+    )
+    uploads_ = 0
+    for path in files:
+        name = clean_name(path.name)
+        if path.suffix.lower() not in VIDEO_SUFFIXES:
+            items.append(FolderItem(name=name, reason="Это не видео"))
+            continue
+        if uploads_ >= FOLDER_MAX:
+            items.append(FolderItem(name=name, reason=f"Больше {FOLDER_MAX} файлов за раз"))
+            continue
+        uploads_ += 1
+        try:
+            up = receive_file(settings, ffmpeg, path)
+            job = create_job(
+                store,
+                settings,
+                up.upload_id,
+                subtitles=subtitles,
+                hook=hook,
+                content_type=content_type,
+                account_id=account_id,
+                template_id=template_id,
+                publish=publish,
+            )
+        except UploadError as exc:
+            items.append(FolderItem(name=name, reason=exc.args[0]))
+            continue
+        items.append(FolderItem(name=name, job_id=job.id))
+    return items
+
+
 def load_options(job: Job) -> UploadOptions | None:
     """Галочки своего ролика; ``None`` у нарезки по ссылке."""
     if job.kind != JobKind.UPLOAD:
