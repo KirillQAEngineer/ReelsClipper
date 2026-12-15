@@ -149,3 +149,26 @@ def test_probe_transient_error_does_not_blame_token(store: Store, cfg: Settings)
     after = store.get_account(acc.id)
     assert after is not None and after.status == IgAccountStatus.ACTIVE
     assert after.token_checked_at is None and after.token_problem is None
+
+
+def test_relogin_clears_old_token_check(store: Store) -> None:
+    acc = make_account(store)
+    assert acc.id is not None
+    store.set_token_check(acc.id, NOW, "Токен отозван")
+    again = store.upsert_account(
+        acc.model_copy(
+            update={"token_issued_at": NOW, "token_expires_at": NOW + timedelta(days=60)}
+        )
+    )
+    assert again.token_problem is None and again.token_checked_at is None
+    same = store.upsert_account(again)  # тот же токен: проверка не сбрасывается
+    store.set_token_check(acc.id, NOW, "x")
+    store.upsert_account(same)
+    kept = store.get_account(acc.id)
+    assert kept is not None and kept.token_problem == "x"
+
+
+def test_probe_unexpected_error_does_not_break_pass(store: Store, cfg: Settings) -> None:
+    make_account(store)
+    ig = FakeInstagram(user_id="111", auth_error=ValueError("странный ответ"))
+    _publisher(store, cfg, ig, []).run(SLOT)  # не бросает

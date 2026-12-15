@@ -587,7 +587,7 @@ class Publisher:
             self.store.set_token_check(account.id, now, error_phrase(exc))
             self._lose_access(exc)
             raise _Stop from None
-        except IgError as exc:  # сеть или лимит: проверка не удалась, но токен не обвиняем
+        except Exception as exc:  # сеть, лимит, сбой разбора: токен не обвиняем, проход не рвём
             self.log.warning("publish.token_probe_failed", error=mask(str(exc)))
             return
         self.store.set_token_check(account.id, now, None)

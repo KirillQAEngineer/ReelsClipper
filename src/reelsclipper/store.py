@@ -726,7 +726,12 @@ class Store:
                 " account_type=excluded.account_type,"
                 " token_issued_at=excluded.token_issued_at,"
                 " token_expires_at=excluded.token_expires_at, status=excluded.status,"
-                " last_warned_at=excluded.last_warned_at",
+                " last_warned_at=excluded.last_warned_at,"
+                # Новый токен (вход заново или обновление): старая проверка и её ошибка не в счёт.
+                " token_problem = CASE WHEN excluded.token_issued_at != token_issued_at"
+                " THEN NULL ELSE token_problem END,"
+                " token_checked_at = CASE WHEN excluded.token_issued_at != token_issued_at"
+                " THEN NULL ELSE token_checked_at END",
                 (
                     account.ig_user_id,
                     account.username,
