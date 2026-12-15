@@ -306,3 +306,25 @@ def test_health_row_and_report_bundle_flags(env: Env) -> None:
     env.store.set_tt_problem(env.account.id, "войди заново")
     account = env.store.get_account(env.account.id)
     assert health.tiktok_health(env.store, account, NOW)["level"] == "bad"
+
+
+def test_status_poll_failure_after_upload_still_counts_as_sent(env: Env) -> None:
+    def broken(publish_id: str, **kw: Any) -> str:
+        raise TikTokError("сеть", "net")
+
+    env.tt.wait_done = broken  # type: ignore[method-assign]
+    env.link()
+    env.queue()
+    env.run()
+    assert env.post().status == TtStatus.SENT and len(env.tt.uploads) == 1
+
+
+def test_rejected_file_is_failure(env: Env) -> None:
+    def rejected(publish_id: str, **kw: Any) -> str:
+        raise TikTokError("TikTok отклонил видео: формат", "rejected")
+
+    env.tt.wait_done = rejected  # type: ignore[method-assign]
+    env.link()
+    env.queue()
+    env.run()
+    assert env.post().status == TtStatus.FAILED

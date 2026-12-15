@@ -301,9 +301,10 @@ TikTok привязывается к аккаунту Instagram (один к о�
 командой `tt send ПУБЛИКАЦИЯ [--again]`; сбой TikTok не трогает Instagram, Telegram и YouTube,
 потерянный доступ ставит TikTok аккаунта на паузу (`tt_problem`, событие `token`). TikTok меняет
 токен обновления при каждом обновлении доступа: новый токен сразу пишется в Связку ключей (ключи
-приложения `tiktok`, токен аккаунта `tiktok:<id аккаунта>`; без хранилища работает только общий
-токен из `.env`: `REELSCLIPPER_TT_CLIENT_KEY`, `REELSCLIPPER_TT_CLIENT_SECRET`,
-`REELSCLIPPER_TT_REFRESH_TOKEN`, порт входа `REELSCLIPPER_TT_PORT`). Настройка один раз: на
+приложения `tiktok`, токен аккаунта `tiktok:<id аккаунта>`; без Связки ключей TikTok не работает,
+ключи приложения можно дать через `.env`: `REELSCLIPPER_TT_CLIENT_KEY`,
+`REELSCLIPPER_TT_CLIENT_SECRET`; порт входа `REELSCLIPPER_TT_PORT`). Лимит 5 черновиков считается
+локально по отправленным за 24 часа; TikTok считает неопубликованные, его отказ обработан. Настройка один раз: на
 developers.tiktok.com создай приложение, добавь продукты Login Kit и Content Posting API, внеси
 redirect URI `http://127.0.0.1:8421/callback/` и scope `user.info.basic`, `video.upload`,
 `video.publish`. В панели здоровья строка TikTok, в очереди и `report.md` отметка «TikTok: …».

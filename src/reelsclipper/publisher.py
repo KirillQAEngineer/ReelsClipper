@@ -988,9 +988,15 @@ class Publisher:
                 privacy=account.tt_privacy,
                 creator=creator,
             )
-            self.store.update_tt_post(post.id, publish_id=publish_id)
+            post = self.store.update_tt_post(post.id, publish_id=publish_id)
             client.send(upload_url, reel)
-            client.wait_done(publish_id)
+            try:
+                client.wait_done(publish_id)
+            except TikTokError as exc:
+                # Файл уже у TikTok: сбой только опроса статуса не должен давать дубль при повторе.
+                if exc.kind not in ("net", "other"):
+                    raise
+                self.log.warning("tiktok.status_unknown", pub=pub.id, error=mask(str(exc)))
         except Exception as exc:
             self._tt_failed(
                 post, str(exc) or type(exc).__name__, getattr(exc, "kind", None), account

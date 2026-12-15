@@ -50,7 +50,7 @@ STATUS_EVERY_S = 5.0
 
 
 class TikTokError(RuntimeError):
-    """Ошибка TikTok одной фразой; ``kind``: auth, limit, audit, net, other."""
+    """Ошибка TikTok одной фразой; ``kind``: auth, limit, audit, net, rejected, other."""
 
     def __init__(self, message: str, kind: str = "other") -> None:
         super().__init__(mask(" ".join(message.split())))
@@ -163,7 +163,10 @@ def raise_for(resp: httpx.Response, what: str) -> None:
 def _token_body(resp: httpx.Response, what: str) -> dict[str, Any]:
     if resp.status_code != 200:
         raise_for(resp, what)
-    data = resp.json()
+    try:
+        data = resp.json()
+    except ValueError:
+        raise TikTokError(f"{what}: непонятный ответ TikTok", "net") from None
     if not isinstance(data, dict) or "access_token" not in data:
         raise_for(resp, what)
         raise TikTokError(f"{what}: TikTok не выдал токен", "auth")
@@ -242,7 +245,8 @@ def chunk_plan(size: int) -> tuple[int, int]:
     остаток уходит в последний кусок (без короткого хвоста, TikTok его не принимает)."""
     if size < MIN_CHUNK:
         return size, 1
-    return CHUNK, max(1, size // CHUNK)
+    count = max(1, size // CHUNK)
+    return (size, 1) if count == 1 else (CHUNK, count)
 
 
 def clamp_caption(text: str) -> str:
@@ -464,7 +468,7 @@ class TikTokClient:
             if status in ("SEND_TO_USER_INBOX", "PUBLISH_COMPLETE"):
                 return status
             if status == "FAILED":
-                raise TikTokError(f"TikTok отклонил видео: {fail_text(reason)}", "other")
+                raise TikTokError(f"TikTok отклонил видео: {fail_text(reason)}", "rejected")
             if waited >= wait_s:
                 return status
             self._sleep(STATUS_EVERY_S)

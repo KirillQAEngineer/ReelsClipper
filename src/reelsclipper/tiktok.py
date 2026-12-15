@@ -6,6 +6,7 @@ from reelsclipper.adapters.tiktok import MODES, PRIVACIES, Credentials, TikTokCl
 from reelsclipper.config import Settings
 from reelsclipper.models import IgAccount, PublicationStatus, TtPost, TtStatus
 from reelsclipper.secrets import (
+    can_store,
     delete_tt_account_token,
     get_tt_account_token,
     get_tt_credentials,
@@ -29,6 +30,12 @@ def make_client(settings: Settings, account: IgAccount) -> TikTokClient:
     записывается в хранилище, иначе следующий вход пришлось бы делать заново.
     """
     key, secret = app_credentials(settings)
+    if not can_store():
+        raise TikTokError(
+            "TikTok меняет токен обновления при каждом входе в доступ, поэтому нужна Связка "
+            "ключей (Keychain): без неё токен потеряется",
+            "auth",
+        )
     token = get_tt_account_token(settings, account.ig_user_id)
     if not token:
         raise TikTokError(

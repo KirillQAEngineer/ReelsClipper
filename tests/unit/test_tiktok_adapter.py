@@ -60,7 +60,7 @@ def test_refresh_token_rotation_is_reported() -> None:
 
 def test_chunk_plan() -> None:
     assert tt.chunk_plan(1_000_000) == (1_000_000, 1)
-    assert tt.chunk_plan(10 * 1024 * 1024) == (tt.CHUNK, 1)
+    assert tt.chunk_plan(7 * 1024 * 1024) == (7 * 1024 * 1024, 1)
     assert tt.chunk_plan(25 * 1024 * 1024) == (tt.CHUNK, 2)  # остаток в последнем куске
 
 
