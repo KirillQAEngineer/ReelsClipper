@@ -2242,6 +2242,26 @@ def app_uninstall(
     typer.echo(f"Удалено: {removed}" if removed else "Приложение не установлено.")
 
 
+@app.command()
+def report(
+    out: Path | None = typer.Option(
+        None, "--out", help="Папка для отчёта (по умолчанию в данных)."
+    ),
+) -> None:
+    """Собрать отчёт для диагностики: zip с логами и состоянием, секреты вырезаны."""
+    from reelsclipper import report_bundle
+
+    settings = _settings()
+    try:
+        path = report_bundle.build(settings, _now(), out, Path.cwd())
+    except OSError as exc:
+        _fail(f"Отчёт не собран: {exc}", EXIT_STAGE)
+    typer.echo(f"Отчёт: {path}")
+    typer.echo(
+        "Токены, ключи, chat id и имя пользователя вырезаны. Просмотри файлы перед отправкой."
+    )
+
+
 # --- обновление приложения (этап 3, A6) -------------------------------------------------
 
 update_app = typer.Typer(help="Обновление приложения из origin/main.", no_args_is_help=True)

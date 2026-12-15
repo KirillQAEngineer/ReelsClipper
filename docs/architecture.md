@@ -165,6 +165,8 @@ src/reelsclipper/
                       последняя ошибка и успех, очередь; due_for_check: раз в сутки публикатор
                       проверяет токен (Publisher._probe_token); поле health в accounts.view;
                       [#142] строка youtube: канал, проблема входа, загрузки за сутки из 100
+  report_bundle.py [#156] отчёт для диагностики: build (zip: info, settings, accounts, queue, хвосты
+                      логов), redact (токены, client_secret, chat id, домашняя папка, имя пользователя)
   updater.py      [#153] обновление из origin/main: check (git fetch, сравнение, кеш `update.json` в
                       папке данных, раз в сутки), apply (git pull --ff-only + uv sync; отказ при
                       правках, ветке не main, heavy.lock и publish.lock)
@@ -463,6 +465,7 @@ add --account` его перекрывает. Ёмкость слота: оди�
 | `reelsclipper queue at <№> "ДД.ММ.ГГГГ ЧЧ:ММ"` / `queue at <№> --slot` | точное время публикации (не сдвигается вместе со слотами, «точно» в плане) / вернуть в слоты |
 | `reelsclipper gui [--browser] [--demo] [--port N]` | открыть окно; `--browser` в браузере, `--demo` на демо-данных |
 | `reelsclipper queue add-carousel ФАЙЛЫ... [--caption] [--account] [--at]` / `queue add-photo-story ФОТО [--account] [--at]` / `posts` / `posts retry\|now\|remove ПОСТ` | карусель из 2–10 фото и видео, фото-сторис, список и действия над постами (этап 3, B3) |
+| `reelsclipper report [--out ПАПКА]` | собрать zip для диагностики в `<data_dir>/reports/`: версия, ОС, схема БД, настройки, @имена аккаунтов, сводка очереди, хвосты логов; секреты вырезаны, никуда не отправляется (этап 3, A7) |
 | `reelsclipper update check` / `update apply` | есть ли новая версия в origin/main / обновить (git pull --ff-only, uv sync); отказывает, пока идёт работа или есть правки (этап 3, A6) |
 | `reelsclipper app install` / `app uninstall` | поставить или убрать ReelsClipper.app в ~/Applications (macOS) или ярлык ReelsClipper в меню «Пуск» (Windows, `gui/bundle.py`, `scripts/install.ps1`) |
 
@@ -550,6 +553,8 @@ ReelsClipper.app (~/Applications, скрипт запускает .venv прое
                   /api/posts/files/<id>; POST /api/posts {kind, files: [file_id], account_id?, caption?,
                   at?} -> 201 пост (422 с причиной: число файлов, длина видео, спинтакс);
                   POST /api/posts/<id>/now|retry (409, если статус не подходит); DELETE /api/posts/<id>
+       POST /api/report -> {path, name, size}: собирает отчёт и показывает файл в Finder/Проводнике
+                  (#156, карточка «Отчёт для диагностики» в «Настройках»)
        GET /api/update -> сохранённый статус {state: up_to_date|behind|unavailable, behind,
                   commits, reason, checked_at, stale}; POST /api/update/check проверяет сейчас;
                   POST /api/update/apply обновляет (409 с причиной, если занято; restart: true,
