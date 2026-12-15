@@ -37,6 +37,8 @@ from reelsclipper.models import (
     TemplateBody,
     TgPost,
     TgStatus,
+    YtPost,
+    YtStatus,
     utcnow,
 )
 from reelsclipper.secrets import mask
@@ -250,6 +252,7 @@ ACCOUNT_COLUMNS_V12 = [
     ("yt_problem", "TEXT"),
 ]
 _TG_FIELDS = ("status", "message_id", "sent_at", "error", "chat_id")
+_YT_FIELDS = ("status", "video_id", "sent_at", "error", "attempts", "channel_id")
 _STORY_FIELDS = (
     "status",
     "attempts",
@@ -1192,6 +1195,56 @@ class Store:
         if row is None:
             raise StoreError(f"Отправка в Telegram не найдена: {post_id}")
         return self._tg_post(row)
+
+    # --- YouTube Shorts (#143) --------------------------------------------------------
+
+    @staticmethod
+    def _yt_post(row: sqlite3.Row) -> YtPost:
+        return YtPost.model_validate(dict(row))
+
+    def add_yt_post(self, publication_id: int, channel_id: str) -> bool:
+        """Отправка Reel на канал; повторный вызов ничего не делает (одна отправка на Reel)."""
+        with self._tx() as c:
+            cur = c.execute(
+                "INSERT OR IGNORE INTO yt_posts (publication_id, channel_id, status, updated_at)"
+                " VALUES (?, ?, ?, ?)",
+                (publication_id, channel_id, YtStatus.PENDING.value, _dt(utcnow())),
+            )
+        return bool(cur.rowcount)
+
+    def get_yt_post(self, publication_id: int) -> YtPost | None:
+        row = self._row("SELECT * FROM yt_posts WHERE publication_id = ?", publication_id)
+        return self._yt_post(row) if row else None
+
+    def list_yt_posts(self, statuses: tuple[YtStatus, ...] | None = None) -> list[YtPost]:
+        if statuses:
+            marks = ",".join("?" * len(statuses))
+            rows = self._conn.execute(
+                f"SELECT * FROM yt_posts WHERE status IN ({marks}) ORDER BY id",
+                [s.value for s in statuses],
+            ).fetchall()
+        else:
+            rows = self._conn.execute("SELECT * FROM yt_posts ORDER BY id").fetchall()
+        return [self._yt_post(r) for r in rows]
+
+    def update_yt_post(self, post_id: int, **fields: Any) -> YtPost:
+        unknown = set(fields) - set(_YT_FIELDS)
+        if unknown:
+            raise StoreError(f"Нельзя менять поля отправки на YouTube: {sorted(unknown)}")
+        if isinstance(fields.get("error"), str):
+            fields["error"] = mask(fields["error"])
+        names = (*fields, "updated_at")
+        values = [
+            _dt(v) if isinstance(v, datetime) else v.value if hasattr(v, "value") else v
+            for v in (*fields.values(), utcnow())
+        ]
+        sets = ", ".join(f"{f}=?" for f in names)
+        with self._tx() as c:
+            c.execute(f"UPDATE yt_posts SET {sets} WHERE id=?", (*values, post_id))
+        row = self._row("SELECT * FROM yt_posts WHERE id = ?", post_id)
+        if row is None:
+            raise StoreError(f"Отправка на YouTube не найдена: {post_id}")
+        return self._yt_post(row)
 
     # --- автосторис (#116) ------------------------------------------------------------
 

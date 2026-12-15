@@ -780,6 +780,30 @@ class TgPost(_Model):
     updated_at: UtcDatetime = Field(default_factory=utcnow)
 
 
+class YtStatus(StrEnum):
+    """Статус отправки Reel на YouTube; строки нет, если канала у аккаунта не было."""
+
+    PENDING = "pending"
+    SENDING = "sending"
+    SENT = "sent"
+    FAILED = "failed"
+    SKIPPED = "skipped"
+
+
+class YtPost(_Model):
+    """Строка таблицы ``yt_posts``: отправка опубликованного Reel на канал как Short (#143)."""
+
+    id: int = Field(ge=1)
+    publication_id: int = Field(ge=1)
+    channel_id: str
+    status: YtStatus = YtStatus.PENDING
+    video_id: str | None = None
+    sent_at: UtcDatetime | None = None
+    error: str | None = None
+    attempts: int = 0
+    updated_at: UtcDatetime = Field(default_factory=utcnow)
+
+
 ReportClip.model_rebuild()
 JobReport.model_rebuild()
 

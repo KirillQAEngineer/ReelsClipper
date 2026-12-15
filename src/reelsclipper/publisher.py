@@ -21,6 +21,13 @@ from typing import Any
 
 from reelsclipper import health, owner_notify
 from reelsclipper.adapters.telegram import VIDEO_MAX_BYTES, VIDEO_TARGET_BYTES
+from reelsclipper.adapters.youtube import (
+    DAILY_UPLOADS,
+    SHORT_MAX_S,
+    YouTubeError,
+    clamp_description,
+    clamp_title,
+)
 from reelsclipper.config import Settings
 from reelsclipper.core.publish_state import (
     ErrorKind,
@@ -48,6 +55,8 @@ from reelsclipper.models import (
     StoryStatus,
     TgPost,
     TgStatus,
+    YtPost,
+    YtStatus,
     utcnow,
 )
 from reelsclipper.secrets import can_store, mask, set_token
@@ -380,12 +389,15 @@ class Publisher:
     # Сжатие Reel под лимит Telegram: (источник, результат, длина в секундах, байт); без него
     # слишком большой Reel уходит как обложка со ссылкой.
     tg_compress: Callable[[Path, Path, float, int], Any] | None = None
+    # Клиент YouTube канала аккаунта (#143); без него создаётся из сохранённых ключей.
+    yt_factory: Callable[[IgAccount], Any] | None = None
     poll_interval_s: float = POLL_INTERVAL_S
     poll_timeout_s: float = POLL_TIMEOUT_S
     _clients: dict[int | None, Any] = field(default_factory=dict, init=False)
     _account: IgAccount | None = field(default=None, init=False)
     _result: PassResult = field(default_factory=PassResult, init=False)
     _tg_client: Any = field(default=None, init=False)
+    _yt_clients: dict[int, Any] = field(default_factory=dict, init=False)
 
     # --- служебное ----------------------------------------------------------------------
 
@@ -426,12 +438,14 @@ class Publisher:
             return f"клип {pub.clip_index}"
 
     def _report(self, pub: Publication) -> None:
-        from reelsclipper.stages.report import tg_by_clip, update_publications
+        from reelsclipper.stages.report import tg_by_clip, update_publications, yt_by_clip
 
         try:
             job = self.store.get_job(pub.job_id)
             pubs = self.store.job_publications(job.id)
-            update_publications(job, self.settings, pubs, tg_by_clip(self.store, pubs))
+            update_publications(
+                job, self.settings, pubs, tg_by_clip(self.store, pubs), yt_by_clip(self.store, pubs)
+            )
         except Exception as exc:  # отчёт не должен ломать публикацию
             self.log.warning("publish.report_failed", pub=pub.id, error=mask(str(exc)))
 
@@ -487,6 +501,7 @@ class Publisher:
         self._account = None
         # Telegram после всех аккаунтов: медленная загрузка файла не задерживает Instagram.
         self.run_telegram(now, only)
+        self.run_youtube(now, only)
         if self._result.published and not self.store.list_publications((S.QUEUED,)):
             self._owner("queue_empty", "Очередь публикаций пуста: больше Reels на очереди нет.")
         return self._result
@@ -704,6 +719,10 @@ class Publisher:
             self._plan_telegram(pub, when)
         except Exception as exc:  # Telegram не должен влиять на уже опубликованный Reel
             self.log.warning("telegram.plan_failed", pub=pub.id, error=mask(str(exc)))
+        try:
+            self._plan_youtube(pub, when)
+        except Exception as exc:  # YouTube не должен влиять на уже опубликованный Reel
+            self.log.warning("youtube.plan_failed", pub=pub.id, error=mask(str(exc)))
         self.log.info("publish.done", pub=pub.id, media=media_id, permalink=link)
         self._report(pub)
         if pub.caught_up:
@@ -829,6 +848,126 @@ class Publisher:
             f"Reel не ушёл в Telegram: {hook}. {reason}. "
             f"Повтор: reelsclipper tg send {post.publication_id}"
         )
+
+    # --- Shorts на YouTube (#143) -------------------------------------------------------
+
+    def _plan_youtube(self, pub: Publication, when: datetime) -> None:
+        """К новому Reel аккаунта с привязанным каналом ставится одна отправка на канал."""
+        account = self._account and self.store.get_account(self._account.id)
+        if account is None or not account.yt_channel_id or account.yt_linked_at is None:
+            return
+        if when < account.yt_linked_at:
+            return  # вышло раньше привязки канала
+        if self.store.add_yt_post(pub.id, account.yt_channel_id):
+            self.log.info("youtube.planned", pub=pub.id, channel=account.yt_channel_id)
+
+    def run_youtube(self, now: datetime, only: int | None = None) -> None:
+        """Отправляет на каналы ожидающие Reels. Сбой YouTube не трогает Instagram и Telegram.
+
+        Строка «отправляется» осталась от прерванного прохода: видео могло уйти, поэтому
+        автоматически не повторяется, владелец решает сам (``yt send``).
+        """
+        for post in self.store.list_yt_posts((YtStatus.PENDING, YtStatus.SENDING)):
+            if only is not None and post.publication_id != only:
+                continue
+            try:
+                if post.status == YtStatus.SENDING:
+                    self._yt_failed(
+                        post, "отправка прервалась: проверь канал и отправь заново (yt send)"
+                    )
+                else:
+                    self._yt_send(post, now)
+            except Exception as exc:  # YouTube никогда не ломает проход публикации
+                self.log.warning("youtube.error", post=post.id, error=mask(str(exc)))
+
+    def _yt(self, account: IgAccount) -> Any:
+        assert account.id is not None
+        if account.id not in self._yt_clients:
+            if self.yt_factory is not None:
+                self._yt_clients[account.id] = self.yt_factory(account)
+            else:
+                from reelsclipper import youtube
+
+                self._yt_clients[account.id] = youtube.make_client(self.settings, account)
+        return self._yt_clients[account.id]
+
+    def _yt_skip(self, post: YtPost, reason: str) -> None:
+        self.store.update_yt_post(post.id, status=YtStatus.SKIPPED, error=reason)
+        self.log.info("youtube.skipped", pub=post.publication_id, reason=reason)
+        with contextlib.suppress(Exception):
+            self._report(self.store.get_publication(post.publication_id))
+
+    def _yt_send(self, post: YtPost, now: datetime) -> None:
+        pub = self.store.get_publication(post.publication_id)
+        account = self.store.get_account(account_of(self.store)(pub.account_id))
+        try:
+            if account is None or not account.yt_channel_id:
+                raise YouTubeError("У аккаунта нет канала YouTube", "other")
+            if account.yt_problem:
+                # Проблема уже известна и владелец уведомлён: без повторных событий token.
+                raise YouTubeError(account.yt_problem, "paused")
+            if post.channel_id != account.yt_channel_id:
+                raise YouTubeError(
+                    "канал аккаунта сменился после постановки: отправь заново (yt send)", "other"
+                )
+            job, asset = self._job_asset(pub)
+            reel = job.job_dir / asset.file
+            if not reel.exists():
+                raise FileNotFoundError(reel)
+            # Ограничения проверяются до загрузки (конституция, принцип V).
+            if asset.duration_s > SHORT_MAX_S:
+                self._yt_skip(post, f"Reel {asset.duration_s:.0f} с длиннее 3 минут, это не Short")
+                return
+            if self.store.count_yt_sent_since(now - timedelta(hours=24)) >= DAILY_UPLOADS:
+                # До загрузки: строка остаётся в очереди и уйдёт, когда окно освободится.
+                self.log.info("youtube.quota_wait", pub=pub.id)
+                day = f"{now:%Y-%m-%d}"
+                if self.store.pref_get("yt_quota_notified") != day:
+                    self.store.pref_set("yt_quota_notified", day)
+                    self.notify(
+                        f"Суточный лимит {DAILY_UPLOADS} загрузок на YouTube исчерпан: "
+                        "оставшиеся Shorts уйдут, когда лимит освободится."
+                    )
+                return
+            client = self._yt(account)
+            post = self.store.update_yt_post(
+                post.id, status=YtStatus.SENDING, error=None, attempts=post.attempts + 1
+            )
+            session = client.start_upload(
+                reel,
+                title=clamp_title(asset.hook),
+                description=clamp_description(asset.caption),
+                privacy=account.yt_privacy,
+                category=account.yt_category,
+            )
+            video_id = client.send(session, reel)
+        except Exception as exc:
+            self._yt_failed(
+                post, str(exc) or type(exc).__name__, getattr(exc, "kind", None), account
+            )
+            return
+        self.store.update_yt_post(post.id, status=YtStatus.SENT, video_id=video_id, sent_at=now)
+        self.log.info("youtube.sent", pub=pub.id, channel=post.channel_id, video=video_id)
+        self._report(pub)
+
+    def _yt_failed(
+        self, post: YtPost, reason: str, kind: str | None = None, account: IgAccount | None = None
+    ) -> None:
+        reason = " ".join(mask(reason).split())
+        self.store.update_yt_post(post.id, status=YtStatus.FAILED, error=reason)
+        self.log.warning("youtube.failed", pub=post.publication_id, error=reason)
+        if kind == "auth" and account is not None and account.id is not None:
+            self.store.set_yt_problem(account.id, reason)
+            self._owner("token", f"YouTube @{account.username}: {reason}")
+        with contextlib.suppress(Exception):
+            self._report(self.store.get_publication(post.publication_id))
+        hook = self._hook(self.store.get_publication(post.publication_id))
+        text = (
+            f"Reel не ушёл на YouTube: {hook}. {reason}. "
+            f"Повтор: reelsclipper yt send {post.publication_id}"
+        )
+        self.notify(text)
+        self._owner("publish_failed", text)
 
     # --- автосторис (#116) ---------------------------------------------------------------
 

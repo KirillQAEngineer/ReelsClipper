@@ -170,6 +170,7 @@ function route() {
   if (name === "ig" && parts[1]) return viewAccount(Number(parts[1]));
   if (name === "ig") return viewIg();
   if (name === "telegram") return viewTelegram();
+  if (name === "youtube") return viewYoutube();
   if (name === "analytics") return viewAnalytics(Number(parts[1]) || null);
   if (name === "templates") return viewTemplates(parts[1]);
   if (name === "settings") return viewSettings();
@@ -1723,7 +1724,7 @@ async function loadPlan() {
         <div class="small muted">${h(r.job_title)} · клип ${h(r.clip)}</div>
         ${pubProgress(r)}${pubError(r)}</td>
       <td class="small">${["queued", "paused", "failed"].includes(r.status) && accList().length > 1 ? accSelect(`data-pacc="${r.id}"`, r.account?.id, busyPubs.has(r.job_id)) : r.account ? "@" + h(r.account.username) : "—"}</td>
-      <td>${badge(r.status, r.status_label)}${tgMark(r)}${r.permalink ? `<div class="small"><a href="${h(r.permalink)}" target="_blank" rel="noreferrer">Открыть Reel</a></div>` : ""}</td>
+      <td>${badge(r.status, r.status_label)}${tgMark(r)}${ytMark(r)}${r.permalink ? `<div class="small"><a href="${h(r.permalink)}" target="_blank" rel="noreferrer">Открыть Reel</a></div>` : ""}</td>
       <td class="actions">${planActions(r, busyPubs.has(r.job_id))}</td></tr>`).join("")}
     </tbody></table>`;
   box.querySelectorAll("[data-pact]").forEach((el) => {
@@ -1755,9 +1756,22 @@ function tgMark(r) {
   return `<div class="small ${bad ? "" : "muted"}" ${t.error ? `title="${h(t.error)}"` : ""}>Telegram: ${bad ? `<b>${h(t.label)}</b>` : h(t.label)}${bad && t.error ? `<div class="muted">${h(t.error)}</div>` : ""}</div>`;
 }
 
+function ytMark(r) {
+  const y = r.youtube;
+  if (!y) return "";
+  const bad = y.status === "failed";
+  const link = y.url ? ` <a href="${h(y.url)}" target="_blank" rel="noreferrer">открыть</a>` : "";
+  return `<div class="small ${bad ? "" : "muted"}" ${y.error ? `title="${h(y.error)}"` : ""}>YouTube: ${bad ? `<b>${h(y.label)}</b>` : h(y.label)}${link}${(bad || y.status === "skipped") && y.error ? `<div class="muted">${h(y.error)}</div>` : ""}</div>`;
+}
+
 function planActions(r, busy) {
   const b = (act, label, cls = "") => `<button class="btn small ${cls}" data-pact="${act}" ${busy ? "disabled" : ""}>${label}</button>`;
-  if (r.status === "published") return r.telegram?.status === "failed" ? b("tg", "Отправить в Telegram ещё раз", "primary") : "";
+  if (r.status === "published") {
+    return [
+      r.telegram?.status === "failed" ? b("tg", "Отправить в Telegram ещё раз", "primary") : "",
+      r.youtube?.status === "failed" ? b("yt", "Отправить на YouTube ещё раз", "primary") : "",
+    ].filter(Boolean).join(" ");
+  }
   if (r.status === "removed") return b("restore", "Вернуть");
   const inflight = ["uploading", "processing", "publishing"].includes(r.status);
   const cancel = `<button class="btn small danger" data-pact="cancel">Отменить</button>`;
@@ -1791,6 +1805,7 @@ function pubAction(id, act, rows) {
   if (act === "slot") return go("at", { slot: true }, "Вернулось в слоты расписания");
   if (act === "retry") return go("retry", {}, "Повторю при следующем проходе");
   if (act === "tg") return go("telegram", {}, "Отправляю в Telegram…");
+  if (act === "yt") return go("youtube", {}, "Отправляю на YouTube…");
   if (act === "cancel") return confirmBox(`Отменить загрузку «${r.hook || "клип " + r.clip}»? Reel вернётся в план на ближайший свободный слот.`, "Отменить загрузку", () => go("cancel", {}, "Загрузка отменена, Reel снова в плане"));
   if (act === "now") return confirmBox(`Опубликовать «${r.hook || "клип " + r.clip}» в Instagram прямо сейчас?`, "Опубликовать", () => go("now", {}, "Публикую…"), false);
   if (act === "move") {
@@ -1816,6 +1831,77 @@ function pubAction(id, act, rows) {
       }
     };
   }
+}
+
+// --- YouTube Shorts (#143) ---------------------------------------------------------------
+
+const YT_PRIVACY = { public: "Открытое", unlisted: "По ссылке", private: "Личное" };
+
+function ytHint(msg) {
+  const m = String(msg || "").toLowerCase();
+  if (m.includes("отозван") || m.includes("войди заново")) return "Нажми «Войти» у аккаунта и подтверди доступ в браузере. Если не помогает: myaccount.google.com, Безопасность, Сторонние приложения, удали доступ и войди снова.";
+  if (m.includes("ключи приложения")) return "Проверь client_id и client_secret: они в Google Cloud, раздел «Учётные данные», тип «Приложение для компьютера».";
+  if (m.includes("нет канала")) return "У этого аккаунта Google ещё нет канала: открой youtube.com, нажми на аватар и создай канал.";
+  if (m.includes("лимит")) return "Google даёт 100 загрузок в сутки на проект. Попробуй завтра.";
+  return "";
+}
+
+async function viewYoutube() {
+  render(`<h1>YouTube</h1><div class="card muted">Проверяю…</div>`);
+  let st;
+  try { st = await api("/api/yt"); } catch (e) { return fail(e); }
+  const linked = st.accounts.filter((a) => a.channel_id);
+  const waiting = st.accounts.some((a) => a.login && a.login.status === "waiting");
+  const summary = linked.length
+    ? `Работает: Reels ${linked.map((a) => "@" + h(a.username)).join(", ")} после выхода в Instagram уходят на YouTube как Shorts. Загрузок за сутки: ${st.quota.used} из ${st.quota.total}.`
+    : "Пока не настроено: пройди шаги ниже сверху вниз.";
+  const s1 = st.keys ? "done" : "todo";
+  const s2 = st.keys ? "done" : "todo";
+  const s3 = !st.keys ? "wait" : linked.length ? "done" : "todo";
+  const rows = st.accounts.map((a) => {
+    const err = a.problem || (a.login && a.login.status === "error" ? a.login.message : "");
+    const state = a.login && a.login.status === "waiting" ? `<span class="muted">${h(a.login.message)}</span>` : a.channel_id ? `<span class="acc-dot ok"></span>${h(a.title || a.channel_id)}` : `<span class="muted">не привязан</span>`;
+    const priv = a.channel_id ? `<select data-yt="privacy" data-aid="${a.id}">${Object.entries(YT_PRIVACY).map(([k, v]) => `<option value="${k}" ${a.privacy === k ? "selected" : ""}>${v}</option>`).join("")}</select>` : "";
+    const btns = a.channel_id ? `<button class="btn small" data-yt="login" data-aid="${a.id}" ${waiting ? "disabled" : ""}>Войти заново</button> <button class="btn small link danger" data-yt="unlink" data-aid="${a.id}">Отвязать</button>` : `<button class="btn small primary" data-yt="login" data-aid="${a.id}" ${waiting ? "disabled" : ""}>Войти</button>`;
+    const hint = ytHint(err);
+    return `<tr><td>@${h(a.username)}</td><td>${state}${err ? `<div class="small field-error">${h(err)}${hint ? `<div class="muted">${h(hint)}</div>` : ""}</div>` : ""}</td><td>${priv}</td><td>${btns}</td></tr>`;
+  }).join("");
+  render(`<h1>YouTube</h1>
+    <div class="card">
+      <p style="margin-top:0"><b>Что делает этот раздел.</b> Когда Reel выходит в Instagram, приложение само выкладывает тот же ролик на YouTube-канал аккаунта как Short (заголовок: хук и #Shorts, описание: описание Reel). Reel длиннее 3 минут на YouTube не идёт.</p>
+      <p class="small muted" style="margin-bottom:0">Нужен твой проект в Google Cloud (бесплатно), он даёт приложению право загружать на твой канал. Пароль приложение не видит, вход идёт в браузере.</p>
+      <p class="small" style="margin-bottom:0"><b>${summary}</b></p>
+    </div>
+    ${tgStep(1, s1, "Создай проект Google Cloud", `<ol class="small tg-list"><li>Открой console.cloud.google.com, создай проект, включи «YouTube Data API v3».</li><li>Экран согласия OAuth: тип «Внешний», добавь себя в тестовые пользователи и переведи приложение в статус «В работе» (иначе вход слетает через 7 дней; предупреждение «приложение не проверено» для личного приложения принимается).</li><li>Учётные данные, Создать, Идентификатор клиента OAuth, тип «Приложение для компьютера». Скопируй client_id и client_secret.</li></ol>`)}
+    ${tgStep(2, s2, "Вставь ключи приложения", st.keys
+      ? `<div class="row"><span class="small">Ключи сохранены в Связке ключей, на экране не показываются.</span><span class="spacer"></span><button class="btn small link danger" id="yt-del">Удалить ключи</button></div>`
+      : `<form id="yt-form" autocomplete="off"><label class="field"><span>client_id</span><input name="client_id" placeholder="123-abc.apps.googleusercontent.com"><div class="field-error"></div></label><label class="field"><span>client_secret</span><input type="password" name="client_secret"><div class="field-error"></div></label><div class="row"><span class="spacer"></span><button class="btn primary">Сохранить</button></div></form>`)}
+    ${tgStep(3, s3, "Войди на канал для каждого аккаунта", st.keys
+      ? `<table class="tbl"><thead><tr><th>Аккаунт</th><th>Канал</th><th>Показ новых Shorts</th><th></th></tr></thead><tbody>${rows}</tbody></table><div class="small muted">Кнопка «Войти» открывает браузер: выбери аккаунт Google и канал, подтверди доступ. Выходившие раньше привязки Reels на YouTube не попадают.</div>`
+      : `<div class="small muted">Станет доступно после шага 2.</div>`)}`);
+  const form = document.getElementById("yt-form");
+  if (form) form.onsubmit = async (ev) => {
+    ev.preventDefault();
+    const fd = new FormData(form);
+    try { await api("/api/yt/keys", { method: "PUT", body: { client_id: fd.get("client_id"), client_secret: fd.get("client_secret") } }); toast("Ключи сохранены"); viewYoutube(); } catch (e) { fail(e); }
+  };
+  const del = document.getElementById("yt-del");
+  if (del) del.onclick = () => confirmBox("Удалить ключи приложения Google? Новые Shorts перестанут уходить.", "Удалить", async () => {
+    try { await api("/api/yt/keys", { method: "DELETE" }); viewYoutube(); } catch (e) { fail(e); }
+  });
+  document.querySelectorAll("[data-yt]").forEach((el) => {
+    const aid = el.dataset.aid;
+    if (el.dataset.yt === "login") el.onclick = async () => {
+      try { await api(`/api/ig/${aid}/youtube`, { method: "POST", body: { privacy: "public" } }); toast("Открой окно браузера и подтверди вход"); viewYoutube(); } catch (e) { fail(e); }
+    };
+    if (el.dataset.yt === "unlink") el.onclick = () => confirmBox("Отвязать канал? Reels аккаунта перестанут уходить на YouTube.", "Отвязать", async () => {
+      try { await api(`/api/ig/${aid}/youtube`, { method: "DELETE" }); viewYoutube(); } catch (e) { fail(e); }
+    });
+    if (el.dataset.yt === "privacy") el.onchange = async () => {
+      try { await api(`/api/ig/${aid}/youtube/privacy`, { method: "PUT", body: { privacy: el.value } }); toast("Сохранено"); } catch (e) { fail(e); }
+    };
+  });
+  if (waiting && current.name === "youtube") setTimeout(() => { if (current.name === "youtube") viewYoutube(); }, 2000);
 }
 
 // --- Telegram (#109, #129: пошаговый мастер) -------------------------------------------

@@ -135,6 +135,15 @@ TG_LABELS = {
 }
 
 
+YT_LABELS = {
+    "pending": "ждёт отправки",
+    "sending": "отправляется",
+    "sent": "на YouTube",
+    "failed": "не отправлен",
+    "skipped": "пропущен",
+}
+
+
 def publication_view(p: Publication) -> dict[str, Any]:
     """Поля публикации для отчёта (data-model.md › Clip в отчёте, FR-026)."""
     return {
@@ -163,13 +172,20 @@ def tg_by_clip(store: Store, publications: list[Publication]) -> dict[int, str]:
     return {p.clip_index: posts[p.id] for p in publications if p.id in posts}
 
 
-def _job_tg(settings: Settings, job_id: str) -> dict[int, str]:
+def yt_by_clip(store: Store, publications: list[Publication]) -> dict[int, str]:
+    """Статус отправки на YouTube по номеру клипа (только ``report.md``, как Telegram)."""
+    posts = {t.publication_id: t.status.value for t in store.list_yt_posts()}
+    return {p.clip_index: posts[p.id] for p in publications if p.id in posts}
+
+
+def _job_tg(settings: Settings, job_id: str) -> tuple[dict[int, str], dict[int, str]]:
     from reelsclipper.store import Store
 
     if not settings.db_path.exists():
-        return {}
+        return {}, {}
     with Store(settings.db_path) as store:
-        return tg_by_clip(store, store.job_publications(job_id))
+        pubs = store.job_publications(job_id)
+        return tg_by_clip(store, pubs), yt_by_clip(store, pubs)
 
 
 def update_publications(
@@ -177,6 +193,7 @@ def update_publications(
     settings: Settings,
     publications: list[Publication],
     tg: dict[int, str] | None = None,
+    yt: dict[int, str] | None = None,
 ) -> Path | None:
     """Обновляет статусы публикации в готовом отчёте без пересчёта клипов (T040)."""
     path = job.job_dir / "report.json"
@@ -194,7 +211,7 @@ def update_publications(
     ]
     report = report.model_copy(update={"clips": clips})
     atomic_write_json(path, report)
-    atomic_write_text(job.job_dir / "report.md", render_markdown(report, settings.tz, tg))
+    atomic_write_text(job.job_dir / "report.md", render_markdown(report, settings.tz, tg, yt))
     return path
 
 
@@ -204,7 +221,10 @@ def _mmss(seconds: float) -> str:
 
 
 def render_markdown(
-    report: JobReport, tz: tzinfo | None = None, tg: dict[int, str] | None = None
+    report: JobReport,
+    tz: tzinfo | None = None,
+    tg: dict[int, str] | None = None,
+    yt: dict[int, str] | None = None,
 ) -> str:
     src = report.source
     llm = f"LLM {report.llm_model}" if report.llm_model else "без LLM"
@@ -250,15 +270,17 @@ def render_markdown(
             )
             if tg and c.index in tg:
                 lines.append(f"Telegram: {TG_LABELS.get(tg[c.index], tg[c.index])}")
+            if yt and c.index in yt:
+                lines.append(f"YouTube: {YT_LABELS.get(yt[c.index], yt[c.index])}")
     return "\n".join(lines) + "\n"
 
 
 def run(job: Job, ctx: StageContext) -> list[Path]:
     report = build_report(job, ctx, job_publication_views(ctx.settings, job.id))
     json_path = atomic_write_json(job.job_dir / "report.json", report)
-    tg = _job_tg(ctx.settings, job.id)
+    tg, yt = _job_tg(ctx.settings, job.id)
     md_path = atomic_write_text(
-        job.job_dir / "report.md", render_markdown(report, ctx.settings.tz, tg)
+        job.job_dir / "report.md", render_markdown(report, ctx.settings.tz, tg, yt)
     )
     ctx.log.info("report.written", STAGE, clips=report.n_clips, warnings=len(report.warnings))
     return [json_path, md_path]

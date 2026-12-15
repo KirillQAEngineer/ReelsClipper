@@ -262,3 +262,30 @@ def get_yt_credentials(settings: Settings | None = None) -> tuple[str, str, str 
 def delete_yt_credentials() -> None:
     with contextlib.suppress(Exception):
         _keyring().delete_password(SERVICE, YT_ACCOUNT)
+
+
+def set_yt_account_token(ig_user_id: str, token: str) -> bool:
+    """Токен обновления канала YouTube одного аккаунта Instagram; ``False``: нет хранилища."""
+    remember(token)
+    if not can_store():
+        return False
+    try:
+        _keyring().set_password(SERVICE, f"{YT_ACCOUNT}:{ig_user_id}", token)
+    except Exception:
+        return False
+    return True
+
+
+def get_yt_account_token(settings: Settings | None, ig_user_id: str) -> str | None:
+    """Токен канала аккаунта; без своего берётся общий (``.env`` или запись ``youtube``)."""
+    token = _read(f"{YT_ACCOUNT}:{ig_user_id}")
+    if not token:
+        found = get_yt_credentials(settings)
+        token = found[2] if found else None
+    remember(token)
+    return token
+
+
+def delete_yt_account_token(ig_user_id: str) -> None:
+    with contextlib.suppress(Exception):
+        _keyring().delete_password(SERVICE, f"{YT_ACCOUNT}:{ig_user_id}")
