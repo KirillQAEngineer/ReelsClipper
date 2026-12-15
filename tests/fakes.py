@@ -421,6 +421,35 @@ class FakeYouTube:
 
 
 @dataclass
+class FakeTikTok:
+    """Фейковый клиент TikTok: журнал загрузок и сбой по требованию."""
+
+    uploads: list[dict[str, Any]] = field(default_factory=list)
+    fail: BaseException | None = None
+    privacy_options: tuple[str, ...] = ("SELF_ONLY",)
+    max_duration_s: int = 600
+    next_id: int = 0
+
+    def creator(self) -> Any:
+        from reelsclipper.adapters.tiktok import Creator
+
+        return Creator("me", "Я", self.privacy_options, self.max_duration_s, False, False, False)
+
+    def init(self, path: Path, **meta: Any) -> tuple[str, str]:
+        if self.fail is not None:
+            raise self.fail
+        self.next_id += 1
+        self.uploads.append({"path": path, "publish_id": f"v_pub~{self.next_id}", **meta})
+        return f"v_pub~{self.next_id}", f"https://up.example/{self.next_id}"
+
+    def send(self, upload_url: str, path: Path, progress: Any = None) -> None:
+        self.uploads[-1]["sent"] = True
+
+    def wait_done(self, publish_id: str, **kwargs: Any) -> str:
+        return "SEND_TO_USER_INBOX"
+
+
+@dataclass
 class FakeTelegram:
     """Фейковый клиент Telegram: журнал отправок и сбой по требованию."""
 

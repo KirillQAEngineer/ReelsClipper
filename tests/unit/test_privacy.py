@@ -148,6 +148,7 @@ NETWORK_LIBS = {"requests", "httpx", "aiohttp", "urllib3", "socket", "http"}
 # Фича 004: TMDB для постеров фильмов, только по выбору владельца и с его ключом.
 # Фича 006: Telegram Bot API для кросспостинга, только с токеном бота владельца.
 # #142: YouTube Data API v3 (Shorts), только с ключами и токеном владельца (конституция 3.1.0).
+# #164: TikTok Content Posting API, только с ключами и токеном владельца (конституция 3.2.0).
 NETWORK_ALLOWED = {
     "adapters/downloader.py",
     "adapters/faces.py",
@@ -155,6 +156,7 @@ NETWORK_ALLOWED = {
     "adapters/tmdb.py",
     "adapters/telegram.py",
     "adapters/youtube.py",
+    "adapters/tiktok.py",
     "gui/single.py",
 }
 

@@ -76,6 +76,13 @@ YT_LABELS = {
     "failed": "ошибка",
     "skipped": "пропущен",
 }
+TT_LABELS = {
+    "pending": "ждёт отправки",
+    "sending": "отправляется",
+    "sent": "в TikTok",
+    "failed": "ошибка",
+    "skipped": "пропущен",
+}
 KIND_LABELS = {
     "launchd": "macOS LaunchAgent",
     "systemd": "systemd user timer",

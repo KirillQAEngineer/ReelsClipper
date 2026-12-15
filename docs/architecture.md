@@ -150,6 +150,10 @@ src/reelsclipper/
                   [#143] _plan_youtube (строка yt_posts после публикации), run_youtube (после
                       Telegram; sending не повторяется; skipped >180 с; лимит 100 в сутки до загрузки;
                       auth-сбой ставит yt_problem), _yt_failed (уведомление, событие token/publish_failed)
+                  [#164] _plan_tiktok (строка tt_posts после публикации), run_tiktok (после
+                      YouTube; режимы draft/direct; лимиты 5/15 в сутки на аккаунт и creator_info до
+                      загрузки; в draft подпись уходит владельцу событием published; auth-сбой ставит
+                      tt_problem), _tt_failed (уведомление, события token/publish_failed)
                   [006] _tg_video (#123): Reel больше 50 МБ -> кеш publish/tg_*.mp4 через
                       FFmpeg.compress_to_size, иначе обложка или текст
   telegram.py     [006] привязка канала Telegram к аккаунту: make_client (токен из keyring),
@@ -161,10 +165,14 @@ src/reelsclipper/
   youtube.py      [#142, #143] make_client(settings, account) (ключи приложения `youtube` + токен
                       канала `youtube:<ig_user_id>` из keyring или .env), unlink, set_privacy,
                       prepare_send (очередь отправки для `yt send` и окна)
+  tiktok.py       [#164] make_client(settings, account) (ключи приложения `tiktok` + токен аккаунта
+                      `tiktok:<ig_user_id>`; новый токен обновления сразу в keyring), unlink,
+                      set_mode (draft/direct, приватность), prepare_send (очередь для `tt send`)
   health.py       [#134] здоровье аккаунта из базы: токен (ok/warn/bad), публикации за 24 ч из 50,
                       последняя ошибка и успех, очередь; due_for_check: раз в сутки публикатор
                       проверяет токен (Publisher._probe_token); поле health в accounts.view;
-                      [#142] строка youtube: канал, проблема входа, загрузки за сутки из 100
+                      [#142] строка youtube: канал, проблема входа, загрузки за сутки из 100;
+                      [#164] строка tiktok: аккаунт, режим, проблема, отправлено за сутки из 5/15
   report_bundle.py [#156] отчёт для диагностики: build (zip: info, settings, accounts, queue, хвосты
                       логов), redact (токены, client_secret, chat id, домашняя папка, имя пользователя)
   updater.py      [#153] обновление из origin/main: check (git fetch, сравнение, кеш `update.json` в
@@ -249,7 +257,11 @@ src/reelsclipper/
                       youtube [#142] (httpx: OAuth 2.0 loopback + PKCE, обновление доступа,
                       channels.list mine, возобновляемая загрузка videos.insert с докачкой по
                       Content-Range; YouTubeError с видом auth/quota/net/other; секреты через
-                      secrets.mask; clamp_title: хук + #Shorts до 100 символов)
+                      secrets.mask; clamp_title: хук + #Shorts до 100 символов),
+                      tiktok [#164] (httpx: OAuth Login Kit loopback 127.0.0.1:8421 + PKCE с
+                      hex SHA-256, обновление доступа с заменой токена обновления (on_refresh),
+                      creator_info, init draft/direct, загрузка кусками по 10 МБ PUT Content-Range,
+                      опрос статуса; TikTokError auth/limit/audit/net/other; clamp_caption 2200 UTF-16)
   stages/         [+] download, analyze, select, render, metadata, prepare [002], report
                       + общие помощники; metadata.clean_and_check общая для клипов и Reels;
                       prepare [004] собирает описание, заголовок и обложку по снимку шаблона,
@@ -320,6 +332,11 @@ scripts/
 `analytics_channels` (канал аккаунта, статус ok/unavailable/new, причина, время обновления;
 уникальна пара аккаунт + имя, удаляется вместе с аккаунтом) и `channel_media` (последние
 25 видео канала: ссылка, превью, лайки, комментарии, просмотры).
+Схема v14 (#164): у `ig_accounts` колонки `tt_open_id`, `tt_display_name`, `tt_linked_at`,
+`tt_mode` (draft), `tt_privacy` (SELF_ONLY), `tt_problem`; таблица `tt_posts` (публикация,
+open_id, режим, статус pending/sending/sent/failed/skipped, publish_id, время, ошибка, попытки; одна
+строка на публикацию). Лимит за сутки считается по `tt_posts`. Токен аккаунта свой (keyring
+`tiktok:<ig_user_id>`).
 Схема v13 (#154): таблицы `posts` (карусель или фото-сторис аккаунта: вид, описание, слот,
 статус queued/uploading/publishing/published/failed, контейнер, media_id, ссылка, попытки,
 ошибка) и `post_items` (пункты по порядку: файл, photo|video, длительность, контейнер пункта;

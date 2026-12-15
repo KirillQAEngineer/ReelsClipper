@@ -21,6 +21,8 @@ from typing import Any
 
 from reelsclipper import health, owner_notify, posts
 from reelsclipper.adapters.telegram import VIDEO_MAX_BYTES, VIDEO_TARGET_BYTES
+from reelsclipper.adapters.tiktok import DAILY as TT_DAILY
+from reelsclipper.adapters.tiktok import TikTokError
 from reelsclipper.adapters.youtube import (
     DAILY_UPLOADS,
     SHORT_MAX_S,
@@ -58,6 +60,8 @@ from reelsclipper.models import (
     StoryStatus,
     TgPost,
     TgStatus,
+    TtPost,
+    TtStatus,
     YtPost,
     YtStatus,
     utcnow,
@@ -397,6 +401,8 @@ class Publisher:
     tg_compress: Callable[[Path, Path, float, int], Any] | None = None
     # Клиент YouTube канала аккаунта (#143); без него создаётся из сохранённых ключей.
     yt_factory: Callable[[IgAccount], Any] | None = None
+    # Клиент TikTok аккаунта (#164); без него создаётся из сохранённых ключей.
+    tt_factory: Callable[[IgAccount], Any] | None = None
     # ffmpeg для подготовки пунктов каруселей и фото-сторис (B3); без него такие посты падают.
     ffmpeg: Any | None = None
     poll_interval_s: float = POLL_INTERVAL_S
@@ -406,6 +412,7 @@ class Publisher:
     _result: PassResult = field(default_factory=PassResult, init=False)
     _tg_client: Any = field(default=None, init=False)
     _yt_clients: dict[int, Any] = field(default_factory=dict, init=False)
+    _tt_clients: dict[int, Any] = field(default_factory=dict, init=False)
 
     # --- служебное ----------------------------------------------------------------------
 
@@ -446,13 +453,23 @@ class Publisher:
             return f"клип {pub.clip_index}"
 
     def _report(self, pub: Publication) -> None:
-        from reelsclipper.stages.report import tg_by_clip, update_publications, yt_by_clip
+        from reelsclipper.stages.report import (
+            tg_by_clip,
+            tt_by_clip,
+            update_publications,
+            yt_by_clip,
+        )
 
         try:
             job = self.store.get_job(pub.job_id)
             pubs = self.store.job_publications(job.id)
             update_publications(
-                job, self.settings, pubs, tg_by_clip(self.store, pubs), yt_by_clip(self.store, pubs)
+                job,
+                self.settings,
+                pubs,
+                tg_by_clip(self.store, pubs),
+                yt_by_clip(self.store, pubs),
+                tt_by_clip(self.store, pubs),
             )
         except Exception as exc:  # отчёт не должен ломать публикацию
             self.log.warning("publish.report_failed", pub=pub.id, error=mask(str(exc)))
@@ -511,6 +528,7 @@ class Publisher:
         # Telegram после всех аккаунтов: медленная загрузка файла не задерживает Instagram.
         self.run_telegram(now, only)
         self.run_youtube(now, only)
+        self.run_tiktok(now, only)
         if self._result.published and not self.store.list_publications((S.QUEUED,)):
             self._owner("queue_empty", "Очередь публикаций пуста: больше Reels на очереди нет.")
         return self._result
@@ -732,6 +750,10 @@ class Publisher:
             self._plan_youtube(pub, when)
         except Exception as exc:  # YouTube не должен влиять на уже опубликованный Reel
             self.log.warning("youtube.plan_failed", pub=pub.id, error=mask(str(exc)))
+        try:
+            self._plan_tiktok(pub, when)
+        except Exception as exc:  # TikTok не должен влиять на уже опубликованный Reel
+            self.log.warning("tiktok.plan_failed", pub=pub.id, error=mask(str(exc)))
         self.log.info("publish.done", pub=pub.id, media=media_id, permalink=link)
         self._report(pub)
         if pub.caught_up:
@@ -857,6 +879,158 @@ class Publisher:
             f"Reel не ушёл в Telegram: {hook}. {reason}. "
             f"Повтор: reelsclipper tg send {post.publication_id}"
         )
+
+    # --- TikTok (#164) ------------------------------------------------------------------
+
+    def _plan_tiktok(self, pub: Publication, when: datetime) -> None:
+        """К новому Reel аккаунта с привязанным TikTok ставится одна отправка."""
+        account = self._account and self.store.get_account(self._account.id)
+        if account is None or not account.tt_open_id or account.tt_linked_at is None:
+            return
+        if when < account.tt_linked_at:
+            return  # вышло раньше привязки
+        if self.store.add_tt_post(pub.id, account.tt_open_id, account.tt_mode):
+            self.log.info("tiktok.planned", pub=pub.id, mode=account.tt_mode)
+
+    def run_tiktok(self, now: datetime, only: int | None = None) -> None:
+        """Отправляет в TikTok ожидающие Reels. Сбой TikTok не трогает остальные площадки.
+
+        Строка «отправляется» осталась от прерванного прохода: видео могло уйти, поэтому
+        автоматически не повторяется, владелец решает сам (``tt send``).
+        """
+        for post in self.store.list_tt_posts((TtStatus.PENDING, TtStatus.SENDING)):
+            if only is not None and post.publication_id != only:
+                continue
+            try:
+                if post.status == TtStatus.SENDING:
+                    self._tt_failed(
+                        post, "отправка прервалась: проверь TikTok и отправь заново (tt send)"
+                    )
+                else:
+                    self._tt_send(post, now)
+            except Exception as exc:  # TikTok никогда не ломает проход публикации
+                self.log.warning("tiktok.error", post=post.id, error=mask(str(exc)))
+
+    def _tt(self, account: IgAccount) -> Any:
+        assert account.id is not None
+        if account.id not in self._tt_clients:
+            if self.tt_factory is not None:
+                self._tt_clients[account.id] = self.tt_factory(account)
+            else:
+                from reelsclipper import tiktok
+
+                self._tt_clients[account.id] = tiktok.make_client(self.settings, account)
+        return self._tt_clients[account.id]
+
+    def _tt_skip(self, post: TtPost, reason: str) -> None:
+        self.store.update_tt_post(post.id, status=TtStatus.SKIPPED, error=reason)
+        self.log.info("tiktok.skipped", pub=post.publication_id, reason=reason)
+        with contextlib.suppress(Exception):
+            self._report(self.store.get_publication(post.publication_id))
+
+    def _tt_send(self, post: TtPost, now: datetime) -> None:
+        pub = self.store.get_publication(post.publication_id)
+        account = self.store.get_account(account_of(self.store)(pub.account_id))
+        try:
+            if account is None or not account.tt_open_id:
+                raise TikTokError("У аккаунта нет TikTok", "other")
+            if account.tt_problem:
+                # Проблема уже известна и владелец уведомлён: без повторных событий token.
+                raise TikTokError(account.tt_problem, "paused")
+            if post.open_id != account.tt_open_id or post.mode != account.tt_mode:
+                raise TikTokError(
+                    "аккаунт или режим TikTok сменился после постановки: отправь заново (tt send)",
+                    "other",
+                )
+            job, asset = self._job_asset(pub)
+            reel = job.job_dir / asset.file
+            if not reel.exists():
+                raise FileNotFoundError(reel)
+            mode = account.tt_mode
+            # Лимиты проверяются до загрузки (конституция, принцип V).
+            used = self.store.count_tt_sent_since(
+                account.tt_open_id, mode, now - timedelta(hours=24)
+            )
+            if used >= TT_DAILY[mode]:
+                self.log.info("tiktok.quota_wait", pub=pub.id)
+                day = f"{now:%Y-%m-%d}"
+                if self.store.pref_get("tt_quota_notified") != day:
+                    self.store.pref_set("tt_quota_notified", day)
+                    self.notify(
+                        f"Суточный лимит TikTok ({TT_DAILY[mode]}) исчерпан: "
+                        "оставшиеся Reels уйдут, когда лимит освободится."
+                    )
+                return
+            client = self._tt(account)
+            creator = None
+            if mode == "direct":
+                creator = client.creator()
+                if account.tt_privacy not in creator.privacy_options:
+                    raise TikTokError(
+                        f"Приватность {account.tt_privacy} недоступна этому автору "
+                        f"(доступно: {', '.join(creator.privacy_options) or 'ничего'}): tt privacy",
+                        "other",
+                    )
+                if creator.max_duration_s and asset.duration_s > creator.max_duration_s:
+                    self._tt_skip(
+                        post,
+                        f"Reel {asset.duration_s:.0f} с длиннее лимита автора "
+                        f"({creator.max_duration_s} с)",
+                    )
+                    return
+            post = self.store.update_tt_post(
+                post.id, status=TtStatus.SENDING, error=None, attempts=post.attempts + 1
+            )
+            publish_id, upload_url = client.init(
+                reel,
+                mode=mode,
+                caption=asset.caption,
+                privacy=account.tt_privacy,
+                creator=creator,
+            )
+            post = self.store.update_tt_post(post.id, publish_id=publish_id)
+            client.send(upload_url, reel)
+            try:
+                client.wait_done(publish_id)
+            except TikTokError as exc:
+                # Файл уже у TikTok: сбой только опроса статуса не должен давать дубль при повторе.
+                if exc.kind not in ("net", "other"):
+                    raise
+                self.log.warning("tiktok.status_unknown", pub=pub.id, error=mask(str(exc)))
+        except Exception as exc:
+            self._tt_failed(
+                post, str(exc) or type(exc).__name__, getattr(exc, "kind", None), account
+            )
+            return
+        self.store.update_tt_post(post.id, status=TtStatus.SENT, sent_at=now)
+        self.log.info("tiktok.sent", pub=pub.id, mode=mode, publish=post.publish_id)
+        if mode == "draft":
+            # API не принимает подпись в черновике: владелец получает её для вставки в TikTok.
+            self._owner(
+                "published",
+                f"Reel ждёт в TikTok (@{account.username}): открой уведомление в приложении "
+                f"и опубликуй. Подпись:\n{asset.caption}",
+            )
+        self._report(pub)
+
+    def _tt_failed(
+        self, post: TtPost, reason: str, kind: str | None = None, account: IgAccount | None = None
+    ) -> None:
+        reason = " ".join(mask(reason).split())
+        self.store.update_tt_post(post.id, status=TtStatus.FAILED, error=reason)
+        self.log.warning("tiktok.failed", pub=post.publication_id, error=reason)
+        if kind == "auth" and account is not None and account.id is not None:
+            self.store.set_tt_problem(account.id, reason)
+            self._owner("token", f"TikTok @{account.username}: {reason}")
+        with contextlib.suppress(Exception):
+            self._report(self.store.get_publication(post.publication_id))
+        hook = self._hook(self.store.get_publication(post.publication_id))
+        text = (
+            f"Reel не ушёл в TikTok: {hook}. {reason}. "
+            f"Повтор: reelsclipper tt send {post.publication_id}"
+        )
+        self.notify(text)
+        self._owner("publish_failed", text)
 
     # --- Shorts на YouTube (#143) -------------------------------------------------------
 

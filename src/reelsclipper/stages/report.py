@@ -178,6 +178,30 @@ def yt_by_clip(store: Store, publications: list[Publication]) -> dict[int, str]:
     return {p.clip_index: posts[p.id] for p in publications if p.id in posts}
 
 
+TT_LABELS = {
+    "pending": "ждёт отправки",
+    "sending": "отправляется",
+    "sent": "в TikTok",
+    "failed": "не отправлен",
+    "skipped": "пропущен",
+}
+
+
+def tt_by_clip(store: Store, publications: list[Publication]) -> dict[int, str]:
+    """Статус отправки в TikTok по номеру клипа (только ``report.md``, как Telegram)."""
+    posts = {t.publication_id: t.status.value for t in store.list_tt_posts()}
+    return {p.clip_index: posts[p.id] for p in publications if p.id in posts}
+
+
+def _job_tt(settings: Settings, job_id: str) -> dict[int, str]:
+    from reelsclipper.store import Store
+
+    if not settings.db_path.exists():
+        return {}
+    with Store(settings.db_path) as store:
+        return tt_by_clip(store, store.job_publications(job_id))
+
+
 def _job_tg(settings: Settings, job_id: str) -> tuple[dict[int, str], dict[int, str]]:
     from reelsclipper.store import Store
 
@@ -194,6 +218,7 @@ def update_publications(
     publications: list[Publication],
     tg: dict[int, str] | None = None,
     yt: dict[int, str] | None = None,
+    tt: dict[int, str] | None = None,
 ) -> Path | None:
     """Обновляет статусы публикации в готовом отчёте без пересчёта клипов (T040)."""
     path = job.job_dir / "report.json"
@@ -211,7 +236,7 @@ def update_publications(
     ]
     report = report.model_copy(update={"clips": clips})
     atomic_write_json(path, report)
-    atomic_write_text(job.job_dir / "report.md", render_markdown(report, settings.tz, tg, yt))
+    atomic_write_text(job.job_dir / "report.md", render_markdown(report, settings.tz, tg, yt, tt))
     return path
 
 
@@ -225,6 +250,7 @@ def render_markdown(
     tz: tzinfo | None = None,
     tg: dict[int, str] | None = None,
     yt: dict[int, str] | None = None,
+    tt: dict[int, str] | None = None,
 ) -> str:
     src = report.source
     llm = f"LLM {report.llm_model}" if report.llm_model else "без LLM"
@@ -272,6 +298,8 @@ def render_markdown(
                 lines.append(f"Telegram: {TG_LABELS.get(tg[c.index], tg[c.index])}")
             if yt and c.index in yt:
                 lines.append(f"YouTube: {YT_LABELS.get(yt[c.index], yt[c.index])}")
+            if tt and c.index in tt:
+                lines.append(f"TikTok: {TT_LABELS.get(tt[c.index], tt[c.index])}")
     return "\n".join(lines) + "\n"
 
 
@@ -279,8 +307,9 @@ def run(job: Job, ctx: StageContext) -> list[Path]:
     report = build_report(job, ctx, job_publication_views(ctx.settings, job.id))
     json_path = atomic_write_json(job.job_dir / "report.json", report)
     tg, yt = _job_tg(ctx.settings, job.id)
+    tt = _job_tt(ctx.settings, job.id)
     md_path = atomic_write_text(
-        job.job_dir / "report.md", render_markdown(report, ctx.settings.tz, tg, yt)
+        job.job_dir / "report.md", render_markdown(report, ctx.settings.tz, tg, yt, tt)
     )
     ctx.log.info("report.written", STAGE, clips=report.n_clips, warnings=len(report.warnings))
     return [json_path, md_path]

@@ -19,6 +19,7 @@ CHECK_EVERY = timedelta(hours=24)
 WINDOW = timedelta(hours=24)
 YT_DAILY_LIMIT = 100  # videos.insert в сутки на проект Google (документация, без аудита)
 YT_QUOTA_WARN = 90
+TT_DAILY = {"draft": 5, "direct": 15}  # лимиты TikTok на аккаунт в сутки
 NEVER_DAYS = 3650  # как в services.NEVER_DAYS: токен без срока хранится с датой на 10 лет
 
 S = PublicationStatus
@@ -76,8 +77,12 @@ def account_health(store: Store, account: IgAccount, now: datetime) -> dict[str,
     youtube = youtube_health(store, account, now)
     if youtube is not None:
         level = _worse(level, str(youtube["level"]))
+    tiktok = tiktok_health(store, account, now)
+    if tiktok is not None:
+        level = _worse(level, str(tiktok["level"]))
     return {
         "youtube": youtube,
+        "tiktok": tiktok,
         "level": level,
         "token": token,
         "quota": {"used": used, "total": API_DAILY_LIMIT, "level": quota_level},
@@ -99,4 +104,21 @@ def youtube_health(store: Store, account: IgAccount, now: datetime) -> dict[str,
         "channel": account.yt_channel_title or account.yt_channel_id,
         "problem": account.yt_problem,
         "quota": {"used": used, "total": YT_DAILY_LIMIT, "level": quota_level},
+    }
+
+
+def tiktok_health(store: Store, account: IgAccount, now: datetime) -> dict[str, Any] | None:
+    """Строка TikTok (#164): аккаунт, режим, проблема входа, отправлено за сутки из лимита."""
+    if not account.tt_open_id:
+        return None
+    total = TT_DAILY.get(account.tt_mode, TT_DAILY["draft"])
+    used = store.count_tt_sent_since(account.tt_open_id, account.tt_mode, now - WINDOW)
+    quota_level = "bad" if used >= total else "ok"
+    return {
+        "level": "bad" if account.tt_problem else quota_level,
+        "name": account.tt_display_name or account.tt_open_id,
+        "mode": account.tt_mode,
+        "privacy": account.tt_privacy if account.tt_mode == "direct" else None,
+        "problem": account.tt_problem,
+        "quota": {"used": used, "total": total, "level": quota_level},
     }
