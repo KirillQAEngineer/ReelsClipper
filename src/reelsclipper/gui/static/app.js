@@ -2446,6 +2446,7 @@ async function viewTemplates(selected) {
   try {
     TPL.list = await api("/api/templates");
     TPL.samples = await api("/api/templates/samples");
+    TPL.banners = await api("/api/banners");
   } catch (e) { return fail(e); }
   const acc = TPL.list.accounts.find((a) => a.current) || TPL.list.accounts[0];
   const items = acc.templates;
@@ -2510,6 +2511,10 @@ async function newTemplate() {
 function renderEditor() {
   const d = TPL.draft;
   const c = d.cover;
+  d.subs = d.subs || { text_color: "#FFFFFF", outline_color: "#000000", size: 78, margin_v: 640 };
+  d.banners = d.banners || [];
+  const sb = d.subs;
+  const lib = TPL.banners || [];
   const box = document.getElementById("tpl-edit");
   box.innerHTML = `<form id="tpl-form" autocomplete="off">
     <label class="field"><span>Название</span><input type="text" name="name" value="${h(d.name)}"><div class="field-error" data-for="name"></div></label>
@@ -2542,6 +2547,18 @@ function renderEditor() {
       <label class="switch"><input type="checkbox" name="uppercase" ${c.uppercase ? "checked" : ""}><span>Заголовок прописными</span></label>
     </div>
     <div class="field-error" data-for="cover"></div>
+    <h2>Субтитры</h2>
+    <div class="tpl-cover">
+      <label class="cf"><span>Цвет текста</span><input type="color" name="sub_text_color" value="${h(sb.text_color)}"></label>
+      <label class="cf"><span>Цвет обводки</span><input type="color" name="sub_outline_color" value="${h(sb.outline_color)}"></label>
+      <label class="cf"><span>Размер</span><input type="range" name="sub_size" min="48" max="120" step="2" value="${sb.size}"><b data-out="sub_size">${sb.size}</b></label>
+      <label class="cf"><span>Высота от низа</span><input type="range" name="sub_margin_v" min="200" max="1000" step="20" value="${sb.margin_v}"><b data-out="sub_margin_v">${sb.margin_v}</b></label>
+    </div>
+    <div class="field-error" data-for="subs"></div>
+    <h2>Баннеры по умолчанию</h2>
+    ${lib.length ? lib.map((b) => `<label class="switch"><input type="checkbox" data-banner="${b.id}" ${d.banners.some((x) => x.banner_id === b.id) ? "checked" : ""}><span>${h(b.name)}</span></label>`).join("") : `<div class="muted small">В библиотеке пока нет баннеров, их можно добавить в окне правки Reel.</div>`}
+    <div class="muted small">Попадают на каждый Reel аккаунта, где у клипа нет своих баннеров.</div>
+    <div class="field-error" data-for="banners"></div>
     <div id="tpl-warn"></div>
     <div class="row" style="margin-top:14px;gap:8px">
       ${TPL.current.is_default ? `<span class="muted small">Основной шаблон</span>` : `<button type="button" class="btn small" data-act="default">Сделать основным</button>`}
@@ -2563,6 +2580,14 @@ function renderEditor() {
     c.backdrop_opacity = Number(f.backdrop_opacity.value);
     c.duration_s = Number(f.duration_s.value);
     c.cover_at = Number(f.cover_at.value);
+    sb.text_color = f.sub_text_color.value.toUpperCase();
+    sb.outline_color = f.sub_outline_color.value.toUpperCase();
+    sb.size = Number(f.sub_size.value);
+    sb.margin_v = Number(f.sub_margin_v.value);
+    form.querySelector('[data-out="sub_size"]').textContent = sb.size;
+    form.querySelector('[data-out="sub_margin_v"]').textContent = sb.margin_v;
+    d.banners = lib.filter((b) => form.querySelector(`[data-banner="${b.id}"]`)?.checked).map((b) =>
+      d.banners.find((x) => x.banner_id === b.id) || { banner_id: b.id, kind: b.kind, image: b.image, text: b.text, style: b.style });
     form.querySelector('[data-out="duration_s"]').textContent = `${c.duration_s} с`;
     form.querySelector('[data-out="backdrop_opacity"]').textContent = `${c.backdrop_opacity}%`;
     form.querySelector('[data-out="cover_at"]').textContent = `${(c.duration_s * c.cover_at).toFixed(1)} с`;

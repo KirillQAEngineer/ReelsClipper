@@ -147,6 +147,10 @@ def parse_body(data: dict[str, Any], base: TemplateBody | None = None) -> Templa
             merged[key] = data[key]
     if isinstance(data.get("cover"), dict):
         merged["cover"] = merged["cover"] | data["cover"]
+    if isinstance(data.get("subs"), dict):
+        merged["subs"] = merged["subs"] | data["subs"]
+    if isinstance(data.get("banners"), list):
+        merged["banners"] = data["banners"]
     if isinstance(merged.get("hashtags"), str):
         merged["hashtags"] = merged["hashtags"].replace(",", " ").split()
     if isinstance(merged.get("hashtags"), list):

@@ -54,6 +54,8 @@ def test_copy_has_own_template_reels_and_publications(
                 "account_key": acc.account_key,
                 "caption_formula": "{text}\n\nКанал @second\n\n{hashtags}",
                 "cover": {"text_color": "#FFE600"},
+                "subs": {"text_color": "#00FF00", "size": 96},
+                "banners": [{"kind": "text", "text": "Подписывайся", "banner_id": 1}],
             },
         )
         templates.set_default(h.store, tpl.id or 0)
@@ -81,6 +83,12 @@ def test_copy_has_own_template_reels_and_publications(
             )
             ass = (copy.job_dir / "publish" / f"clip_{a.clip_index:02d}.ass").read_text("utf-8")
             assert "&H0000E6FF" in ass
+            # Стиль субтитров и баннер аккаунта применились сами (#145).
+            assert "Style: Sub,Montserrat ExtraBold,96,&H0000FF00," in ass
+            assert "Подписывайся" in ass
+            base_ass = (job.job_dir / "publish" / f"clip_{a.clip_index:02d}.ass").read_text("utf-8")
+            assert "Style: Sub,Montserrat ExtraBold,78,&H00FFFFFF," in base_ass
+            assert "Подписывайся" not in base_ass
         # Исходная задача не тронута.
         assert "Канал @second" not in load_assets(job)[0].caption
 

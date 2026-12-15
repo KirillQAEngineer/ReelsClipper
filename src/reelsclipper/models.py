@@ -853,6 +853,18 @@ class CoverStyle(_Model):
         return round(self.duration_s * self.cover_at * 1000)
 
 
+MAX_BANNERS_PER_REEL = 5
+
+
+class SubStyle(_Model):
+    """Оформление субтитров аккаунта (A5, #145). Значения по умолчанию = прежний вид."""
+
+    text_color: str = Field(default="#FFFFFF", pattern=COLOR_RE)
+    outline_color: str = Field(default="#000000", pattern=COLOR_RE)
+    size: int = Field(default=78, ge=48, le=120)
+    margin_v: int = Field(default=640, ge=200, le=1000)
+
+
 class TemplateBody(_Model):
     """Тело шаблона: то, что задаёт вид публикации (без id и служебных полей)."""
 
@@ -860,6 +872,8 @@ class TemplateBody(_Model):
     hashtags: Hashtags = Field(default_factory=list)
     hook_formula: str = Field(default="{hook}", max_length=HOOK_FORMULA_MAX * 2)
     cover: CoverStyle = Field(default_factory=CoverStyle)
+    subs: SubStyle = Field(default_factory=SubStyle)
+    banners: list[BannerPlacement] = Field(default_factory=list, max_length=MAX_BANNERS_PER_REEL)
 
 
 class PublicationTemplate(TemplateBody):
@@ -956,7 +970,6 @@ class PosterOption(_Model):
 
 # --- Фича 005: правки Reel, баннеры, слоты расписания (docs/specs/005-.../data-model.md) ---
 
-MAX_BANNERS_PER_REEL = 5
 BANNER_NAME_MAX = 60
 BANNER_TEXT_MAX = 80
 BANNER_IMAGE_MAX_BYTES = 5 * 1024 * 1024
@@ -1034,6 +1047,11 @@ class BannerPlacement(_Model):
         if self.start_s is not None and self.end_s is not None and self.end_s <= self.start_s:
             raise ValueError("конец показа баннера раньше начала")
         return self
+
+
+# TemplateBody ссылается на BannerPlacement, объявленный ниже.
+for _m in (TemplateBody, PublicationTemplate, TemplateSnapshot):
+    _m.model_rebuild()
 
 
 class ClipEdit(_Model):
