@@ -2382,6 +2382,8 @@ async function viewSettings() {
     <h2>Обновление</h2><div class="card"><div id="upd-card">${updateCard()}</div>
       <div class="row"><button class="btn small" id="upd-check">Проверить обновления</button><span class="spacer"></span>
       <button class="btn small primary" id="upd-open" ${UPDATE && UPDATE.state === "behind" ? "" : "hidden"}>Обновить…</button></div></div>
+    <h2>Отчёт для диагностики</h2><div class="card"><div class="small muted">Собирает zip с версией, настройками и хвостами логов. Токены, ключи, chat id и имя пользователя вырезаются. Никуда не отправляется: файл откроется в папке, а решаешь ты, кому его показать.</div>
+      <div class="row" style="margin-top:10px"><button class="btn small" id="report-btn">Собрать отчёт</button><span class="small muted" id="report-state"></span></div></div>
     <h2>Проверка окружения</h2><div class="card" id="doctor"><span class="muted">Проверяю…</span></div>`);
   const tmdb = document.getElementById("tmdb");
   const tmdbState = (on) => {
@@ -2436,6 +2438,15 @@ async function viewSettings() {
       document.getElementById("upd-open").hidden = !(UPDATE && UPDATE.state === "behind");
     };
     document.getElementById("upd-open").onclick = openUpdate;
+    document.getElementById("report-btn").onclick = async (ev) => {
+      const btn = ev.currentTarget, state = document.getElementById("report-state");
+      btn.disabled = true; state.textContent = "Собираю…";
+      try {
+        const r = await api("/api/report", { method: "POST", body: {} });
+        state.textContent = `Готово: ${r.name} (${fmtBytes(r.size)})`;
+      } catch (e) { state.textContent = ""; fail(e); }
+      btn.disabled = false;
+    };
     const checks = await api("/api/doctor");
     document.getElementById("doctor").innerHTML = `<ul class="checks">${checks.map((c) => `<li><span class="dot ${h(c.status)}"></span><span>${h(c.text)}</span></li>`).join("")}</ul>`;
   } catch (e) {

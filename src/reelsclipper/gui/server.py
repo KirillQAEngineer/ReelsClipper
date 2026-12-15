@@ -35,6 +35,7 @@ from reelsclipper import (
     films,
     metadata_view,
     posts,
+    report_bundle,
     services,
     telegram,
     templates,
@@ -2620,6 +2621,20 @@ def make_app(ctx: GuiContext) -> Bottle:
             except StoreError:
                 raise ApiError(404, "Пост не найден") from None
         return HTTPResponse(status=204)
+
+    # --- отчёт для диагностики (#156) --------------------------------------------------
+
+    @app.post("/api/report")
+    @api
+    def report_create() -> dict[str, Any]:
+        settings = ctx.settings()
+        try:
+            path = report_bundle.build(settings, ctx.now(), None, ctx.update_dir or ctx.workdir)
+        except OSError as exc:
+            raise ApiError(500, f"Отчёт не собран: {exc}") from None
+        with contextlib.suppress(Exception):
+            (ctx.revealer or reveal_file)(path)
+        return {"path": str(path), "name": path.name, "size": path.stat().st_size}
 
     # --- обновление приложения (#153) --------------------------------------------------
 
