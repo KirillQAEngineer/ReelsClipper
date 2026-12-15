@@ -758,6 +758,53 @@ class Story(_Model):
     updated_at: UtcDatetime = Field(default_factory=utcnow)
 
 
+class PostKind(StrEnum):
+    """Что публикуется отдельным постом (B3): карусель или фото-сторис."""
+
+    CAROUSEL = "carousel"
+    PHOTO_STORY = "photo_story"
+
+
+class PostStatus(StrEnum):
+    QUEUED = "queued"
+    UPLOADING = "uploading"
+    PUBLISHING = "publishing"
+    PUBLISHED = "published"
+    FAILED = "failed"
+
+
+class PostItem(_Model):
+    """Пункт поста: фото или видео. ``file`` лежит в папке поста."""
+
+    id: int = Field(ge=1)
+    post_id: int = Field(ge=1)
+    position: int = Field(ge=0)
+    file: str
+    kind: Literal["photo", "video"]
+    duration: float | None = None
+    container_id: str | None = None
+
+
+class Post(_Model):
+    """Строка таблицы ``posts``: карусель или фото-сторис аккаунта (этап 3, B3)."""
+
+    id: int = Field(ge=1)
+    account_id: int | None = Field(default=None, ge=1)
+    kind: PostKind
+    caption: str = ""
+    status: PostStatus = PostStatus.QUEUED
+    slot_at: UtcDatetime
+    container_id: str | None = None
+    media_id: str | None = None
+    permalink: str | None = None
+    attempts: int = Field(default=0, ge=0)
+    error: str | None = None
+    created_at: UtcDatetime = Field(default_factory=utcnow)
+    published_at: UtcDatetime | None = None
+    updated_at: UtcDatetime = Field(default_factory=utcnow)
+    items: list[PostItem] = Field(default_factory=list)
+
+
 class TgStatus(StrEnum):
     """Статус отправки Reel в Telegram; строки нет, если канала у аккаунта не было."""
 

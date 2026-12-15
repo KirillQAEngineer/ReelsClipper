@@ -26,6 +26,9 @@ from reelsclipper.models import (
     JobKind,
     JobMode,
     JobStatus,
+    Post,
+    PostKind,
+    PostStatus,
     Publication,
     PublicationStatus,
     PublicationTemplate,
@@ -207,6 +210,33 @@ CREATE TABLE IF NOT EXISTS media_stats (
     views       INTEGER,
     updated_at  TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS posts (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id   INTEGER REFERENCES ig_accounts(id) ON DELETE CASCADE,
+    kind         TEXT NOT NULL,
+    caption      TEXT NOT NULL DEFAULT '',
+    status       TEXT NOT NULL,
+    slot_at      TEXT NOT NULL,
+    container_id TEXT,
+    media_id     TEXT,
+    permalink    TEXT,
+    attempts     INTEGER NOT NULL DEFAULT 0,
+    error        TEXT,
+    created_at   TEXT NOT NULL,
+    published_at TEXT,
+    updated_at   TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS posts_due ON posts(status, slot_at);
+CREATE TABLE IF NOT EXISTS post_items (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    post_id      INTEGER NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+    position     INTEGER NOT NULL,
+    file         TEXT NOT NULL,
+    kind         TEXT NOT NULL,
+    duration     REAL,
+    container_id TEXT,
+    UNIQUE(post_id, position)
+);
 """
 JOB_COLUMNS_V3 = (
     ("account_key", f"TEXT NOT NULL DEFAULT '{DEFAULT_ACCOUNT}'"),
@@ -229,8 +259,9 @@ PUBLICATION_COLUMNS_V4 = (
 # 9 = спинтакс (#132: выбранные варианты ``spin_picks``),
 # 10 = уведомления владельцу в Telegram (#133: настройки ``owner_prefs``),
 # 11 = здоровье аккаунтов (#134: ``token_checked_at``, ``token_problem`` у аккаунта),
-# 12 = YouTube Shorts (#142: канал у аккаунта ``yt_*``, таблица ``yt_posts``).
-SCHEMA_VERSION = 12
+# 12 = YouTube Shorts (#142: канал у аккаунта ``yt_*``, таблица ``yt_posts``),
+# 13 = карусели и фото-сторис (#154: ``posts``, ``post_items``).
+SCHEMA_VERSION = 13
 INFLIGHT = (
     PublicationStatus.UPLOADING,
     PublicationStatus.PROCESSING,
@@ -261,6 +292,17 @@ _STORY_FIELDS = (
     "media_id",
     "published_at",
     "error",
+)
+_POST_FIELDS = (
+    "caption",
+    "status",
+    "slot_at",
+    "container_id",
+    "media_id",
+    "permalink",
+    "attempts",
+    "error",
+    "published_at",
 )
 _PUB_FIELDS = (
     "slot_at",
@@ -1261,6 +1303,100 @@ class Store:
                 (publication_id, account_id, _dt(due_at), StoryStatus.QUEUED.value, _dt(utcnow())),
             )
         return bool(cur.rowcount)
+
+    # --- карусели и фото-сторис (#154) -----------------------------------------------
+
+    def _post(self, row: sqlite3.Row) -> Post:
+        items = self._conn.execute(
+            "SELECT * FROM post_items WHERE post_id = ? ORDER BY position", (row["id"],)
+        ).fetchall()
+        return Post.model_validate({**dict(row), "items": [dict(i) for i in items]})
+
+    def add_post(
+        self,
+        account_id: int | None,
+        kind: PostKind,
+        caption: str,
+        slot_at: datetime,
+        items: list[tuple[str, str, float | None]],
+    ) -> Post:
+        """Пост с пунктами ``(файл, photo|video, длительность)``; файлы кладёт вызывающий."""
+        now = _dt(utcnow())
+        with self._tx() as c:
+            cur = c.execute(
+                "INSERT INTO posts (account_id, kind, caption, status, slot_at, created_at,"
+                " updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (account_id, kind.value, caption, PostStatus.QUEUED.value, _dt(slot_at), now, now),
+            )
+            post_id = int(cur.lastrowid or 0)
+            c.executemany(
+                "INSERT INTO post_items (post_id, position, file, kind, duration)"
+                " VALUES (?, ?, ?, ?, ?)",
+                [(post_id, i, f, k, d) for i, (f, k, d) in enumerate(items)],
+            )
+        return self.get_post(post_id)
+
+    def get_post(self, post_id: int) -> Post:
+        row = self._row("SELECT * FROM posts WHERE id = ?", post_id)
+        if row is None:
+            raise StoreError(f"Пост {post_id} не найден")
+        return self._post(row)
+
+    def list_posts(
+        self,
+        statuses: tuple[PostStatus, ...] | None = None,
+        account_id: int | None = None,
+    ) -> list[Post]:
+        sql = "SELECT * FROM posts WHERE 1=1"
+        params: list[Any] = []
+        if statuses:
+            sql += f" AND status IN ({','.join('?' * len(statuses))})"
+            params += [s.value for s in statuses]
+        if account_id is not None:
+            sql += " AND account_id = ?"
+            params.append(account_id)
+        rows = self._conn.execute(sql + " ORDER BY slot_at, id", params).fetchall()
+        return [self._post(r) for r in rows]
+
+    def update_post(self, post_id: int, **fields: Any) -> Post:
+        unknown = set(fields) - set(_POST_FIELDS)
+        if unknown:
+            raise StoreError(f"Нельзя менять поля поста: {sorted(unknown)}")
+        names = (*fields, "updated_at")
+        values = [
+            _dt(v) if isinstance(v, datetime) else v.value if hasattr(v, "value") else v
+            for v in (*fields.values(), utcnow())
+        ]
+        with self._tx() as c:
+            c.execute(
+                f"UPDATE posts SET {', '.join(f'{n} = ?' for n in names)} WHERE id = ?",
+                (*values, post_id),
+            )
+        return self.get_post(post_id)
+
+    def set_post_item_container(self, item_id: int, container_id: str | None) -> None:
+        with self._tx() as c:
+            c.execute(
+                "UPDATE post_items SET container_id = ? WHERE id = ?", (container_id, item_id)
+            )
+
+    def clear_post_containers(self, post_id: int) -> None:
+        with self._tx() as c:
+            c.execute("UPDATE post_items SET container_id = NULL WHERE post_id = ?", (post_id,))
+
+    def delete_post(self, post_id: int) -> bool:
+        with self._tx() as c:
+            cur = c.execute("DELETE FROM posts WHERE id = ?", (post_id,))
+        return bool(cur.rowcount)
+
+    def post_slots(self, account_id: int | None, kind: PostKind) -> list[datetime]:
+        """Занятые слоты постов этого вида у аккаунта (не считая упавших)."""
+        rows = self._conn.execute(
+            "SELECT slot_at FROM posts WHERE kind = ? AND status != ?"
+            " AND account_id IS ? ORDER BY slot_at",
+            (kind.value, PostStatus.FAILED.value, account_id),
+        ).fetchall()
+        return [datetime.fromisoformat(r["slot_at"]) for r in rows]
 
     def list_stories(self, statuses: tuple[StoryStatus, ...] | None = None) -> list[Story]:
         if statuses:

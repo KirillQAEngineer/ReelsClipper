@@ -239,6 +239,34 @@ class FakeInstagram:
         self.calls.append(("story_create", cid))
         return cid
 
+    def create_carousel_item_container(self) -> str:
+        self._auth()
+        self._maybe_fail("item_create")
+        cid = f"i{len(self.containers) + 1}"
+        self.containers[cid] = {
+            "kind": "item",
+            "status": "IN_PROGRESS",
+            "uploaded": False,
+            "polls": 0,
+        }
+        self.calls.append(("item_create", cid))
+        return cid
+
+    def create_carousel_container(self, children: list[str], caption: str) -> str:
+        self._auth()
+        self._maybe_fail("carousel_create")
+        cid = f"k{len(self.containers) + 1}"
+        self.containers[cid] = {
+            "kind": "carousel",
+            "children": list(children),
+            "caption": caption,
+            "status": "IN_PROGRESS",
+            "uploaded": True,
+            "polls": 0,
+        }
+        self.calls.append(("carousel_create", cid))
+        return cid
+
     def upload(self, container_id: str, path: Path) -> None:
         self._auth()
         self._maybe_fail("upload")
@@ -265,6 +293,23 @@ class FakeInstagram:
         c = self.containers[container_id]
         if c["status"] != "FINISHED":
             raise AssertionError(f"publish контейнера в статусе {c['status']}")
+        if c.get("kind") == "carousel":
+            self._maybe_fail("carousel_publish")
+            media_id = f"17{len(self.media) + 1:015d}"
+            c["status"] = "PUBLISHED"
+            c["media_id"] = media_id
+            self.media.append(
+                {
+                    "id": media_id,
+                    "caption": c["caption"],
+                    "permalink": f"https://www.instagram.com/p/K{len(self.media) + 1}/",
+                    "timestamp": "2026-12-01T15:00:00+0000",
+                    "children": c["children"],
+                }
+            )
+            self.calls.append(("carousel_publish", container_id))
+            self._maybe_fail("carousel_after_publish")  # пост вышел, ответ потерян
+            return media_id
         if c.get("kind") == "story":
             self._maybe_fail("story_publish")
             c["status"] = "PUBLISHED"

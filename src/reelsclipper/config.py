@@ -100,6 +100,8 @@ class Settings(BaseSettings):
     # Reel) и максимум секунд видео в сторис (лимит API 60; длиннее Reel обрезается).
     story_delay_min: int = Field(default=0, ge=0, le=1440)
     story_max_s: int = Field(default=60, ge=3, le=60)
+    # Карусели (B3): сколько каруселей в день на аккаунт (Reels это не касается).
+    carousels_per_day: int = Field(default=1, ge=1, le=10)
     hashtags: Annotated[list[str], NoDecode] = Field(default_factory=list)
     ig_api_version: str = Field(default="v23.0", pattern=r"^v\d+\.\d+$")
     ig_access_token: SecretStr | None = None

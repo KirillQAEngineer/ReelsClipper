@@ -638,6 +638,83 @@ class FFmpeg:
             encoded.unlink(missing_ok=True)
         return dest
 
+    def fit_media(
+        self,
+        src: Path,
+        dest: Path,
+        *,
+        width: int,
+        height: int,
+        photo_seconds: float | None = None,
+        max_seconds: float | None = None,
+    ) -> Path:
+        """Пункт поста в видео ``width``x``height``: вписан целиком, поля закрашены размытым фоном.
+
+        Фото (``photo_seconds``) становится видео заданной длины с тихой звуковой дорожкой,
+        чтобы Instagram не отклонил ролик. Видео перекодируется, длиннее ``max_seconds``
+        обрезается. Метаданные сброшены (B3).
+        """
+        vf = (
+            f"split[a][b];[a]scale={width}:{height}:force_original_aspect_ratio=increase,"
+            f"crop={width}:{height},boxblur=24:6[bg];"
+            f"[b]scale={width}:{height}:force_original_aspect_ratio=decrease[fg];"
+            "[bg][fg]overlay=(W-w)/2:(H-h)/2,setsar=1,fps=30,format=yuv420p"
+        )
+        cmd = [self.ffmpeg, "-hide_banner", "-nostdin", "-y"]
+        if photo_seconds is not None:
+            cmd += ["-loop", "1", "-framerate", "30", "-t", f"{photo_seconds:.2f}", "-i", str(src)]
+            cmd += [
+                "-f",
+                "lavfi",
+                "-t",
+                f"{photo_seconds:.2f}",
+                "-i",
+                "anullsrc=channel_layout=stereo:sample_rate=48000",
+                "-filter_complex",
+                f"[0:v]{vf}[v]",
+                "-map",
+                "[v]",
+                "-map",
+                "1:a:0",
+            ]
+        else:
+            cmd += ["-i", str(src)]
+            if max_seconds is not None:
+                cmd += ["-t", f"{max_seconds:.2f}"]
+            cmd += ["-filter_complex", f"[0:v:0]{vf}[v]", "-map", "[v]", "-map", "0:a:0?"]
+        cmd += [
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-crf",
+            "21",
+            "-profile:v",
+            "high",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "128k",
+            "-ar",
+            "48000",
+            "-shortest",
+            "-map_metadata",
+            "-1",
+            "-map_chapters",
+            "-1",
+            "-fflags",
+            "+bitexact",
+            "-flags:v",
+            "+bitexact",
+            "-flags:a",
+            "+bitexact",
+            "-movflags",
+            "+faststart",
+            str(dest),
+        ]
+        _run(cmd)
+        return dest
+
     def remux_clean(self, src: Path, dest: Path, *, creation_time: str, uid: str) -> Path:
         """Перепаковка без перекодирования с полным сбросом метаданных (R8)."""
         _run(
