@@ -676,6 +676,14 @@ class IgAccount(_Model):
     yt_privacy: str = "public"
     yt_category: str = "24"
     yt_problem: str | None = None
+    # TikTok (#164): аккаунт TikTok; ``tt_linked_at``: что вышло раньше, в TikTok не идёт.
+    # ``tt_mode``: draft (файл приходит в приложение TikTok) или direct (прямая публикация).
+    tt_open_id: str | None = None
+    tt_display_name: str | None = None
+    tt_linked_at: UtcDatetime | None = None
+    tt_mode: str = "draft"
+    tt_privacy: str = "SELF_ONLY"
+    tt_problem: str | None = None
 
     @model_validator(mode="after")
     def _dates(self) -> IgAccount:
@@ -845,6 +853,31 @@ class YtPost(_Model):
     channel_id: str
     status: YtStatus = YtStatus.PENDING
     video_id: str | None = None
+    sent_at: UtcDatetime | None = None
+    error: str | None = None
+    attempts: int = 0
+    updated_at: UtcDatetime = Field(default_factory=utcnow)
+
+
+class TtStatus(StrEnum):
+    """Статус отправки Reel в TikTok; строки нет, если аккаунта TikTok не было."""
+
+    PENDING = "pending"
+    SENDING = "sending"
+    SENT = "sent"
+    FAILED = "failed"
+    SKIPPED = "skipped"
+
+
+class TtPost(_Model):
+    """Строка таблицы ``tt_posts``: отправка опубликованного Reel в TikTok (#164)."""
+
+    id: int = Field(ge=1)
+    publication_id: int = Field(ge=1)
+    open_id: str
+    mode: str = "draft"
+    status: TtStatus = TtStatus.PENDING
+    publish_id: str | None = None
     sent_at: UtcDatetime | None = None
     error: str | None = None
     attempts: int = 0

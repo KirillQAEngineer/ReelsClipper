@@ -38,6 +38,7 @@ Op = Literal[
     "also",
     "tg_send",
     "yt_send",
+    "tt_send",
     "template",
     "trim",
     "banners",
@@ -45,7 +46,7 @@ Op = Literal[
 ]
 Status = Literal["waiting", "running", "done", "failed", "interrupted"]
 ACTIVE: tuple[Status, ...] = ("waiting", "running")
-LIGHT_OPS: tuple[str, ...] = ("publish_now", "tg_send", "yt_send")
+LIGHT_OPS: tuple[str, ...] = ("publish_now", "tg_send", "yt_send", "tt_send")
 KEEP_DONE = timedelta(days=7)
 EXIT_WAITING = 3
 
@@ -61,6 +62,7 @@ LABELS = {
     "also": "Reel для другого аккаунта",
     "tg_send": "Отправка в Telegram",
     "yt_send": "Отправка на YouTube",
+    "tt_send": "Отправка в TikTok",
     "trim": "Обрезка Reel",
     "banners": "Баннеры Reel",
     "upload": "Свой ролик",
@@ -235,6 +237,9 @@ def cli_args(op: str, args: dict[str, Any], job_id: str | None) -> list[str]:
         return [*out, "--again"] if args.get("again") else out
     if op == "yt_send":
         out = ["yt", "send", str(int(args["pub"]))]
+        return [*out, "--again"] if args.get("again") else out
+    if op == "tt_send":
+        out = ["tt", "send", str(int(args["pub"]))]
         return [*out, "--again"] if args.get("again") else out
     if op == "trim":
         out = ["trim", job_id, str(int(args["clip"]))]

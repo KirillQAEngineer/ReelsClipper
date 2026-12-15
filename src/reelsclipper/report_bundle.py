@@ -51,7 +51,12 @@ def secret_values(settings: Settings, store: Store | None) -> set[str]:
     values: set[str] = set()
     if store is not None:
         for account in store.list_accounts():
-            for value in (account.tg_chat_id, account.yt_channel_id, account.ig_user_id):
+            for value in (
+                account.tg_chat_id,
+                account.yt_channel_id,
+                account.tt_open_id,
+                account.ig_user_id,
+            ):
                 if value:
                     values.add(str(value))
         for key, value in store.prefs().items():
@@ -86,12 +91,13 @@ def _stored_secrets(settings: Settings, store: Store | None) -> set[str]:
             continue
         if isinstance(value, str) and value:
             found.add(value)
-    try:
-        creds = secrets.get_yt_credentials(settings)
-    except Exception:
-        creds = None
-    if creds:
-        found.update(part for part in creds if isinstance(part, str) and part)
+    for get_creds in (secrets.get_yt_credentials, secrets.get_tt_credentials):
+        try:
+            creds = get_creds(settings)
+        except Exception:
+            creds = None
+        if creds:
+            found.update(part for part in creds if isinstance(part, str) and part)
     return found
 
 
@@ -185,6 +191,8 @@ def _accounts_view(store: Store) -> list[dict[str, Any]]:
                 "telegram_linked": bool(a.tg_chat_id),
                 "youtube_linked": bool(a.yt_channel_id),
                 "youtube_problem": a.yt_problem,
+                "tiktok_linked": bool(a.tt_open_id),
+                "tiktok_problem": a.tt_problem,
             }
         )
     return rows

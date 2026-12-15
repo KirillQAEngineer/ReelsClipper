@@ -113,6 +113,11 @@ class Settings(BaseSettings):
     yt_client_id: str | None = None
     yt_client_secret: SecretStr | None = None
     yt_refresh_token: SecretStr | None = None
+    # TikTok (#164): ключи приложения и токен обновления; обычно в keyring.
+    tt_client_key: str | None = None
+    tt_client_secret: SecretStr | None = None
+    tt_refresh_token: SecretStr | None = None
+    tt_port: int = Field(default=8421, ge=1024, le=65535)
     # Пресет x264 при вшивании субтитров: medium по умолчанию, быстрее = крупнее файл.
     reel_preset: Literal["ultrafast", "veryfast", "faster", "fast", "medium", "slow"] = "medium"
 
@@ -185,6 +190,8 @@ class Settings(BaseSettings):
         "tg_bot_token",
         "yt_client_secret",
         "yt_refresh_token",
+        "tt_client_secret",
+        "tt_refresh_token",
         mode="before",
     )
     @classmethod

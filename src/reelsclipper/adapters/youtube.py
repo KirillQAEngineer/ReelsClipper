@@ -100,7 +100,7 @@ def auth_url(client_id: str, redirect_uri: str, challenge: str, state: str) -> s
 class Loopback:
     """Одноразовый сервер на 127.0.0.1: ждёт перенаправление Google с кодом."""
 
-    def __init__(self, state: str, port: int = 0) -> None:
+    def __init__(self, state: str, port: int = 0, who: str = "Google") -> None:
         self._state = state
         self._event = threading.Event()
         self.code: str | None = None
@@ -120,7 +120,7 @@ class Loopback:
                     self.end_headers()
                     return
                 if "error" in query:
-                    outer.error = f"Google отказал: {query['error'][0]}"
+                    outer.error = f"{who} отказал: {query['error'][0]}"
                 else:
                     outer.code = query["code"][0]
                 body = (

@@ -289,3 +289,88 @@ def get_yt_account_token(settings: Settings | None, ig_user_id: str) -> str | No
 def delete_yt_account_token(ig_user_id: str) -> None:
     with contextlib.suppress(Exception):
         _keyring().delete_password(SERVICE, f"{YT_ACCOUNT}:{ig_user_id}")
+
+
+# --- ключи и токен TikTok (#164, спека #162) --------------------------------------------
+
+TT_ACCOUNT = "tiktok"
+
+
+def _tt_env(settings: Settings | None) -> tuple[str, str, str | None]:
+    if settings is None:
+        return "", "", None
+    key = settings.tt_client_key or ""
+    secret = settings.tt_client_secret.get_secret_value() if settings.tt_client_secret else ""
+    token = settings.tt_refresh_token.get_secret_value() if settings.tt_refresh_token else None
+    return key, secret, token or None
+
+
+def set_tt_credentials(client_key: str, client_secret: str) -> bool:
+    """Ключи приложения TikTok одной записью; ``False``, если хранилища нет."""
+    import json
+
+    for value in (client_key, client_secret):
+        remember(value)
+    if not can_store():
+        return False
+    blob = json.dumps({"client_key": client_key, "client_secret": client_secret})
+    try:
+        _keyring().set_password(SERVICE, TT_ACCOUNT, blob)
+    except Exception:
+        return False
+    return True
+
+
+def get_tt_credentials(settings: Settings | None = None) -> tuple[str, str, str | None] | None:
+    """(client_key, client_secret, общий токен из .env) из хранилища, иначе из ``.env``."""
+    import json
+
+    blob = _read(TT_ACCOUNT)
+    if blob:
+        try:
+            data = json.loads(blob)
+            found = (str(data["client_key"]), str(data["client_secret"]), None)
+        except (ValueError, KeyError, TypeError):
+            found = None
+        if found:
+            for value in found:
+                remember(value)
+            return found
+    key, secret, token = _tt_env(settings)
+    if key and secret:
+        for value in (key, secret, token):
+            remember(value)
+        return key, secret, token
+    return None
+
+
+def delete_tt_credentials() -> None:
+    with contextlib.suppress(Exception):
+        _keyring().delete_password(SERVICE, TT_ACCOUNT)
+
+
+def set_tt_account_token(ig_user_id: str, token: str) -> bool:
+    """Токен обновления TikTok одного аккаунта Instagram; ``False``: нет хранилища."""
+    remember(token)
+    if not can_store():
+        return False
+    try:
+        _keyring().set_password(SERVICE, f"{TT_ACCOUNT}:{ig_user_id}", token)
+    except Exception:
+        return False
+    return True
+
+
+def get_tt_account_token(settings: Settings | None, ig_user_id: str) -> str | None:
+    """Токен аккаунта; без своего берётся общий из ``.env``."""
+    token = _read(f"{TT_ACCOUNT}:{ig_user_id}")
+    if not token:
+        found = get_tt_credentials(settings)
+        token = found[2] if found else None
+    remember(token)
+    return token
+
+
+def delete_tt_account_token(ig_user_id: str) -> None:
+    with contextlib.suppress(Exception):
+        _keyring().delete_password(SERVICE, f"{TT_ACCOUNT}:{ig_user_id}")

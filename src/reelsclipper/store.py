@@ -40,6 +40,8 @@ from reelsclipper.models import (
     TemplateBody,
     TgPost,
     TgStatus,
+    TtPost,
+    TtStatus,
     YtPost,
     YtStatus,
     utcnow,
@@ -169,6 +171,18 @@ CREATE TABLE IF NOT EXISTS yt_posts (
     attempts       INTEGER NOT NULL DEFAULT 0,
     updated_at     TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS tt_posts (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    publication_id INTEGER NOT NULL UNIQUE REFERENCES publications(id) ON DELETE CASCADE,
+    open_id        TEXT NOT NULL,
+    mode           TEXT NOT NULL DEFAULT 'draft',
+    status         TEXT NOT NULL,
+    publish_id     TEXT,
+    sent_at        TEXT,
+    error          TEXT,
+    attempts       INTEGER NOT NULL DEFAULT 0,
+    updated_at     TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS templates (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     account_key TEXT NOT NULL,
@@ -260,8 +274,9 @@ PUBLICATION_COLUMNS_V4 = (
 # 10 = уведомления владельцу в Telegram (#133: настройки ``owner_prefs``),
 # 11 = здоровье аккаунтов (#134: ``token_checked_at``, ``token_problem`` у аккаунта),
 # 12 = YouTube Shorts (#142: канал у аккаунта ``yt_*``, таблица ``yt_posts``),
-# 13 = карусели и фото-сторис (#154: ``posts``, ``post_items``).
-SCHEMA_VERSION = 13
+# 13 = карусели и фото-сторис (#154: ``posts``, ``post_items``),
+# 14 = TikTok (#164: аккаунт ``tt_*`` у аккаунта Instagram, таблица ``tt_posts``).
+SCHEMA_VERSION = 14
 INFLIGHT = (
     PublicationStatus.UPLOADING,
     PublicationStatus.PROCESSING,
@@ -282,6 +297,15 @@ ACCOUNT_COLUMNS_V12 = [
     ("yt_category", "TEXT NOT NULL DEFAULT '24'"),
     ("yt_problem", "TEXT"),
 ]
+ACCOUNT_COLUMNS_V14 = [
+    ("tt_open_id", "TEXT"),
+    ("tt_display_name", "TEXT"),
+    ("tt_linked_at", "TEXT"),
+    ("tt_mode", "TEXT NOT NULL DEFAULT 'draft'"),
+    ("tt_privacy", "TEXT NOT NULL DEFAULT 'SELF_ONLY'"),
+    ("tt_problem", "TEXT"),
+]
+_TT_FIELDS = ("status", "publish_id", "sent_at", "error", "attempts", "open_id", "mode")
 _TG_FIELDS = ("status", "message_id", "sent_at", "error", "chat_id")
 _YT_FIELDS = ("status", "video_id", "sent_at", "error", "attempts", "channel_id")
 _STORY_FIELDS = (
@@ -410,7 +434,11 @@ class Store:
             ("publications", PUBLICATION_COLUMNS_V4),
             (
                 "ig_accounts",
-                ACCOUNT_COLUMNS_V7 + ACCOUNT_COLUMNS_V8 + ACCOUNT_COLUMNS_V11 + ACCOUNT_COLUMNS_V12,
+                ACCOUNT_COLUMNS_V7
+                + ACCOUNT_COLUMNS_V8
+                + ACCOUNT_COLUMNS_V11
+                + ACCOUNT_COLUMNS_V12
+                + ACCOUNT_COLUMNS_V14,
             ),
         ):
             have = {r["name"] for r in self._conn.execute(f"PRAGMA table_info({table})")}
@@ -866,6 +894,52 @@ class Store:
         with self._tx() as c:
             c.execute("UPDATE ig_accounts SET yt_problem = ? WHERE id = ?", (problem, account_id))
 
+    def set_account_tiktok(
+        self,
+        account_id: int,
+        open_id: str | None,
+        name: str | None = None,
+        linked_at: datetime | None = None,
+        mode: str = "draft",
+        privacy: str = "SELF_ONLY",
+    ) -> IgAccount:
+        """Привязывает аккаунт TikTok к аккаунту Instagram или (``open_id=None``) снимает."""
+        if self.get_account(account_id) is None:
+            raise AccountNotFound(f"Нет аккаунта {account_id}")
+        with self._tx() as c:
+            c.execute(
+                "UPDATE ig_accounts SET tt_open_id = ?, tt_display_name = ?,"
+                " tt_linked_at = ?, tt_mode = ?, tt_privacy = ?, tt_problem = NULL"
+                " WHERE id = ?",
+                (
+                    open_id,
+                    name if open_id else None,
+                    _dt(linked_at or utcnow()) if open_id else None,
+                    mode,
+                    privacy,
+                    account_id,
+                ),
+            )
+        account = self.get_account(account_id)
+        assert account is not None
+        return account
+
+    def count_tt_sent_since(self, open_id: str, mode: str, since: datetime) -> int:
+        """Сколько Reels ушло в аккаунт TikTok в этом режиме с момента ``since``."""
+        row = self._row(
+            "SELECT COUNT(*) AS n FROM tt_posts WHERE status = 'sent' AND open_id = ?"
+            " AND mode = ? AND sent_at >= ?",
+            open_id,
+            mode,
+            _dt(since),
+        )
+        return int(row["n"]) if row is not None else 0
+
+    def set_tt_problem(self, account_id: int, problem: str | None) -> None:
+        """Причина, по которой TikTok аккаунта на паузе (``None`` = всё в порядке)."""
+        with self._tx() as c:
+            c.execute("UPDATE ig_accounts SET tt_problem = ? WHERE id = ?", (problem, account_id))
+
     def set_stories_enabled(self, account_id: int, enabled: bool) -> IgAccount:
         """Включатель автосторис аккаунта (#116); вход заново его не сбрасывает."""
         if self.get_account(account_id) is None:
@@ -1287,6 +1361,56 @@ class Store:
         if row is None:
             raise StoreError(f"Отправка на YouTube не найдена: {post_id}")
         return self._yt_post(row)
+
+    # --- TikTok (#164) ----------------------------------------------------------------
+
+    @staticmethod
+    def _tt_post(row: sqlite3.Row) -> TtPost:
+        return TtPost.model_validate(dict(row))
+
+    def add_tt_post(self, publication_id: int, open_id: str, mode: str) -> bool:
+        """Отправка Reel в TikTok; повторный вызов ничего не делает (одна на Reel)."""
+        with self._tx() as c:
+            cur = c.execute(
+                "INSERT OR IGNORE INTO tt_posts (publication_id, open_id, mode, status, updated_at)"
+                " VALUES (?, ?, ?, ?, ?)",
+                (publication_id, open_id, mode, TtStatus.PENDING.value, _dt(utcnow())),
+            )
+        return bool(cur.rowcount)
+
+    def get_tt_post(self, publication_id: int) -> TtPost | None:
+        row = self._row("SELECT * FROM tt_posts WHERE publication_id = ?", publication_id)
+        return self._tt_post(row) if row else None
+
+    def list_tt_posts(self, statuses: tuple[TtStatus, ...] | None = None) -> list[TtPost]:
+        if statuses:
+            marks = ",".join("?" * len(statuses))
+            rows = self._conn.execute(
+                f"SELECT * FROM tt_posts WHERE status IN ({marks}) ORDER BY id",
+                [s.value for s in statuses],
+            ).fetchall()
+        else:
+            rows = self._conn.execute("SELECT * FROM tt_posts ORDER BY id").fetchall()
+        return [self._tt_post(r) for r in rows]
+
+    def update_tt_post(self, post_id: int, **fields: Any) -> TtPost:
+        unknown = set(fields) - set(_TT_FIELDS)
+        if unknown:
+            raise StoreError(f"Нельзя менять поля отправки в TikTok: {sorted(unknown)}")
+        if isinstance(fields.get("error"), str):
+            fields["error"] = mask(fields["error"])
+        names = (*fields, "updated_at")
+        values = [
+            _dt(v) if isinstance(v, datetime) else v.value if hasattr(v, "value") else v
+            for v in (*fields.values(), utcnow())
+        ]
+        sets = ", ".join(f"{f}=?" for f in names)
+        with self._tx() as c:
+            c.execute(f"UPDATE tt_posts SET {sets} WHERE id=?", (*values, post_id))
+        row = self._row("SELECT * FROM tt_posts WHERE id = ?", post_id)
+        if row is None:
+            raise StoreError(f"Отправка в TikTok не найдена: {post_id}")
+        return self._tt_post(row)
 
     # --- автосторис (#116) ------------------------------------------------------------
 

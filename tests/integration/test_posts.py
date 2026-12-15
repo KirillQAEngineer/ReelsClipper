@@ -263,7 +263,7 @@ def test_schema_upgrade_from_v12_keeps_data(settings: Settings) -> None:
         )
     with Store(settings.db_path) as store:
         assert store.list_posts() == []
-        assert store._conn.execute("PRAGMA user_version").fetchone()[0] == 13
+        assert store._conn.execute("PRAGMA user_version").fetchone()[0] == 14
 
 
 def test_exhausted_publish_retries_still_detect_published_post(env: Env) -> None:
