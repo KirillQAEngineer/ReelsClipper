@@ -68,6 +68,15 @@ uv run reelsclipper doctor   # проверка ffmpeg, Ollama, моделей, 
 uv run reelsclipper run "https://youtu.be/..."
 ```
 
+Установка на Windows (этап 3, A6): в PowerShell из папки проекта
+`powershell -ExecutionPolicy Bypass -File scripts\install.ps1`. Скрипт ставит uv и ffmpeg через
+winget (если их нет), делает `uv sync`, кладёт ярлык ReelsClipper в меню «Пуск»
+(`reelsclipper app install`, запуск `pythonw -m reelsclipper gui`, лог в
+`%LOCALAPPDATA%\ReelsClipper\Logs\app.log`) и ставит автозапуск публикатора в Планировщик
+заданий (`reelsclipper scheduler install`). Флаги `-NoApp`, `-NoScheduler`. Повторный запуск
+безопасен. Нужен git (Git for Windows), чтобы окно обновлялось кнопкой. Готового .exe нет
+(без подписи его блокирует SmartScreen). Снять ярлык: `reelsclipper app uninstall`.
+
 Приложение для Mac (фича 003): `uv run reelsclipper app install` кладёт `ReelsClipper.app`
 в `~/Applications` (запускается из Launchpad или Dock). В окне пять разделов: «Задачи»
 (вставить ссылку, «Нарезать», этапы с оценкой времени, клипы с плеером, выбор моментов,
@@ -368,7 +377,7 @@ GLOSSARY.md         глоссарий терминов проекта
 pyproject.toml, uv.lock           пакет reelsclipper и зависимости
 .env.example        все настройки REELSCLIPPER_* с комментариями
 src/reelsclipper/   код приложения (см. docs/architecture.md); gui/ окно (фича 003)
-scripts/            иконка и лого (make_icon.py: icon.png, .icns для macOS, .ico для Windows), замер нагрузки окна, деление тестов на шарды CI
+scripts/            иконка и лого (make_icon.py: icon.png, .icns для macOS, .ico для Windows), install.ps1 (установка на Windows), замер нагрузки окна, деление тестов на шарды CI
 tests/              unit, contract, integration; фикстуры ffmpeg и фейки
 docs/               архитектура, взаимодействие, CI/CD (ci.md)
 docs/constitution.md   конституция проекта (3.0.0)

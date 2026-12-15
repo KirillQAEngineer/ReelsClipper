@@ -279,6 +279,7 @@ tests/
 scripts/
   make_icon.py    [003] генерация иконки и лого во всех форматах (uv run --with pillow)
   measure_idle.py [003] CPU и память окна в простое (uv run --with psutil)
+  install.ps1     [006] установка на Windows: uv, ffmpeg (winget), uv sync, ярлык, планировщик
 ```
 
 `core/` не знает о внешних инструментах, `adapters/` прячут их за узкими интерфейсами,
@@ -450,7 +451,7 @@ add --account` его перекрывает. Ёмкость слота: оди�
 | `reelsclipper schedule show [--days 14] [--json]` / `schedule set "пн,ср 18:00" "1,15 12:00"` | слоты расписания, пояс ПК и ближайшие даты; замена слотов с перестройкой плана (фича 005) |
 | `reelsclipper queue at <№> "ДД.ММ.ГГГГ ЧЧ:ММ"` / `queue at <№> --slot` | точное время публикации (не сдвигается вместе со слотами, «точно» в плане) / вернуть в слоты |
 | `reelsclipper gui [--browser] [--demo] [--port N]` | открыть окно; `--browser` в браузере, `--demo` на демо-данных |
-| `reelsclipper app install` / `app uninstall` | поставить или убрать ReelsClipper.app в ~/Applications (macOS) |
+| `reelsclipper app install` / `app uninstall` | поставить или убрать ReelsClipper.app в ~/Applications (macOS) или ярлык ReelsClipper в меню «Пуск» (Windows, `gui/bundle.py`, `scripts/install.ps1`) |
 
 Настройки через переменные `REELSCLIPPER_*` или `.env` (папка задач, модели Whisper и
 Ollama, уведомления). Ollama принимается только по локальному адресу.
