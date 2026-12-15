@@ -107,7 +107,10 @@ src/reelsclipper/
   uploads.py      [005] свой ролик (US5): приём файла потоком в data_dir/uploads/<id>.video,
                       проверка ffprobe до обработки (видео, 3 с – 15 мин, ≤ 4 ГБ), задача
                       kind=upload (файл -> source/upload.video, галочки и способ публикации в
-                      source/upload.json), очистка загрузок старше суток
+                      source/upload.json), очистка загрузок старше суток;
+                      [#135] add_folder: пакет из папки, по задаче на видеофайл, пропуск с причиной
+                      (CLI `queue add-folder`; в окне то же делает JS по одному файлу через
+                      POST /api/uploads и POST /api/jobs/upload)
   banners.py      [005] библиотека баннеров: PNG в data_dir/banners/<sha256>.png, текстовые
                       плашки, удаление файла только без ссылок из библиотеки и правок задач
   films.py        [004] фильм задачи: запрос из названия ролика, поиск и подтверждение в TMDB

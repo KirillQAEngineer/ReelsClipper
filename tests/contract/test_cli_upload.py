@@ -79,3 +79,37 @@ def test_upload_argument_errors(
     assert r.exit_code == 2 and "Укажи файл" in r.stderr
     r = runner.invoke(app, ["upload", str(video.path), "--at", "когда-нибудь"])
     assert r.exit_code == 2 and "Не понял время" in r.stderr
+
+
+def test_add_folder_makes_one_job_per_video(
+    cli_env: dict[str, str],
+    use_adapters: Callable[[Adapters], None],
+    runner: CliRunner,
+    video_factory: Callable[..., SyntheticVideo],
+    tmp_path: Path,
+) -> None:
+    import shutil
+
+    video = video_factory(width=320, height=180, duration_s=5.0)
+    use_adapters(make_adapters(video))
+    folder = tmp_path / "pack"
+    folder.mkdir()
+    other = video_factory(width=320, height=180, duration_s=6.0)
+    shutil.copy(video.path, folder / "one.mp4")
+    shutil.copy(other.path, folder / "two.mp4")
+    (folder / "notes.txt").write_text("не видео\n" * 20, encoding="utf-8")
+    result = runner.invoke(app, ["queue", "add-folder", str(folder)])
+    assert result.exit_code == 0, result.output
+    assert "Пропущен notes.txt: Это не видео" in result.stdout
+    assert "Задач создано: 2, пропущено: 1." in result.stdout
+    with Store(load_settings().db_path) as store:
+        jobs = store.list_jobs()
+        assert len(jobs) == 2 and all(j.kind == JobKind.UPLOAD for j in jobs)
+        for job in jobs:
+            (pub,) = store.job_publications(job.id)
+            assert pub.status == PublicationStatus.QUEUED
+    again = runner.invoke(app, ["queue", "add-folder", str(folder)])
+    assert again.exit_code == 0 and "Дубль" in again.stdout  # тот же пакет второй раз
+    assert "Задач создано: 0" in again.stdout
+    missing = runner.invoke(app, ["queue", "add-folder", str(tmp_path / "nope")])
+    assert missing.exit_code == 2

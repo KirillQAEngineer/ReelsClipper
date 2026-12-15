@@ -190,3 +190,105 @@ def test_failed_move_returns_file(
 def test_exactly_fifteen_minutes_limit(settings: Settings, tmp_path: Path) -> None:
     msg = _reject(settings, FakeProbe(StreamInfo(1080, 1920, 30, 900.3, True)), _file(tmp_path))
     assert "длиннее 15 мин" in msg
+
+
+# --- пакет из папки (#135) ----------------------------------------------------------------
+
+
+def test_add_folder_batch(settings: Settings, tmp_path: Path) -> None:
+    from reelsclipper.store import Store
+
+    folder = tmp_path / "pack"
+    folder.mkdir()
+    (folder / "a.mp4").write_bytes(b"\0" * 100)
+    (folder / "b.mov").write_bytes(b"\0" * 120)
+    (folder / "notes.txt").write_text("текст")
+    (folder / ".hidden.mp4").write_bytes(b"\0" * 10)
+    (folder / "sub").mkdir()
+    (folder / "bad.mkv").write_bytes(b"\0" * 50)
+    good = FakeProbe(StreamInfo(1080, 1920, 30, 20.0, True))
+
+    class Picky(FakeProbe):
+        def stream_info(self, path: Path) -> StreamInfo:
+            if path.name.startswith("bad") or path.stat().st_size == 50:
+                raise FFmpegError("нет видеопотока")
+            return good.info  # type: ignore[return-value]
+
+    with Store(settings.db_path) as store:
+        items = uploads.add_folder(store, settings, Picky(None), folder, publish="queue")
+        by_name = {i.name: i for i in items}
+        assert sorted(by_name) == ["a.mp4", "b.mov", "bad.mkv", "notes.txt"]
+        assert by_name["a.mp4"].job_id and by_name["b.mov"].job_id
+        assert by_name["notes.txt"].reason == "Это не видео"
+        assert by_name["bad.mkv"].reason and "видео" in by_name["bad.mkv"].reason
+        job = store.get_job(by_name["a.mp4"].job_id or "")
+        opts = uploads.load_options(job)
+        assert opts is not None and opts.publish == "queue"
+
+
+def test_add_folder_missing_folder(settings: Settings, tmp_path: Path) -> None:
+    from reelsclipper.store import Store
+
+    with Store(settings.db_path) as store, pytest.raises(uploads.UploadError):
+        uploads.add_folder(store, settings, FakeProbe(None), tmp_path / "nope")
+
+
+def test_add_folder_skips_duplicates_and_cleans_up(settings: Settings, tmp_path: Path) -> None:
+    from reelsclipper.store import Store
+
+    folder = tmp_path / "pack"
+    folder.mkdir()
+    (folder / "a.mp4").write_bytes(b"A" * 100)
+    (folder / "copy.mp4").write_bytes(b"A" * 100)  # тот же файл под другим именем
+    (folder / "b.mp4").write_bytes(b"B" * 100)
+    ok = FakeProbe(StreamInfo(1080, 1920, 30, 20.0, True))
+    with Store(settings.db_path) as store:
+        first = uploads.add_folder(store, settings, ok, folder)
+        made = {i.name: i for i in first}
+        assert made["a.mp4"].job_id and made["b.mp4"].job_id
+        assert made["copy.mp4"].reason and "Дубль" in made["copy.mp4"].reason
+        again = uploads.add_folder(store, settings, ok, folder)  # повторный запуск
+        assert all(i.job_id is None and "Дубль" in (i.reason or "") for i in again)
+        assert len(store.list_jobs()) == 2
+    left = list(uploads.uploads_dir(settings).glob("*"))
+    assert not [p for p in left if p.suffix in (".video", ".part")]
+
+
+def test_add_folder_unknown_account_and_empty(settings: Settings, tmp_path: Path) -> None:
+    from reelsclipper.store import Store
+
+    folder = tmp_path / "pack"
+    folder.mkdir()
+    ok = FakeProbe(StreamInfo(1080, 1920, 30, 20.0, True))
+    with Store(settings.db_path) as store:
+        assert uploads.add_folder(store, settings, ok, folder) == []
+        (folder / "a.mp4").write_bytes(b"A" * 10)
+        with pytest.raises(uploads.UploadError, match="Нет аккаунта"):
+            uploads.add_folder(store, settings, ok, folder, account_id=99)
+        assert not list(uploads.uploads_dir(settings).glob("*.video"))
+
+
+def test_add_folder_limit_and_unreadable(
+    settings: Settings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from reelsclipper.store import Store
+
+    monkeypatch.setattr(uploads, "FOLDER_MAX", 2)
+    folder = tmp_path / "pack"
+    folder.mkdir()
+    for n in range(3):
+        (folder / f"v{n}.mp4").write_bytes(bytes([n + 1]) * 100)
+    ok = FakeProbe(StreamInfo(1080, 1920, 30, 20.0, True))
+    real = uploads.receive_file
+
+    def flaky(settings: Settings, ffmpeg: Any, path: Path) -> Any:
+        if path.name == "v0.mp4":
+            raise OSError("диск полон")
+        return real(settings, ffmpeg, path)
+
+    monkeypatch.setattr(uploads, "receive_file", flaky)
+    with Store(settings.db_path) as store:
+        items = {i.name: i for i in uploads.add_folder(store, settings, ok, folder)}
+    assert "диск полон" in (items["v0.mp4"].reason or "")
+    assert items["v1.mp4"].job_id
+    assert "Больше 2" in (items["v2.mp4"].reason or "")
