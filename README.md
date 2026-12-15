@@ -307,7 +307,12 @@ TikTok привязывается к аккаунту Instagram (один к о�
 локально по отправленным за 24 часа; TikTok считает неопубликованные, его отказ обработан. Настройка один раз: на
 developers.tiktok.com создай приложение, добавь продукты Login Kit и Content Posting API, внеси
 redirect URI `http://127.0.0.1:8421/callback/` и scope `user.info.basic`, `video.upload`,
-`video.publish`. В панели здоровья строка TikTok, в очереди и `report.md` отметка «TikTok: …».
+`video.publish`. Команды: `reelsclipper tt login [@аккаунт] [--mode draft|direct] [--privacy …]` (ключи приложения
+вводятся скрытым вводом при первом входе, `--keys` вводит заново, `--remove` удаляет), `tt status`,
+`tt test [@аккаунт]`, `tt mode draft|direct [@аккаунт]` (при смене режима повтори `tt login --mode`,
+у каждого режима свой scope), `tt privacy SELF_ONLY|MUTUAL_FOLLOW_FRIENDS|FOLLOWER_OF_CREATOR|
+PUBLIC_TO_EVERYONE [@аккаунт]`, `tt unlink [@аккаунт]`, `tt send ПУБЛИКАЦИЯ [--again]`.
+В панели здоровья строка TikTok, в очереди и `report.md` отметка «TikTok: …».
 
 Аналитика (#115): раздел «Аналитика», сверху переключатель аккаунта. Каналы, за которыми
 следишь, вводятся вручную (@имя): список подписок Instagram через API не отдаёт. Для каждого

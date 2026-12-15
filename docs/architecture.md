@@ -168,6 +168,9 @@ src/reelsclipper/
   tiktok.py       [#164] make_client(settings, account) (ключи приложения `tiktok` + токен аккаунта
                       `tiktok:<ig_user_id>`; новый токен обновления сразу в keyring), unlink,
                       set_mode (draft/direct, приватность), prepare_send (очередь для `tt send`)
+                  cli.py [#165]: группа `tt` (login/status/test/mode/privacy/unlink/send); login: ключи
+                      приложения скрытым вводом, браузер, профиль, запись в Связку ключей; send идёт
+                      под замком публикации, как `yt send`
   health.py       [#134] здоровье аккаунта из базы: токен (ok/warn/bad), публикации за 24 ч из 50,
                       последняя ошибка и успех, очередь; due_for_check: раз в сутки публикатор
                       проверяет токен (Publisher._probe_token); поле health в accounts.view;
