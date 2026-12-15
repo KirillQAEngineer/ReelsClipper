@@ -845,6 +845,10 @@ tt_app = typer.Typer(help="Публикация Reels в TikTok.", no_args_is_he
 app.add_typer(tt_app, name="tt")
 hashtags_app = typer.Typer(help="Хештеги: рейтинг из каналов и поиск.", no_args_is_help=True)
 app.add_typer(hashtags_app, name="hashtags")
+dm_app = typer.Typer(help="Автоответ в Директе (Instagram Messaging API).", no_args_is_help=True)
+app.add_typer(dm_app, name="dm")
+chat_app = typer.Typer(help="Чат-помощник на локальной модели.", no_args_is_help=True)
+app.add_typer(chat_app, name="chat")
 app.add_typer(queue_app, name="queue")
 
 
@@ -3324,3 +3328,198 @@ def hashtags_search(
         typer.echo("Рядом: " + " ".join(f"#{n['tag']}" for n in found["near"]))
     q = found["quota"]
     typer.echo(f"Лимит Instagram: {q['used']} из {q['total']} хештегов за 7 дней")
+
+
+# --- автоответ в Директе (#173) -------------------------------------------------------
+
+
+def _dm_account(settings: Settings, ref: str | None) -> IgAccount:
+    account = _account_ref(settings, ref)
+    if account is None or account.id is None:
+        _fail("Аккаунтов нет: reelsclipper ig login", EXIT_ARGS)
+    return account
+
+
+@dm_app.command("status")
+def dm_status(
+    ref: str | None = typer.Argument(None, metavar="[@аккаунт|id]", help="Без него основной."),
+) -> None:
+    """Включён ли автоответ, правила, последние ответы."""
+    from reelsclipper import dm
+
+    settings = _settings()
+    account = _dm_account(settings, ref)
+    with Store(settings.db_path) as store:
+        st = dm.status(store, int(account.id or 0), _now())
+    typer.echo(f"@{account.username}: автоответ {'включён' if st['enabled'] else 'выключен'}")
+    typer.echo(f"Пометка об автоответе: {st['disclosure'] or 'выключена'}")
+    if st["problem"]:
+        typer.echo(f"Проблема: {st['problem']}")
+    for r in st["rules"]:
+        words = ", ".join(r["keywords"]) or "по умолчанию"
+        mark = " [позвать человека]" if r["human"] else ""
+        typer.echo(f"{r['id']}. {words}{mark}: {r['reply']}")
+    if not st["rules"]:
+        typer.echo("Правил нет: reelsclipper dm add --words цена --reply ...")
+    for m in st["recent"][:5]:
+        typer.echo(f"  {m['replied_at'][:16]} {m['status']} {(m['text'] or '')[:60]}")
+
+
+@dm_app.command("add")
+def dm_add(
+    reply: str = typer.Option(..., "--reply", help="Текст ответа (можно {а|б})."),
+    words: str = typer.Option(
+        "", "--words", help="Слова через запятую; без них ответ по умолчанию."
+    ),
+    human: bool = typer.Option(
+        False, "--human", help="Позвать человека: ещё и уведомить владельца."
+    ),
+    ref: str | None = typer.Option(None, "--account", metavar="@аккаунт|id"),
+) -> None:
+    """Добавляет правило автоответа."""
+    from reelsclipper import dm
+
+    settings = _settings()
+    account = _dm_account(settings, ref)
+    with Store(settings.db_path) as store:
+        try:
+            rule = dm.add_rule(store, int(account.id or 0), words, reply, human)
+        except ServiceError as exc:
+            _fail(exc.message, exc.code)
+    typer.echo(f"Правило {rule['id']} добавлено")
+
+
+@dm_app.command("remove")
+def dm_remove(
+    rule_id: int = typer.Argument(..., metavar="НОМЕР"),
+    ref: str | None = typer.Option(None, "--account", metavar="@аккаунт|id"),
+) -> None:
+    """Удаляет правило."""
+    from reelsclipper import dm
+
+    settings = _settings()
+    account = _dm_account(settings, ref)
+    with Store(settings.db_path) as store:
+        try:
+            dm.remove_rule(store, int(account.id or 0), rule_id)
+        except ServiceError as exc:
+            _fail(exc.message, exc.code)
+    typer.echo("Правило удалено")
+
+
+def _dm_switch(ref: str | None, on: bool) -> None:
+    from reelsclipper import dm
+
+    settings = _settings()
+    account = _dm_account(settings, ref)
+    with Store(settings.db_path) as store:
+        dm.set_enabled(store, int(account.id or 0), on, _now())
+    typer.echo(f"@{account.username}: автоответ {'включён' if on else 'выключен'}")
+    if on:
+        typer.echo("Отвечаю только на сообщения, пришедшие после включения.")
+
+
+@dm_app.command("on")
+def dm_on(
+    ref: str | None = typer.Argument(None, metavar="[@аккаунт|id]", help="Без него основной."),
+) -> None:
+    """Включает автоответ (по умолчанию выключен)."""
+    _dm_switch(ref, True)
+
+
+@dm_app.command("off")
+def dm_off(
+    ref: str | None = typer.Argument(None, metavar="[@аккаунт|id]", help="Без него основной."),
+) -> None:
+    """Выключает автоответ."""
+    _dm_switch(ref, False)
+
+
+@dm_app.command("disclosure")
+def dm_disclosure(
+    text: str | None = typer.Option(None, "--text", help="Своя пометка об автоответе."),
+    off: bool = typer.Option(False, "--off", help="Убрать пометку."),
+    default: bool = typer.Option(False, "--default", help="Вернуть «Это автоответ.»."),
+) -> None:
+    """Пометка об автоответе в конце сообщения (требование Meta, по умолчанию включена)."""
+    from reelsclipper import dm
+
+    settings = _settings()
+    with Store(settings.db_path) as store:
+        if off:
+            dm.set_disclosure(store, "")
+        elif default:
+            dm.set_disclosure(store, None)
+        elif text is not None:
+            dm.set_disclosure(store, text)
+        typer.echo(f"Пометка: {dm.disclosure(store) or 'выключена'}")
+
+
+@dm_app.command("check")
+def dm_check(
+    ref: str | None = typer.Argument(None, metavar="[@аккаунт|id]", help="Без него основной."),
+) -> None:
+    """Один проход по Директу сейчас (иначе раз в 5 минут в планировщике)."""
+    from reelsclipper import dm
+
+    settings = _settings()
+    account = _dm_account(settings, ref)
+    with Store(settings.db_path) as store:
+        try:
+            res = dm.check_now(store, settings, make_instagram, int(account.id or 0), _now())
+        except ServiceError as exc:
+            _fail(exc.message, exc.code)
+    if res.problem:
+        _fail(res.problem, EXIT_PUBLISH)
+    typer.echo(
+        f"Переписок {res.checked}, отвечено {res.replied}, позвали человека {res.human}, "
+        f"не отправилось {res.failed}"
+    )
+    for note in res.notes:
+        typer.echo(f"Внимание: {note}")
+
+
+# --- чат-помощник (#174) --------------------------------------------------------------
+
+
+@chat_app.command("ask")
+def chat_ask(
+    text: str = typer.Option(..., "--text", help="Вопрос помощнику."),
+) -> None:
+    """Вопрос локальной модели; ответ печатается и сохраняется в истории."""
+    from reelsclipper import chat
+
+    settings = _settings()
+    with Store(settings.db_path) as store:
+        try:
+            typer.echo(chat.ask(store, settings, text, _now()))
+        except ServiceError as exc:
+            _fail(exc.message, exc.code)
+
+
+@chat_app.command("history")
+def chat_history() -> None:
+    """Последние сообщения чата."""
+    from reelsclipper import chat
+
+    settings = _settings()
+    if not settings.db_path.exists():
+        typer.echo("Истории нет")
+        return
+    with Store(settings.db_path) as store:
+        rows = chat.history(store, 20)
+    for m in rows:
+        typer.echo(f"{'Ты' if m['role'] == 'user' else 'Помощник'}: {m['text']}")
+    if not rows:
+        typer.echo("Истории нет")
+
+
+@chat_app.command("clear")
+def chat_clear() -> None:
+    """Очищает историю чата."""
+    from reelsclipper import chat
+
+    settings = _settings()
+    with Store(settings.db_path) as store:
+        chat.clear(store)
+    typer.echo("История очищена")

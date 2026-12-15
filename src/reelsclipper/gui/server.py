@@ -31,6 +31,8 @@ from reelsclipper import (
     account_detail,
     accounts,
     analytics,
+    chat,
+    dm,
     envfile,
     films,
     hashtags,
@@ -2692,6 +2694,145 @@ def make_app(ctx: GuiContext) -> Bottle:
                 )
             except AccountNotFound:
                 raise ApiError(404, "Аккаунт не найден", "account_id") from None
+
+    @app.get("/api/chat")
+    @api
+    def chat_state() -> dict[str, Any]:
+        """Чат-помощник (#174): история, ожидающий вопрос и ошибка последнего ответа."""
+        settings = ctx.settings()
+        messages: list[dict[str, Any]] = []
+        if settings.db_path.exists():
+            with store() as s:
+                messages = chat.history(s)
+        runs = [r for r in worker.list_runs(settings.data_dir) if r.op == "chat"]
+        latest = max(runs, key=lambda r: r.created_at, default=None)
+        pending: dict[str, Any] | None = None
+        error: str | None = None
+        if latest is not None and latest.status in worker.ACTIVE and worker.pid_alive(latest.pid):
+            pending = {
+                "question": str(latest.args.get("question") or ""),
+                # «waiting»: идёт нарезка или другая тяжёлая работа, вопрос ждёт своей очереди.
+                "waiting": latest.status == "waiting",
+            }
+        elif latest is not None and latest.status == "failed":
+            last_at = messages[-1]["created_at"] if messages else ""
+            if latest.created_at.isoformat() > last_at:
+                error = latest.message or "Ответ не получен"
+        return {
+            "messages": messages,
+            "pending": pending,
+            "error": error,
+            "model": settings.llm_model,
+        }
+
+    @app.post("/api/chat")
+    @api
+    def chat_ask() -> dict[str, Any]:
+        settings = ctx.settings()
+        question = str(body().get("question") or "").strip()
+        if not question:
+            raise ApiError(422, "Напиши вопрос", "question")
+        if len(question) > chat.MAX_QUESTION:
+            raise ApiError(422, f"Вопрос не длиннее {chat.MAX_QUESTION} знаков", "question")
+        if not settings.llm_model:
+            raise ApiError(409, "Локальная модель выключена: задай REELSCLIPPER_LLM_MODEL")
+        if worker.find_active(settings.data_dir, "chat") is not None:
+            raise ApiError(409, "Предыдущий вопрос ещё обрабатывается")
+        response.status = 202
+        return spawn("chat", {"question": question})
+
+    @app.delete("/api/chat")
+    @api
+    def chat_clear() -> Any:
+        settings = ctx.settings()
+        if worker.find_active(settings.data_dir, "chat") is not None:
+            raise ApiError(409, "Дождись ответа на текущий вопрос")
+        if settings.db_path.exists():
+            with store() as s:
+                chat.clear(s)
+        response.status = 204
+        return None
+
+    @app.get("/api/dm")
+    @api
+    def dm_state() -> dict[str, Any]:
+        """Автоответ в Директе (#173): аккаунты, правила, последние ответы."""
+        settings = ctx.settings()
+        if not settings.db_path.exists():
+            return {"accounts": [], "disclosure": dm.DISCLOSURE}
+        with store() as s:
+            return {
+                "disclosure": dm.disclosure(s),
+                "default_disclosure": dm.DISCLOSURE,
+                "accounts": [
+                    {"id": a.id, "username": a.username, **dm.status(s, int(a.id or 0), ctx.now())}
+                    for a in s.list_accounts()
+                ],
+            }
+
+    @app.post("/api/ig/<aid:int>/dm")
+    @api
+    def dm_toggle(aid: int) -> dict[str, Any]:
+        on = body().get("enabled")
+        if not isinstance(on, bool):
+            raise ApiError(400, "enabled: true или false", "enabled")
+        with store() as s:
+            try:
+                dm.set_enabled(s, aid, on, ctx.now())
+            except AccountNotFound:
+                raise ApiError(404, "Аккаунт не найден") from None
+            return dm.status(s, aid, ctx.now())
+
+    @app.post("/api/ig/<aid:int>/dm/rules")
+    @api
+    def dm_rule_add(aid: int) -> dict[str, Any]:
+        data = body()
+        with store() as s:
+            try:
+                return dm.add_rule(
+                    s,
+                    aid,
+                    str(data.get("keywords") or ""),
+                    str(data.get("reply") or ""),
+                    data.get("human") is True,
+                )
+            except AccountNotFound:
+                raise ApiError(404, "Аккаунт не найден") from None
+
+    @app.delete("/api/ig/<aid:int>/dm/rules/<rid:int>")
+    @api
+    def dm_rule_remove(aid: int, rid: int) -> Any:
+        with store() as s:
+            dm.remove_rule(s, aid, rid)
+        response.status = 204
+        return None
+
+    @app.put("/api/dm/disclosure")
+    @api
+    def dm_disclosure() -> dict[str, Any]:
+        text = body().get("text")
+        if text is not None and not isinstance(text, str):
+            raise ApiError(400, "text: строка или null", "text")
+        with store() as s:
+            dm.set_disclosure(s, text)
+            return {"disclosure": dm.disclosure(s)}
+
+    @app.post("/api/ig/<aid:int>/dm/check")
+    @api
+    def dm_check(aid: int) -> dict[str, Any]:
+        with store() as s:
+            try:
+                res = dm.check_now(s, ctx.settings(), ctx.client_factory, aid, ctx.now())
+            except AccountNotFound:
+                raise ApiError(404, "Аккаунт не найден") from None
+            return {
+                "checked": res.checked,
+                "replied": res.replied,
+                "human": res.human,
+                "failed": res.failed,
+                "problem": res.problem,
+                "notes": res.notes,
+            }
 
     @app.get("/api/ig/<aid:int>/detail")
     @api

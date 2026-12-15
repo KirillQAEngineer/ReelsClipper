@@ -178,6 +178,31 @@ CREATE TABLE IF NOT EXISTS hashtag_queries (
     queried_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS hashtag_queries_acc ON hashtag_queries(account_id, queried_at);
+CREATE TABLE IF NOT EXISTS dm_rules (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id INTEGER NOT NULL REFERENCES ig_accounts(id) ON DELETE CASCADE,
+    keywords   TEXT NOT NULL,
+    reply      TEXT NOT NULL,
+    human      INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS dm_replies (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id INTEGER NOT NULL REFERENCES ig_accounts(id) ON DELETE CASCADE,
+    message_id TEXT NOT NULL,
+    sender_id  TEXT NOT NULL,
+    rule_id    INTEGER,
+    status     TEXT NOT NULL,
+    text       TEXT,
+    error      TEXT,
+    replied_at TEXT NOT NULL,
+    UNIQUE (account_id, message_id)
+);
+CREATE TABLE IF NOT EXISTS chat_messages (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    role       TEXT NOT NULL,
+    text       TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS tt_posts (
     id             INTEGER PRIMARY KEY AUTOINCREMENT,
     publication_id INTEGER NOT NULL UNIQUE REFERENCES publications(id) ON DELETE CASCADE,
@@ -283,8 +308,10 @@ PUBLICATION_COLUMNS_V4 = (
 # 12 = YouTube Shorts (#142: канал у аккаунта ``yt_*``, таблица ``yt_posts``),
 # 13 = карусели и фото-сторис (#154: ``posts``, ``post_items``),
 # 14 = TikTok (#164: аккаунт ``tt_*`` у аккаунта Instagram, таблица ``tt_posts``),
-# 15 = хештеги (#171: журнал поиска по хештегу ``hashtag_queries``).
-SCHEMA_VERSION = 15
+# 15 = хештеги (#171: журнал поиска по хештегу ``hashtag_queries``),
+# 16 = автоответ в Директе (#172: правила ``dm_rules``, ответы ``dm_replies``),
+# 17 = чат-помощник (#174: история ``chat_messages``).
+SCHEMA_VERSION = 17
 INFLIGHT = (
     PublicationStatus.UPLOADING,
     PublicationStatus.PROCESSING,
@@ -506,6 +533,118 @@ class Store:
             (account_id, _dt(since)),
         ).fetchall()
         return {str(r["tag"]): datetime.fromisoformat(r["first"]) for r in rows}
+
+    # --- автоответ в Директе (#172) ----------------------------------------------------
+
+    def dm_rules(self, account_id: int) -> list[dict[str, Any]]:
+        rows = self._conn.execute(
+            "SELECT id, keywords, reply, human FROM dm_rules WHERE account_id = ? ORDER BY id",
+            (account_id,),
+        ).fetchall()
+        return [
+            {
+                "id": r["id"],
+                "keywords": [k for k in str(r["keywords"]).split("\n") if k],
+                "reply": r["reply"],
+                "human": bool(r["human"]),
+            }
+            for r in rows
+        ]
+
+    def dm_add_rule(self, account_id: int, keywords: list[str], reply: str, human: bool) -> int:
+        with self._tx() as c:
+            cur = c.execute(
+                "INSERT INTO dm_rules (account_id, keywords, reply, human) VALUES (?, ?, ?, ?)",
+                (account_id, "\n".join(keywords), reply, int(human)),
+            )
+        return int(cur.lastrowid or 0)
+
+    def dm_remove_rule(self, account_id: int, rule_id: int) -> bool:
+        with self._tx() as c:
+            cur = c.execute(
+                "DELETE FROM dm_rules WHERE id = ? AND account_id = ?", (rule_id, account_id)
+            )
+        return bool(cur.rowcount)
+
+    def dm_reply_exists(self, account_id: int, message_id: str) -> bool:
+        return (
+            self._row(
+                "SELECT 1 FROM dm_replies WHERE account_id = ? AND message_id = ?",
+                account_id,
+                message_id,
+            )
+            is not None
+        )
+
+    def dm_reply_add(
+        self,
+        account_id: int,
+        message_id: str,
+        sender_id: str,
+        rule_id: int | None,
+        status: str,
+        text: str | None,
+        error: str | None,
+        at: datetime,
+    ) -> bool:
+        with self._tx() as c:
+            cur = c.execute(
+                "INSERT OR IGNORE INTO dm_replies (account_id, message_id, sender_id, rule_id,"
+                " status, text, error, replied_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    account_id,
+                    message_id,
+                    sender_id,
+                    rule_id,
+                    status,
+                    text,
+                    mask(error) if error else None,
+                    _dt(at),
+                ),
+            )
+        return bool(cur.rowcount)
+
+    def dm_count_sent_since(self, account_id: int, since: datetime) -> int:
+        row = self._row(
+            "SELECT COUNT(*) AS n FROM dm_replies WHERE account_id = ? AND status = 'sent'"
+            " AND replied_at >= ?",
+            account_id,
+            _dt(since),
+        )
+        return int(row["n"]) if row else 0
+
+    def dm_recent(self, account_id: int, limit: int = 20) -> list[dict[str, Any]]:
+        rows = self._conn.execute(
+            "SELECT message_id, sender_id, rule_id, status, text, error, replied_at"
+            " FROM dm_replies WHERE account_id = ? ORDER BY id DESC LIMIT ?",
+            (account_id, limit),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    # --- чат-помощник (#174) -----------------------------------------------------------
+
+    def chat_add(self, role: str, text: str, at: datetime) -> int:
+        with self._tx() as c:
+            cur = c.execute(
+                "INSERT INTO chat_messages (role, text, created_at) VALUES (?, ?, ?)",
+                (role, mask(text), _dt(at)),
+            )
+            # История хранится ограниченно: последние 200 сообщений.
+            c.execute(
+                "DELETE FROM chat_messages WHERE id <= (SELECT MAX(id) FROM chat_messages) - 200"
+            )
+        return int(cur.lastrowid or 0)
+
+    def chat_history(self, limit: int = 50) -> list[dict[str, Any]]:
+        rows = self._conn.execute(
+            "SELECT id, role, text, created_at FROM chat_messages ORDER BY id DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+        return [dict(r) for r in reversed(rows)]
+
+    def chat_clear(self) -> None:
+        with self._tx() as c:
+            c.execute("DELETE FROM chat_messages")
 
     # --- настройки владельца (#133) ---------------------------------------------------
 

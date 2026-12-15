@@ -127,3 +127,17 @@ class OllamaLLM:
             if isinstance(data, dict) and all(k in data for k in CAPTION_SCHEMA["required"]):
                 return data
         return None
+
+    def reply(self, messages: list[dict[str, str]]) -> str | None:
+        """Свободный ответ чата (#174): ``messages`` как у Ollama (system, user, assistant)."""
+        try:
+            resp = self._client.chat(
+                model=self.model,
+                messages=messages,
+                options={"temperature": 0.3, "num_ctx": 4096},
+            )
+        except Exception:
+            return None
+        content = resp["message"]["content"] if isinstance(resp, dict) else resp.message.content
+        text = (content or "").strip()
+        return text or None

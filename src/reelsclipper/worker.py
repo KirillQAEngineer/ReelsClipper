@@ -43,6 +43,7 @@ Op = Literal[
     "trim",
     "banners",
     "upload",
+    "chat",
 ]
 Status = Literal["waiting", "running", "done", "failed", "interrupted"]
 ACTIVE: tuple[Status, ...] = ("waiting", "running")
@@ -66,6 +67,7 @@ LABELS = {
     "trim": "Обрезка Reel",
     "banners": "Баннеры Reel",
     "upload": "Свой ролик",
+    "chat": "Ответ помощника",
 }
 
 
@@ -202,6 +204,8 @@ def cli_args(op: str, args: dict[str, Any], job_id: str | None) -> list[str]:
         if args.get("content") == "film":
             out += ["--content", "film"]
         return out
+    if op == "chat":
+        return ["chat", "ask", "--text", str(args["question"])]
     if job_id is None:
         raise ValueError(f"операции {op} нужна задача")
     if op == "resume":

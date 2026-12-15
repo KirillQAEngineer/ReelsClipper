@@ -113,6 +113,7 @@ class InstagramClient:
         self.on_upload_progress: Callable[[int, int], None] | None = None
         self.host = FB_GRAPH_HOST if self.facebook else GRAPH_HOST
         self._http = httpx.Client(transport=transport, timeout=REQUEST_TIMEOUT_S)
+        self._dm_node: tuple[str, str | None] | None = None
 
     def close(self) -> None:
         self._http.close()
@@ -413,6 +414,77 @@ class InstagramClient:
                 }
             )
         return out
+
+    # --- Директ (#172, Instagram Messaging API) -----------------------------------------
+
+    def _dm_route(self) -> tuple[str, str | None]:
+        """Узел и ключ для Директа: Instagram Login берёт сам аккаунт, Facebook Login Страницу."""
+        if self._dm_node is None:
+            if not self.facebook:
+                self._dm_node = (self._uid(), None)
+            else:
+                pages = self._get(
+                    "me/accounts", fields="id,access_token,instagram_business_account{id}"
+                )
+                rows = pages.get("data")
+                for r in rows if isinstance(rows, list) else []:
+                    box = r.get("instagram_business_account") if isinstance(r, dict) else None
+                    if isinstance(box, dict) and str(box.get("id")) == self._uid():
+                        self._dm_node = (str(r["id"]), str(r.get("access_token") or ""))
+                        break
+                else:
+                    raise IgError("Для Директа нужна Страница Facebook, привязанная к аккаунту")
+        return self._dm_node
+
+    def dm_conversations(self, limit: int = 20) -> list[dict[str, Any]]:
+        """Последние переписки: ``id`` и сообщения от новых к старым.
+
+        Сообщение: ``id``, ``at`` (ISO), ``from_id``, ``text``. Нужно право
+        ``instagram_business_manage_messages`` (Instagram Login) или
+        ``instagram_manage_messages`` (Facebook Login).
+        """
+        node, token = self._dm_route()
+        params: dict[str, Any] = {
+            "platform": "instagram",
+            "limit": limit,
+            "fields": "id,updated_time,messages.limit(5){id,created_time,from,message}",
+        }
+        if token:
+            params["access_token"] = token
+        data = self._get(f"{node}/conversations", **params)
+        rows = data.get("data")
+        out: list[dict[str, Any]] = []
+        for conv in rows if isinstance(rows, list) else []:
+            if not isinstance(conv, dict) or not conv.get("id"):
+                continue
+            box = conv.get("messages")
+            raw = box.get("data") if isinstance(box, dict) else None
+            msgs = []
+            for m in raw if isinstance(raw, list) else []:
+                sender = m.get("from") if isinstance(m, dict) else None
+                if not isinstance(m, dict) or not m.get("id") or not isinstance(sender, dict):
+                    continue
+                msgs.append(
+                    {
+                        "id": str(m["id"]),
+                        "at": str(m.get("created_time") or ""),
+                        "from_id": str(sender.get("id") or ""),
+                        "text": str(m.get("message") or ""),
+                    }
+                )
+            msgs.sort(key=lambda x: x["at"], reverse=True)
+            out.append({"id": str(conv["id"]), "messages": msgs})
+        return out
+
+    def send_dm(self, recipient_id: str, text: str) -> str:
+        """Отвечает человеку в окне 24 часа. Тег HUMAN_AGENT не используется."""
+        node, token = self._dm_route()
+        body: dict[str, Any] = {"recipient": {"id": recipient_id}, "message": {"text": text}}
+        if self.facebook:
+            body["messaging_type"] = "RESPONSE"
+        params = {"access_token": token} if token else None
+        data = self._send("POST", self._url(f"{node}/messages"), json=body, params=params)
+        return str(data.get("message_id") or data.get("id") or "")
 
     def hashtag_media(self, tag: str, kind: str = "top", limit: int = 25) -> list[dict[str, Any]]:
         """Медиа по хештегу (#171, ``ig_hashtag_search`` + ``top_media``/``recent_media``).

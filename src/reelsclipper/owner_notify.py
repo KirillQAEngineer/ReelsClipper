@@ -23,6 +23,7 @@ EVENTS: dict[str, str] = {
     "token": "Токен Instagram скоро истечёт или потерян",
     "job": "Нарезка готова или упала",
     "queue_empty": "Очередь публикаций опустела",
+    "dm_human": "В Директе просят живого человека",
 }
 CHAT_KEY = "owner_tg_chat"
 TITLE_KEY = "owner_tg_title"

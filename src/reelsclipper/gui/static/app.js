@@ -173,6 +173,8 @@ function route() {
   if (name === "telegram") return viewTelegram();
   if (name === "youtube") return viewYoutube();
   if (name === "tiktok") return viewTiktok();
+  if (name === "dm") return viewDm();
+  if (name === "chat") return viewChat();
   if (name === "analytics") return viewAnalytics(Number(parts[1]) || null);
   if (name === "templates") return viewTemplates(parts[1]);
   if (name === "settings") return viewSettings();
@@ -2366,6 +2368,91 @@ async function viewAnalytics(accountId, refresh = false) {
       viewAnalytics(d.account_id);
     } catch (e) { document.getElementById("an-err").textContent = e.message; }
   };
+}
+
+// --- Чат-помощник (#174) ----------------------------------------------------------------
+
+async function viewChat() {
+  let st;
+  try { st = await api("/api/chat"); } catch (e) { return fail(e); }
+  if (current.name !== "chat") return;
+  const bubbles = st.messages.map((m) => `<div class="chat-msg ${m.role === "user" ? "me" : "bot"}"><div class="small muted">${m.role === "user" ? "Ты" : "Помощник"}</div>${h(m.text).replace(/\n/g, "<br>")}</div>`).join("");
+  const wait = st.pending ? `<div class="chat-msg me"><div class="small muted">Ты</div>${h(st.pending.question)}</div><div class="chat-msg bot muted">${st.pending.waiting ? "Жду, пока закончится нарезка или другая тяжёлая работа…" : "Думаю…"}</div>` : "";
+  render(`<div class="row"><h1 style="margin:0">Помощник</h1><span class="spacer"></span><span class="small muted">локальная модель ${h(st.model || "выключена")}, текст не уходит с ПК</span><button class="btn small link danger" id="chat-clear">Очистить</button></div>
+    <div class="card small muted" style="margin:8px 0">Помощник отвечает по приложению и подсказывает команды, сам ничего не запускает. Пока идёт рендер, вопрос ждёт: две тяжёлые задачи сразу ПК не получает.</div>
+    <div class="chat-log" id="chat-log">${bubbles || (st.pending ? "" : `<div class="muted">Спроси, например: «почему не вышел Reel?» или «как включить автоответ?»</div>`)}${wait}</div>
+    ${st.error ? `<div class="alert bad"><span class="msg">${h(st.error)}</span></div>` : ""}
+    <form id="chat-form" class="row" style="margin-top:10px" autocomplete="off"><input type="text" name="q" placeholder="Вопрос" style="flex:1;min-width:300px" ${st.pending ? "disabled" : ""} maxlength="1000"><button class="btn primary" ${st.pending ? "disabled" : ""}>Спросить</button></form>`);
+  const log = document.getElementById("chat-log");
+  log.scrollTop = log.scrollHeight;
+  document.getElementById("chat-clear").onclick = () => confirmBox("Очистить историю чата?", "Очистить", async () => { try { await api("/api/chat", { method: "DELETE" }); viewChat(); } catch (e) { fail(e); } });
+  document.getElementById("chat-form").onsubmit = async (ev) => {
+    ev.preventDefault();
+    const q = ev.target.elements.q.value.trim();
+    if (!q) return;
+    try { await api("/api/chat", { method: "POST", body: { question: q } }); viewChat(); } catch (e) { fail(e); }
+  };
+  if (st.pending) setTimeout(() => { if (current.name === "chat") viewChat(); }, 2000);
+}
+
+// --- Директ: автоответ (#173) -----------------------------------------------------------
+
+function dmHint(msg) {
+  const m = String(msg || "").toLowerCase();
+  if (m.includes("нет права")) return "В панели Meta добавь право instagram_business_manage_messages (Instagram Login) или instagram_manage_messages (Facebook Login). Без Advanced Access отвечать можно только людям с ролью в приложении.";
+  if (m.includes("страница facebook")) return "Для ключа Facebook Login аккаунт Instagram должен быть привязан к Странице Facebook.";
+  return "";
+}
+
+async function viewDm() {
+  render(`<h1>Директ</h1><div class="card muted">Загружаю…</div>`);
+  let st;
+  try { st = await api("/api/dm"); } catch (e) { return fail(e); }
+  if (current.name !== "dm") return;
+  if (!st.accounts.length) return render(`<h1>Директ</h1><div class="card muted">Сначала подключи аккаунт в разделе <a href="#/ig">Instagram</a>.</div>`);
+  const blocks = st.accounts.map((a) => {
+    const rules = a.rules.map((r) => `<tr><td class="small">${r.keywords.length ? h(r.keywords.join(", ")) : "<i>по умолчанию</i>"}${r.human ? ' <span class="muted">(позвать человека)</span>' : ""}</td><td class="small">${h(r.reply)}</td><td class="actions"><button class="btn small link danger" data-dm="del" data-aid="${a.id}" data-rid="${r.id}">Убрать</button></td></tr>`).join("");
+    const recent = a.recent.map((m) => `<div class="small"><span class="muted">${h(fmtWhen(m.replied_at))}</span> ${h(m.status === "sent" ? "отправлено" : "не отправилось")}: ${h((m.text || m.error || "").slice(0, 80))}</div>`).join("");
+    const hint = a.problem ? dmHint(a.problem) : "";
+    return `<div class="card" data-aid="${a.id}">
+      <div class="row"><b>@${h(a.username)}</b><span class="spacer"></span>
+        <label><input type="checkbox" data-dm="on" data-aid="${a.id}" ${a.enabled ? "checked" : ""}> Автоответ включён</label>
+        <button class="btn small" data-dm="check" data-aid="${a.id}" ${a.enabled ? "" : "disabled"}>Проверить сейчас</button></div>
+      ${a.problem ? `<div class="alert bad"><span class="msg">${h(a.problem)}${hint ? `<div class="muted">${h(hint)}</div>` : ""}</span></div>` : ""}
+      ${rules ? `<table class="plan"><thead><tr><th>Слова</th><th>Ответ</th><th></th></tr></thead><tbody>${rules}</tbody></table>` : `<div class="muted small" style="margin:8px 0">Правил пока нет. Без правила приложение никому не отвечает.</div>`}
+      <form data-dm="add" data-aid="${a.id}" class="row" style="margin-top:8px" autocomplete="off">
+        <input type="text" name="keywords" placeholder="цена, прайс (пусто = ответ по умолчанию)" style="min-width:240px">
+        <input type="text" name="reply" placeholder="Ответ, можно {Привет|Здравствуй}" style="min-width:300px">
+        <label class="small"><input type="checkbox" name="human"> позвать человека</label>
+        <button class="btn primary">Добавить правило</button><span class="field-error" data-err></span></form>
+      ${recent ? `<div style="margin-top:10px"><div class="small muted">Последние ответы (за час отправлено ${a.sent_hour} из ${a.max_per_hour})</div>${recent}</div>` : ""}
+    </div>`;
+  }).join("");
+  render(`<h1>Директ</h1>
+    <div class="card">
+      <p style="margin-top:0"><b>Что делает этот раздел.</b> Приложение отвечает в Директе на сообщения, которые люди написали твоему аккаунту сами. Вебхука нет: раз в 5 минут (и по кнопке) приложение сверяет новые сообщения и отвечает по правилам. Ответить можно только в течение 24 часов после сообщения человека; на одно сообщение один ответ; писать первым Instagram не позволяет. Отвечает только на сообщения, пришедшие после включения.</p>
+      <p class="small muted" style="margin-bottom:0"><b>Живой человек.</b> Слова «человек», «оператор», «менеджер» (и твои правила «позвать человека») дают ответ «Передал владельцу» и уведомление тебе в Telegram. <b>Ограничение Meta:</b> пока приложение Meta без Advanced Access (проверка Meta), отвечать можно только людям с ролью в приложении.</p>
+    </div>
+    ${blocks}
+    <div class="card"><b>Пометка об автоответе</b> <span class="muted small">(требование Meta, добавляется в конец каждого ответа)</span>
+      <div class="row" style="margin-top:6px"><input type="text" id="dm-disc" value="${h(st.disclosure)}" style="min-width:300px"><button class="btn" id="dm-disc-save">Сохранить</button><button class="btn link" id="dm-disc-default">По умолчанию</button></div></div>`);
+  document.querySelectorAll("[data-dm]").forEach((el) => {
+    const aid = el.dataset.aid;
+    const kind = el.dataset.dm;
+    if (kind === "on") el.onchange = async () => { try { await api(`/api/ig/${aid}/dm`, { method: "POST", body: { enabled: el.checked } }); viewDm(); } catch (e) { fail(e); el.checked = !el.checked; } };
+    if (kind === "check") el.onclick = async () => {
+      el.disabled = true; el.textContent = "Проверяю…";
+      try { const r = await api(`/api/ig/${aid}/dm/check`, { method: "POST", body: {} }); toast(r.problem ? r.problem : `Переписок ${r.checked}, отвечено ${r.replied}`); viewDm(); } catch (e) { fail(e); viewDm(); }
+    };
+    if (kind === "del") el.onclick = async () => { try { await api(`/api/ig/${aid}/dm/rules/${el.dataset.rid}`, { method: "DELETE" }); viewDm(); } catch (e) { fail(e); } };
+    if (kind === "add") el.onsubmit = async (ev) => {
+      ev.preventDefault();
+      const f = ev.target.elements;
+      try { await api(`/api/ig/${aid}/dm/rules`, { method: "POST", body: { keywords: f.keywords.value, reply: f.reply.value, human: f.human.checked } }); viewDm(); } catch (e) { ev.target.querySelector("[data-err]").textContent = e.message; }
+    };
+  });
+  document.getElementById("dm-disc-save").onclick = async () => { try { await api("/api/dm/disclosure", { method: "PUT", body: { text: document.getElementById("dm-disc").value } }); toast("Сохранено"); } catch (e) { fail(e); } };
+  document.getElementById("dm-disc-default").onclick = async () => { try { await api("/api/dm/disclosure", { method: "PUT", body: { text: null } }); viewDm(); } catch (e) { fail(e); } };
 }
 
 // --- Хештеги в «Аналитике» (#171) --------------------------------------------------------

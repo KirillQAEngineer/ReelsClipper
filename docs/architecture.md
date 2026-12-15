@@ -91,7 +91,7 @@ metadata -> prepare   субтитры 2–4 слова (ASS, libass) + хук �
 src/reelsclipper/
   __main__.py     [+] python -m reelsclipper
   cli.py          [+] Typer: run [--pick] [--new], resume, pick, status [--json], jobs,
-                      stage [--force], doctor, caption, ig login/status/logout, tg login/status/channels/link/unlink/test/send [006], queue add/also [#144]/list/
+                      stage [--force], doctor, caption, ig login/status/logout, tg login/status/channels/link/unlink/test/send [006], hashtags top/search [#171], dm status/add/remove/on/off/disclosure/check [#173], chat ask/history/clear [#174], queue add/also [#144]/list/
                       move/remove/restore/retry/now, publish --due, gui, app install/uninstall;
                       коды 0/1/2/3/4/5/130
   services.py     [003] общая логика CLI и окна: задачи, Instagram, очередь, описания,
@@ -195,6 +195,14 @@ src/reelsclipper/
   hashtags.py     [#171] «Хештеги»: рейтинг из подписей роликов каналов (залетевшие первыми),
                       поиск ig_hashtag_search (только EAA + Public Content Access), лимит 30
                       разных хештегов за 7 дней по журналу `hashtag_queries` (схема v15)
+  dm.py           [#172, #173] автоответ в Директе: правила (`dm_rules`), журнал ответов
+                      (`dm_replies`, один ответ на сообщение), опрос переписок вместо вебхука
+                      (проход планировщика `Publisher._dm` + `check_now`), окно 24 часа, лимит
+                      30 в час, путь к человеку (событие owner_notify `dm_human`), схема v16
+  chat.py         [#174] чат-помощник: сводка состояния (health) + справка в системной
+                      подсказке, локальная Ollama (`OllamaLLM.reply`), токены вырезаются
+                      (`report_bundle.redact`), история `chat_messages` (200 последних, схема v17);
+                      ответ делает воркер-операция `chat` (тяжёлая, под `heavy.lock`)
   account_detail.py [#114] окно аккаунта: вход, лимит, Reels приложения и их статистика
                       (лайки, комментарии, просмотры из insights), кеш `media_stats` на сутки
   osscheduler.py  [002] автозапуск publish --due: plist launchd, systemd timer, schtasks;
@@ -543,6 +551,13 @@ ReelsClipper.app (~/Applications, скрипт запускает .venv прое
                   POST /api/analytics/hashtags/search {account_id, tag, kind: top|recent} ->
                   медиа, хештеги рядом, лимит (409: лимит 30/7 дней, ключ IGAA, нет Public Content
                   Access)
+       GET /api/dm -> раздел «Директ» (#173, маршрут #/dm): аккаунты, правила, последние ответы,
+                  пометка; POST /api/ig/<id>/dm {enabled}, POST|DELETE /api/ig/<id>/dm/rules[/<rid>],
+                  PUT /api/dm/disclosure {text|null}, POST /api/ig/<id>/dm/check (один проход сейчас)
+       GET /api/chat -> раздел «Помощник» (#174, маршрут #/chat): история, `pending`
+                  ({question, waiting}: waiting значит вопрос ждёт heavy.lock), `error` последнего
+                  сбоя; POST /api/chat {question} -> 202 + воркер `chat` (409, если предыдущий
+                  вопрос ещё идёт); DELETE /api/chat очистка
        GET /api/ig/<id>/detail[?refresh=1] -> окно аккаунта (#114, маршрут #/ig/<id>):
                   вход (IGAA/EAA), доступ до, лимит за сутки, итоги и последние 50 Reels,
                   опубликованных приложением, со статистикой. Статистика из `media_stats`;
