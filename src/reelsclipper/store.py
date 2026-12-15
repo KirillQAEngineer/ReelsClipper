@@ -171,6 +171,13 @@ CREATE TABLE IF NOT EXISTS yt_posts (
     attempts       INTEGER NOT NULL DEFAULT 0,
     updated_at     TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS hashtag_queries (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id INTEGER NOT NULL REFERENCES ig_accounts(id) ON DELETE CASCADE,
+    tag        TEXT NOT NULL,
+    queried_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS hashtag_queries_acc ON hashtag_queries(account_id, queried_at);
 CREATE TABLE IF NOT EXISTS tt_posts (
     id             INTEGER PRIMARY KEY AUTOINCREMENT,
     publication_id INTEGER NOT NULL UNIQUE REFERENCES publications(id) ON DELETE CASCADE,
@@ -275,8 +282,9 @@ PUBLICATION_COLUMNS_V4 = (
 # 11 = здоровье аккаунтов (#134: ``token_checked_at``, ``token_problem`` у аккаунта),
 # 12 = YouTube Shorts (#142: канал у аккаунта ``yt_*``, таблица ``yt_posts``),
 # 13 = карусели и фото-сторис (#154: ``posts``, ``post_items``),
-# 14 = TikTok (#164: аккаунт ``tt_*`` у аккаунта Instagram, таблица ``tt_posts``).
-SCHEMA_VERSION = 14
+# 14 = TikTok (#164: аккаунт ``tt_*`` у аккаунта Instagram, таблица ``tt_posts``),
+# 15 = хештеги (#171: журнал поиска по хештегу ``hashtag_queries``).
+SCHEMA_VERSION = 15
 INFLIGHT = (
     PublicationStatus.UPLOADING,
     PublicationStatus.PROCESSING,
@@ -480,6 +488,24 @@ class Store:
                 # Фича 004: задачи до шаблонов принадлежат текущему аккаунту.
                 c.execute("UPDATE jobs SET account_key = ?", (self.current_account_key(),))
             c.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+
+    # --- поиск по хештегу (#171) ------------------------------------------------------
+
+    def hashtag_add(self, account_id: int, tag: str, at: datetime) -> None:
+        with self._tx() as c:
+            c.execute(
+                "INSERT INTO hashtag_queries (account_id, tag, queried_at) VALUES (?, ?, ?)",
+                (account_id, tag, _dt(at)),
+            )
+
+    def hashtag_recent(self, account_id: int, since: datetime) -> dict[str, datetime]:
+        """Хештеги, которые аккаунт искал с ``since``: тег -> время первого запроса."""
+        rows = self._conn.execute(
+            "SELECT tag, MIN(queried_at) AS first FROM hashtag_queries"
+            " WHERE account_id = ? AND queried_at >= ? GROUP BY tag",
+            (account_id, _dt(since)),
+        ).fetchall()
+        return {str(r["tag"]): datetime.fromisoformat(r["first"]) for r in rows}
 
     # --- настройки владельца (#133) ---------------------------------------------------
 

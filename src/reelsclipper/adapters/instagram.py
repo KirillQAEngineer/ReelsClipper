@@ -414,6 +414,45 @@ class InstagramClient:
             )
         return out
 
+    def hashtag_media(self, tag: str, kind: str = "top", limit: int = 25) -> list[dict[str, Any]]:
+        """Медиа по хештегу (#171, ``ig_hashtag_search`` + ``top_media``/``recent_media``).
+
+        Только ключ Facebook Login и одобренная Meta функция Instagram Public Content
+        Access. Лимит API: 30 уникальных хештегов за 7 дней (обращение к медиа тоже
+        считается). Возвращает ``id``, ``permalink``, ``caption``, ``timestamp``, ``likes``,
+        ``comments``.
+        """
+        if not self.facebook:
+            raise IgError("Поиск по хештегу работает только с ключом Facebook Login (EAA…)")
+        if kind not in ("top", "recent") or not re.fullmatch(r"\w{1,100}", tag):
+            raise IgError("Хештег: буквы и цифры без символа #", 100)
+        found = self._get("ig_hashtag_search", user_id=self._uid(), q=tag)
+        rows = found.get("data")
+        if not isinstance(rows, list) or not rows or not isinstance(rows[0], dict):
+            return []
+        data = self._get(
+            f"{rows[0]['id']}/{kind}_media",
+            user_id=self._uid(),
+            fields="id,permalink,caption,timestamp,like_count,comments_count,media_type",
+            limit=limit,
+        )
+        media = data.get("data")
+        out: list[dict[str, Any]] = []
+        for r in media if isinstance(media, list) else []:
+            if not isinstance(r, dict) or not r.get("id"):
+                continue
+            out.append(
+                {
+                    "id": str(r["id"]),
+                    "permalink": str(r.get("permalink") or ""),
+                    "caption": str(r.get("caption") or ""),
+                    "timestamp": str(r.get("timestamp") or ""),
+                    "likes": _int(r.get("like_count")),
+                    "comments": _int(r.get("comments_count")),
+                }
+            )
+        return out
+
 
 def _int(value: Any) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) else None

@@ -2336,6 +2336,8 @@ async function viewAnalytics(accountId, refresh = false) {
     <div class="small muted" style="margin-bottom:8px">Топ-10 по каналам аккаунта: ${h(d.rule)}.${d.updated_at ? ` Данные от ${h(fmtWhen(d.updated_at))}, обновляются раз в сутки.` : ""}</div>
     ${slides ? `<div class="carousel-wrap"><button class="btn small car-btn" data-dir="-1" aria-label="Назад">←</button><div class="carousel" id="carousel">${slides}</div><button class="btn small car-btn" data-dir="1" aria-label="Вперёд">→</button></div>`
       : `<div class="card muted">${d.channels.length ? "Залетевших роликов пока нет." : "Добавь каналы ниже: тут появятся ролики, которые зашли лучше обычного."}</div>`}
+    <h2>Хештеги</h2>
+    <div id="an-tags"><div class="card muted">Считаю…</div></div>
     <h2>Каналы аккаунта</h2>
     ${d.channels.length ? `<table class="plan"><thead><tr><th>Канал</th><th>Статус</th><th>Видео</th><th>Медиана лайков</th><th></th></tr></thead><tbody>
       ${d.channels.map((c) => `<tr data-cid="${c.id}"><td><b>@${h(c.username)}</b></td>
@@ -2355,6 +2357,7 @@ async function viewAnalytics(accountId, refresh = false) {
   document.querySelectorAll("[data-del]").forEach((b) => {
     b.onclick = () => api(`/api/analytics/channels/${b.dataset.del}`, { method: "DELETE" }).then(() => viewAnalytics(d.account_id)).catch(fail);
   });
+  loadHashtags(d.account_id);
   document.getElementById("an-add").onsubmit = async (ev) => {
     ev.preventDefault();
     const input = ev.target.elements.username;
@@ -2362,6 +2365,42 @@ async function viewAnalytics(accountId, refresh = false) {
       await api("/api/analytics/channels", { method: "POST", body: { account_id: d.account_id, username: input.value } });
       viewAnalytics(d.account_id);
     } catch (e) { document.getElementById("an-err").textContent = e.message; }
+  };
+}
+
+// --- Хештеги в «Аналитике» (#171) --------------------------------------------------------
+
+function tagLine(tags) { return tags.map((t) => "#" + t).join(" "); }
+
+async function loadHashtags(accountId) {
+  const box = document.getElementById("an-tags");
+  if (!box) return;
+  let t;
+  try { t = await api(`/api/analytics/hashtags?account=${accountId}`); } catch (e) { box.innerHTML = `<div class="alert bad"><span class="msg">${h(e.message)}</span></div>`; return; }
+  if (!document.getElementById("an-tags")) return;
+  const rows = t.ranking.map((r) => `<tr><td><label><input type="checkbox" data-tag="${h(r.tag)}"> #${h(r.tag)}</label></td><td class="small">${r.viral}</td><td class="small">${r.posts}</td><td class="small">${fmtNum(r.likes)}</td></tr>`).join("");
+  box.innerHTML = `
+    <div class="small muted" style="margin-bottom:8px">Рейтинг из подписей роликов твоих каналов: сначала хештеги залетевших роликов. Отметь нужные и скопируй строкой в шаблон (подборку можно обернуть в спинтакс {#а|#б}).</div>
+    ${rows ? `<table class="plan"><thead><tr><th>Хештег</th><th>У залетевших</th><th>Роликов</th><th>Лайков</th></tr></thead><tbody>${rows}</tbody></table>
+      <div class="row" style="margin-top:8px"><button class="btn small" id="tag-copy">Скопировать отмеченные</button><span class="muted small" id="tag-copied"></span></div>` : `<div class="card muted">Хештегов пока нет: добавь каналы ниже и обнови данные.</div>`}
+    <form id="tag-search" class="row" style="margin-top:12px" autocomplete="off"><input type="text" name="tag" placeholder="#хештег" spellcheck="false" style="max-width:260px"><select name="kind"><option value="top">Топ</option><option value="recent">Свежие</option></select><button class="btn primary">Найти в Instagram</button><span class="muted small">Лимит Instagram: ${t.quota.used} из ${t.quota.total} разных хештегов за 7 дней</span><span class="field-error" id="tag-err"></span></form>
+    <div id="tag-found"></div>`;
+  const copy = document.getElementById("tag-copy");
+  if (copy) copy.onclick = async () => {
+    const tags = [...box.querySelectorAll("[data-tag]:checked")].map((x) => x.dataset.tag);
+    if (!tags.length) return toast("Отметь хештеги");
+    try { await navigator.clipboard.writeText(tagLine(tags)); document.getElementById("tag-copied").textContent = "Скопировано"; } catch { document.getElementById("tag-copied").textContent = tagLine(tags); }
+  };
+  document.getElementById("tag-search").onsubmit = async (ev) => {
+    ev.preventDefault();
+    const f = ev.target.elements;
+    const err = document.getElementById("tag-err");
+    err.textContent = "";
+    try {
+      const r = await api("/api/analytics/hashtags/search", { method: "POST", body: { account_id: accountId, tag: f.tag.value, kind: f.kind.value } });
+      const near = r.near.map((x) => `#${h(x.tag)} <span class="muted">${x.posts}</span>`).join(", ");
+      document.getElementById("tag-found").innerHTML = `<div class="card" style="margin-top:8px"><b>#${h(r.tag)}</b>: найдено ${r.media.length} (${r.kind === "recent" ? "свежие" : "топ"}).${near ? `<div class="small" style="margin-top:6px">Рядом: ${near}</div>` : ""}<div class="small muted" style="margin-top:6px">Лимит: ${r.quota.used} из ${r.quota.total} за 7 дней.</div></div>`;
+    } catch (e) { err.textContent = e.message; }
   };
 }
 
