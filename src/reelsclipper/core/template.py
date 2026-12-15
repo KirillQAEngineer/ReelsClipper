@@ -112,17 +112,26 @@ def expand_spintax(formula: str, choose: SpinChooser, fld: str = "") -> str:
             i += 1
             continue
         j = _match_brace(formula, i)
+        double = formula.startswith("{{", i)
+        if j < 0 and double:  # «{{» это буква «{», дальше ищем группы
+            out.append("{{")
+            i += 2
+            continue
         if j < 0:  # скобка без пары: ошибку выдаст parse_formula
             out.append(formula[i:])
             break
         inner = formula[i + 1 : j]
         alts = _split_top(inner)
+        if len(alts) < 2 and double:
+            out.append("{{")
+            i += 2
+            continue
         if len(alts) < 2:
             out.append(formula[i : j + 1])
         else:
             if any(not a.strip() for a in alts):
                 raise TemplateError("Пустой вариант в группе {…|…}", fld)
-            pick = choose(group_key(inner), alts) if len(alts) > 1 else 0
+            pick = choose(group_key(inner), alts)
             out.append(expand_spintax(alts[pick], choose, fld))
         i = j + 1
     return "".join(out)
@@ -140,7 +149,41 @@ def first_variant(_key: str, _options: Sequence[str]) -> int:
 
 
 def longest_variant(_key: str, options: Sequence[str]) -> int:
-    return max(range(len(options)), key=lambda n: len(options[n]))
+    def size(opt: str) -> int:
+        try:
+            return len(expand_spintax(opt, longest_variant))
+        except TemplateError:
+            return len(opt)
+
+    return max(range(len(options)), key=lambda n: size(options[n]))
+
+
+def spin_expansions(formula: str, fld: str = "", limit: int = 200) -> list[str]:
+    """Раскрытия, вместе покрывающие каждый вариант каждой группы (для проверки формулы)."""
+    forced: dict[str, int] = {}
+    todo: list[dict[str, int]] = [{}]
+    seen: set[tuple[str, int]] = set()
+    out: list[str] = []
+    while todo and len(out) < limit:
+        forced = todo.pop()
+        found: dict[str, int] = {}
+
+        def choose(
+            key: str,
+            options: Sequence[str],
+            forced: dict[str, int] = forced,
+            found: dict[str, int] = found,
+        ) -> int:
+            found[key] = len(options)
+            return forced.get(key, 0)
+
+        out.append(expand_spintax(formula, choose, fld))
+        for key, n in found.items():
+            for idx in range(n):
+                if (key, idx) not in seen:
+                    seen.add((key, idx))
+                    todo.append({**forced, key: idx})
+    return out
 
 
 def parse_formula(formula: str, allowed: Iterable[str] = PLACEHOLDERS, fld: str = "") -> list[Part]:
@@ -245,7 +288,7 @@ def film_tags(film: object | None) -> list[str]:
 
 
 def uses_film(formula: str) -> bool:
-    return re.search(r"(?<!\{)\{(" + "|".join(FILM_PLACEHOLDERS) + r")\}", formula) is not None
+    return re.search(r"\{(" + "|".join(FILM_PLACEHOLDERS) + r")\}", formula) is not None
 
 
 def render_caption(
@@ -335,7 +378,8 @@ def validate_template(body: TemplateBody) -> Check:
     check = Check()
     try:
         # Проверяется самое длинное раскрытие спинтакса; первое проверено заодно.
-        expand_spintax(body.caption_formula, first_variant, "caption_formula")
+        for variant in spin_expansions(body.caption_formula, "caption_formula"):
+            parse_formula(variant, fld="caption_formula")
         cparts = parse_formula(
             expand_spintax(body.caption_formula, longest_variant, "caption_formula"),
             fld="caption_formula",
@@ -344,7 +388,8 @@ def validate_template(body: TemplateBody) -> Check:
         check.errors.append(Issue("caption_formula", exc.message))
         cparts = []
     try:
-        expand_spintax(body.hook_formula, first_variant, "hook_formula")
+        for variant in spin_expansions(body.hook_formula, "hook_formula"):
+            parse_formula(variant, ("hook",), "hook_formula")
         hparts = parse_formula(
             expand_spintax(body.hook_formula, longest_variant, "hook_formula"),
             ("hook",),

@@ -610,8 +610,8 @@ def job_caption_preview(
 
     _clip_source(store, job.id, clip)  # 404, если клипа нет
     snap = load_snapshot(job, settings)
-    chooser_h = clip_chooser(store, job.account_key, job.id, clip, "hook")
-    chooser_c = clip_chooser(store, job.account_key, job.id, clip, "caption")
+    chooser_h = clip_chooser(store, job.account_key, job.id, clip, "hook", readonly=True)
+    chooser_c = clip_chooser(store, job.account_key, job.id, clip, "caption", readonly=True)
     final_hook = render_hook(snap, hook, chooser_h)
     caption, out_tags = render_caption(
         snap,

@@ -36,6 +36,7 @@ def clip_chooser(
     clip: int,
     field: str,
     rng: random.Random | None = None,
+    readonly: bool = False,
 ) -> SpinChooser:
     """Выбор для одного клипа; без хранилища выбор стабильно зависит от задачи и клипа."""
 
@@ -48,7 +49,8 @@ def clip_chooser(
         if memo is not None and memo < n:
             return memo
         idx = pick_index(n, store.spin_last(account_key, field, key), rng or random.Random())
-        store.spin_put(job_id, clip, field, key, account_key, idx)
+        if not readonly:  # предпросмотр ничего не фиксирует
+            store.spin_put(job_id, clip, field, key, account_key, idx)
         return idx
 
     return choose

@@ -50,7 +50,7 @@ def test_empty_variant_and_unclosed_group() -> None:
 
 def test_has_spintax_and_uses_film() -> None:
     assert has_spintax("{a|b}") and not has_spintax("{text}")
-    assert uses_film("{Фильм {film}|Кино}") and not uses_film("{{film}}")
+    assert uses_film("{Фильм {film}|Кино}")
 
 
 def test_render_uses_chooser() -> None:
@@ -109,3 +109,19 @@ def test_clip_chooser_memo_and_no_repeat(tmp_path: Path) -> None:
 def test_clip_chooser_without_store_is_stable() -> None:
     f = clip_chooser(None, "acc", "job", 2, "caption")
     assert f("k", ["a", "b", "c"]) == f("k", ["a", "b", "c"])
+
+
+def test_validate_checks_every_branch() -> None:
+    for formula in ("{длинный текст тут|{bogus}} {text}", "{длинный текст тут|{b|}} {text}"):
+        body = standard_template().model_copy(update={"caption_formula": formula})
+        assert not validate_template(body).ok, formula
+
+
+def test_longest_uses_expanded_length() -> None:
+    assert longest_variant("k", ["{aaaa|b}", "cccccc"]) == 1
+
+
+def test_double_brace_escapes_next_to_groups() -> None:
+    assert expand_spintax("Цена {{ {a|b}", first_variant) == "Цена {{ a"
+    assert expand_spintax("{{ {a|b} }}", last) == "{{ b }}"
+    assert uses_film("{{film}|{year}}")
