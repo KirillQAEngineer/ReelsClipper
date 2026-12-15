@@ -64,7 +64,7 @@ def test_warm_up_imports_window_modules_and_never_raises(tmp_path: Path) -> None
         calls.append(argv)
 
     bundle.warm_up(tmp_path, run=run)
-    assert calls[0][0] == str(tmp_path.resolve() / ".venv" / "bin" / "python")
+    assert calls[0][0] == str(bundle.venv_python(tmp_path.resolve()))
     assert "reelsclipper.gui.app" in calls[0][2]
 
     def boom(argv: list[str], **kw: object) -> None:

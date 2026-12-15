@@ -118,6 +118,7 @@ def test_last_pass_from_stamp_or_log(tmp_path: Path) -> None:
     assert osscheduler.last_pass(tmp_path) == now
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="имитация POSIX: HOME, симлинк, systemd")
 def test_cli_scheduler_dry_run_and_status(
     cli_env: dict[str, str], runner: CliRunner, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -145,6 +146,7 @@ def test_cli_scheduler_dry_run_and_status(
     assert not (tmp_path / "home/.config/systemd/user/reelsclipper-publish.timer").exists()
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="имитация POSIX: HOME, симлинк, systemd")
 def test_command_keeps_venv_python_symlink(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Симлинк .venv/bin/python не разворачивается до базового Python без пакета."""
     import sys
