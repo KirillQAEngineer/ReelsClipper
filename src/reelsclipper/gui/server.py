@@ -2759,7 +2759,11 @@ def make_app(ctx: GuiContext) -> Bottle:
         """Автоответ в Директе (#173): аккаунты, правила, последние ответы."""
         settings = ctx.settings()
         if not settings.db_path.exists():
-            return {"accounts": [], "disclosure": dm.DISCLOSURE}
+            return {
+                "accounts": [],
+                "disclosure": dm.DISCLOSURE,
+                "default_disclosure": dm.DISCLOSURE,
+            }
         with store() as s:
             return {
                 "disclosure": dm.disclosure(s),

@@ -16,7 +16,7 @@ from __future__ import annotations
 import random
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from reelsclipper import owner_notify
@@ -147,9 +147,10 @@ def match(rules: list[dict[str, Any]], text: str) -> tuple[dict[str, Any] | None
 
 def _parse(value: str) -> datetime | None:
     try:
-        return datetime.fromisoformat(value.replace("Z", "+00:00").replace("+0000", "+00:00"))
+        at = datetime.fromisoformat(value.replace("Z", "+00:00").replace("+0000", "+00:00"))
     except ValueError:
         return None
+    return at if at.tzinfo else at.replace(tzinfo=UTC)
 
 
 def _compose(store: Store, reply: str) -> str:
@@ -205,25 +206,28 @@ def run_account(
             break
         text = _compose(store, rule["reply"] if rule else HUMAN_REPLY)
         rule_id = rule["id"] if rule else None
+        # Место резервируется до отправки: два процесса или обрыв после отправки не дают дубля.
+        if not store.dm_reply_add(
+            aid, last["id"], last["from_id"], rule_id, "pending", text, None, now
+        ):
+            continue
+        if human and notify is not None:
+            result.human += 1
+            notify(
+                f"Директ @{account.username}: просят живого ответа. Сообщение: "
+                f"«{last['text'][:200]}». Ответь в приложении Instagram."
+            )
         try:
             client.send_dm(last["from_id"], text)
         except IgAuthError:
+            store.dm_reply_finish(aid, last["id"], "failed", "доступ отклонён")
             raise
         except IgError as exc:
             result.failed += 1
-            store.dm_reply_add(
-                aid, last["id"], last["from_id"], rule_id, "failed", text, error_phrase(exc), now
-            )
+            store.dm_reply_finish(aid, last["id"], "failed", error_phrase(exc))
             continue
-        store.dm_reply_add(aid, last["id"], last["from_id"], rule_id, "sent", text, None, now)
+        store.dm_reply_finish(aid, last["id"], "sent", None)
         result.replied += 1
-        if human:
-            result.human += 1
-            if notify is not None:
-                notify(
-                    f"Директ @{account.username}: просят живого ответа. Сообщение: "
-                    f"«{last['text'][:200]}». Ответь в приложении Instagram."
-                )
     return result
 
 

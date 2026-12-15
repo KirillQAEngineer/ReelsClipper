@@ -104,7 +104,7 @@ def test_send_failure_recorded_once_no_retry(store: Store, account: IgAccount) -
     res = dm.run_account(store, ig, account, NOW)
     assert res.failed == 1 and res.replied == 0
     assert dm.run_account(store, ig, account, NOW).failed == 0 and ig.sent_dms == []
-    assert dm.status(store, account.id or 0)["recent"][0]["status"] == "failed"
+    assert dm.status(store, account.id or 0, NOW)["recent"][0]["status"] == "failed"
 
 
 def test_hourly_limit(store: Store, account: IgAccount, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -123,7 +123,7 @@ def test_missing_permission_is_a_problem_not_a_crash(store: Store, account: IgAc
 
     res = dm.run_account(store, Denied(), account, NOW)
     assert res.problem and "instagram_business_manage_messages" in res.problem
-    assert dm.status(store, account.id or 0)["problem"] == res.problem
+    assert dm.status(store, account.id or 0, NOW)["problem"] == res.problem
     with pytest.raises(IgAuthError):
 
         class Bad(FakeInstagram):
@@ -174,3 +174,29 @@ def test_publisher_pass_runs_dm(store: Store, settings: Settings, account: IgAcc
     )
     pub.run(NOW)
     assert ig.sent_dms and ig.sent_dms[0][0] == "u1"
+
+
+def test_failed_send_still_notifies_owner_and_no_duplicate(
+    store: Store, account: IgAccount
+) -> None:
+    ig = FakeInstagram()
+    ig.conversations = [conv("m1", "u1", "позовите человека")]
+    ig.fail["dm_send"] = IgError("boom", 1)
+    seen: list[str] = []
+    res = dm.run_account(store, ig, account, NOW, notify=seen.append)
+    assert res.failed == 1 and len(seen) == 1
+    dm.run_account(store, ig, account, NOW, notify=seen.append)
+    assert len(seen) == 1 and ig.sent_dms == []
+
+
+def test_reserved_message_is_not_sent_twice(store: Store, account: IgAccount) -> None:
+    dm.add_rule(store, account.id or 0, "", "Привет")
+    # Другой процесс уже зарезервировал это сообщение (или упал после отправки).
+    store.dm_reply_add(account.id or 0, "m1", "u1", None, "pending", "x", None, NOW)
+    ig = FakeInstagram()
+    ig.conversations = [conv("m1", "u1", "эй")]
+    assert dm.run_account(store, ig, account, NOW).replied == 0 and ig.sent_dms == []
+
+
+def test_naive_timestamp_is_treated_as_utc() -> None:
+    assert dm._parse("2026-12-15T10:00:00").tzinfo is not None  # type: ignore[union-attr]

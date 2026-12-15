@@ -94,10 +94,10 @@ def ask(
             )
         brain = llm
     messages = _messages(store, now, question)
-    store.chat_add("user", question, now)
     answer = brain.reply(messages)
     if answer is None:
         raise ServiceError("Модель не ответила: проверь, что Ollama запущена", 5)
+    store.chat_add("user", question, now)
     store.chat_add("assistant", answer[:4000], now)
     return answer
 

@@ -604,6 +604,16 @@ class Store:
             )
         return bool(cur.rowcount)
 
+    def dm_reply_finish(
+        self, account_id: int, message_id: str, status: str, error: str | None
+    ) -> None:
+        with self._tx() as c:
+            c.execute(
+                "UPDATE dm_replies SET status = ?, error = ?"
+                " WHERE account_id = ? AND message_id = ?",
+                (status, mask(error) if error else None, account_id, message_id),
+            )
+
     def dm_count_sent_since(self, account_id: int, since: datetime) -> int:
         row = self._row(
             "SELECT COUNT(*) AS n FROM dm_replies WHERE account_id = ? AND status = 'sent'"
