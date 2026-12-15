@@ -841,6 +841,8 @@ tg_app.add_typer(tg_notify_app, name="notify")
 app.add_typer(tg_app, name="tg")
 yt_app = typer.Typer(help="Публикация Shorts на YouTube.", no_args_is_help=True)
 app.add_typer(yt_app, name="yt")
+tt_app = typer.Typer(help="Публикация Reels в TikTok.", no_args_is_help=True)
+app.add_typer(tt_app, name="tt")
 app.add_typer(queue_app, name="queue")
 
 
@@ -1234,6 +1236,243 @@ def yt_send(
     if post is None or post.status != YtStatus.SENT:
         _fail(f"Не отправлено: {post.error if post else 'нет данных'}", EXIT_PUBLISH)
     typer.echo(f"Short отправлен: https://youtube.com/shorts/{post.video_id}")
+
+
+def _tt_client(settings: Settings, account: Any) -> Any:
+    from reelsclipper import tiktok
+    from reelsclipper.adapters.tiktok import TikTokError
+
+    try:
+        return tiktok.make_client(settings, account)
+    except TikTokError as exc:
+        _fail(str(exc), EXIT_ARGS)
+
+
+@tt_app.command("login")
+def tt_login(
+    ref: str | None = typer.Argument(None, metavar="[@аккаунт|id]", help="Без него основной."),
+    mode: str = typer.Option("draft", "--mode", help="draft (черновик) или direct (прямая)."),
+    privacy: str = typer.Option("SELF_ONLY", "--privacy", help="Приватность прямой публикации."),
+    keys: bool = typer.Option(False, "--keys", help="Ввести ключи приложения заново."),
+    remove: bool = typer.Option(False, "--remove", help="Удалить ключи приложения TikTok."),
+) -> None:
+    """Вход в TikTok: аккаунт в браузере привязывается к аккаунту Instagram.
+
+    Ключи приложения (client_key и client_secret с developers.tiktok.com) спрашиваются один раз
+    и хранятся в Связке ключей. В приложении TikTok должен быть внесён redirect URI
+    http://127.0.0.1:8421/callback/ (порт REELSCLIPPER_TT_PORT).
+    """
+    from reelsclipper.adapters.tiktok import (
+        MODES,
+        PRIVACIES,
+        Credentials,
+        TikTokClient,
+        TikTokError,
+        login,
+    )
+    from reelsclipper.secrets import (
+        can_store,
+        delete_tt_credentials,
+        get_tt_credentials,
+        set_tt_account_token,
+        set_tt_credentials,
+    )
+
+    if remove:
+        delete_tt_credentials()
+        typer.echo("Ключи приложения TikTok удалены (токены аккаунтов остаются: tt unlink).")
+        return
+    if mode not in MODES:
+        _fail(f"Режим: {', '.join(MODES)}", EXIT_ARGS)
+    if privacy not in PRIVACIES:
+        _fail(f"Приватность: {', '.join(PRIVACIES)}", EXIT_ARGS)
+    if not can_store():
+        _fail("Для TikTok нужна Связка ключей (Keychain).", EXIT_ARGS)
+    settings = _settings()
+    account = _account_ref(settings, ref)
+    if account is None or account.id is None:
+        _fail("Аккаунтов нет: reelsclipper ig login", EXIT_ARGS)
+    saved = get_tt_credentials(settings)
+    if saved and not keys:
+        key, secret = saved[0], saved[1]
+    else:
+        key = typer.prompt(
+            "client_key приложения TikTok", default=saved[0] if saved else None
+        ).strip()
+        secret = typer.prompt(
+            "client_secret",
+            hide_input=True,
+            default=saved[1] if saved else None,
+            show_default=False,
+        ).strip()
+    typer.echo(
+        f"Открываю браузер: войди в TikTok для @{account.username}. "
+        f"Адрес возврата должен быть внесён в приложение: {tiktok_redirect(settings)}"
+    )
+    try:
+        done = login(Credentials(key, secret), mode=mode, port=settings.tt_port)
+        saved_refresh: list[str] = []
+        with TikTokClient(
+            Credentials(key, secret, done.refresh_token), on_refresh=saved_refresh.append
+        ) as client:
+            open_id, name = client.profile()
+    except TikTokError as exc:
+        _fail(str(exc), EXIT_ARGS)
+    token = saved_refresh[-1] if saved_refresh else done.refresh_token
+    if not (set_tt_credentials(key, secret) and set_tt_account_token(account.ig_user_id, token)):
+        _fail("Не удалось записать ключи в Связку ключей.", EXIT_ARGS)
+    with Store(settings.db_path) as store:
+        store.set_account_tiktok(account.id, open_id, name, None, mode, privacy)
+    note = (
+        "Файл придёт в приложение TikTok: опубликуй его там."
+        if mode == "draft"
+        else ("Пока приложение TikTok не прошло аудит, посты будут только приватными.")
+    )
+    typer.echo(f"TikTok «{name}» привязан к @{account.username} (режим {mode}). {note}")
+
+
+def tiktok_redirect(settings: Settings) -> str:
+    from reelsclipper.adapters.tiktok import redirect_uri
+
+    return redirect_uri(settings.tt_port)
+
+
+@tt_app.command("status")
+def tt_status() -> None:
+    """Привязки аккаунтов и отправки за сутки."""
+    from reelsclipper.health import TT_DAILY
+
+    settings = _settings()
+    if not settings.db_path.exists():
+        _fail("Аккаунтов нет: reelsclipper ig login", EXIT_ARGS)
+    with Store(settings.db_path) as store:
+        for a in store.list_accounts():
+            if not a.tt_open_id:
+                typer.echo(f"@{a.username}: TikTok не привязан")
+                continue
+            note = f", проблема: {a.tt_problem}" if a.tt_problem else ""
+            used = store.count_tt_sent_since(
+                a.tt_open_id, a.tt_mode, datetime.now(UTC) - timedelta(hours=24)
+            )
+            extra = f", {a.tt_privacy}" if a.tt_mode == "direct" else ""
+            typer.echo(
+                f"@{a.username}: {a.tt_display_name} (режим {a.tt_mode}{extra}), "
+                f"за сутки {used} из {TT_DAILY[a.tt_mode]}{note}"
+            )
+
+
+@tt_app.command("test")
+def tt_test(
+    ref: str | None = typer.Argument(None, metavar="[@аккаунт|id]", help="Без него основной."),
+) -> None:
+    """Проверка доступа без загрузки: запрос профиля аккаунта TikTok."""
+    from reelsclipper.adapters.tiktok import TikTokError
+
+    settings = _settings()
+    account = _account_ref(settings, ref)
+    if account is None:
+        _fail("Аккаунтов нет: reelsclipper ig login", EXIT_ARGS)
+    client = _tt_client(settings, account)
+    try:
+        with client:
+            _, name = client.profile()
+    except TikTokError as exc:
+        _fail(str(exc), EXIT_PUBLISH)
+    typer.echo(f"Доступ жив, аккаунт «{name}».")
+
+
+@tt_app.command("unlink")
+def tt_unlink(
+    ref: str | None = typer.Argument(None, metavar="[@аккаунт|id]", help="Без него основной."),
+) -> None:
+    """Отвязать аккаунт TikTok и удалить его токен."""
+    from reelsclipper import tiktok
+
+    settings = _settings()
+    account = _account_ref(settings, ref)
+    if account is None:
+        _fail("Аккаунтов нет: reelsclipper ig login", EXIT_ARGS)
+    with Store(settings.db_path) as store:
+        had = tiktok.unlink(store, account)
+    typer.echo("TikTok отвязан." if had else "У аккаунта не было TikTok.")
+
+
+@tt_app.command("mode")
+def tt_mode(
+    value: str = typer.Argument(..., metavar="draft|direct"),
+    ref: str | None = typer.Argument(None, metavar="[@аккаунт|id]", help="Без него основной."),
+) -> None:
+    """Режим аккаунта: черновик или прямая публикация (смена режима: повтори `tt login --mode`)."""
+    from reelsclipper import tiktok
+    from reelsclipper.adapters.tiktok import TikTokError
+
+    settings = _settings()
+    account = _account_ref(settings, ref)
+    if account is None:
+        _fail("Аккаунтов нет: reelsclipper ig login", EXIT_ARGS)
+    try:
+        with Store(settings.db_path) as store:
+            tiktok.set_mode(store, account, value)
+    except TikTokError as exc:
+        _fail(str(exc), EXIT_ARGS)
+    typer.echo(
+        f"Режим @{account.username}: {value}. Если вход делался в другом режиме, "
+        f"повтори `reelsclipper tt login --mode {value}`."
+    )
+
+
+@tt_app.command("privacy")
+def tt_privacy(
+    value: str = typer.Argument(..., metavar="SELF_ONLY|MUTUAL_FOLLOW_FRIENDS|…"),
+    ref: str | None = typer.Argument(None, metavar="[@аккаунт|id]", help="Без него основной."),
+) -> None:
+    """Приватность прямой публикации (до аудита TikTok принимает только SELF_ONLY)."""
+    from reelsclipper import tiktok
+    from reelsclipper.adapters.tiktok import TikTokError
+
+    settings = _settings()
+    account = _account_ref(settings, ref)
+    if account is None:
+        _fail("Аккаунтов нет: reelsclipper ig login", EXIT_ARGS)
+    try:
+        with Store(settings.db_path) as store:
+            tiktok.set_mode(store, account, None, value)
+    except TikTokError as exc:
+        _fail(str(exc), EXIT_ARGS)
+    typer.echo(f"Приватность прямых постов @{account.username}: {value}.")
+
+
+@tt_app.command("send")
+def tt_send(
+    pub_id: int = typer.Argument(..., metavar="ПУБЛИКАЦИЯ", help="Номер из reelsclipper queue."),
+    again: bool = typer.Option(False, "--again", help="Отправить ещё раз, даже если уже ушло."),
+) -> None:
+    """Отправить опубликованный Reel в TikTok аккаунта (после сбоя или вручную)."""
+    from reelsclipper import tiktok
+    from reelsclipper.adapters.tiktok import TikTokError
+    from reelsclipper.models import TtStatus
+
+    settings = _settings()
+    if not settings.db_path.exists():
+        _fail("Нет публикации: reelsclipper queue", EXIT_ARGS)
+    log = JobLog(settings.data_dir, name=PUBLISH_LOG)
+    try:
+        with Store(settings.db_path) as store:
+            with publish_lock(settings.publish_lock) as locked:
+                if not locked:
+                    _fail("Идёт другой проход публикации, повтори через минуту.", EXIT_STAGE)
+                try:
+                    tiktok.prepare_send(store, pub_id, again=again)
+                except TikTokError as exc:
+                    _fail(str(exc), EXIT_ARGS)
+                _publisher(store, settings, log).run_tiktok(_now(), only=pub_id)
+            post = store.get_tt_post(pub_id)
+    finally:
+        log.close()
+    if post is None or post.status != TtStatus.SENT:
+        _fail(f"Не отправлено: {post.error if post else 'нет данных'}", EXIT_PUBLISH)
+    where = "в черновики TikTok: опубликуй в приложении" if post.mode == "draft" else "в TikTok"
+    typer.echo(f"Reel отправлен {where}.")
 
 
 def _tg_client(settings: Settings) -> Any:

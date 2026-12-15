@@ -172,6 +172,7 @@ function route() {
   if (name === "posts") return viewPosts();
   if (name === "telegram") return viewTelegram();
   if (name === "youtube") return viewYoutube();
+  if (name === "tiktok") return viewTiktok();
   if (name === "analytics") return viewAnalytics(Number(parts[1]) || null);
   if (name === "templates") return viewTemplates(parts[1]);
   if (name === "settings") return viewSettings();
@@ -1725,7 +1726,7 @@ async function loadPlan() {
         <div class="small muted">${h(r.job_title)} · клип ${h(r.clip)}</div>
         ${pubProgress(r)}${pubError(r)}</td>
       <td class="small">${["queued", "paused", "failed"].includes(r.status) && accList().length > 1 ? accSelect(`data-pacc="${r.id}"`, r.account?.id, busyPubs.has(r.job_id)) : r.account ? "@" + h(r.account.username) : "—"}</td>
-      <td>${badge(r.status, r.status_label)}${tgMark(r)}${ytMark(r)}${r.permalink ? `<div class="small"><a href="${h(r.permalink)}" target="_blank" rel="noreferrer">Открыть Reel</a></div>` : ""}</td>
+      <td>${badge(r.status, r.status_label)}${tgMark(r)}${ytMark(r)}${ttMark(r)}${r.permalink ? `<div class="small"><a href="${h(r.permalink)}" target="_blank" rel="noreferrer">Открыть Reel</a></div>` : ""}</td>
       <td class="actions">${planActions(r, busyPubs.has(r.job_id))}</td></tr>`).join("")}
     </tbody></table>`;
   box.querySelectorAll("[data-pact]").forEach((el) => {
@@ -1765,6 +1766,14 @@ function ytMark(r) {
   return `<div class="small ${bad ? "" : "muted"}" ${y.error ? `title="${h(y.error)}"` : ""}>YouTube: ${bad ? `<b>${h(y.label)}</b>` : h(y.label)}${link}${(bad || y.status === "skipped") && y.error ? `<div class="muted">${h(y.error)}</div>` : ""}</div>`;
 }
 
+function ttMark(r) {
+  const t = r.tiktok;
+  if (!t) return "";
+  const bad = t.status === "failed";
+  const where = t.status === "sent" && t.mode === "draft" ? " (в черновиках: опубликуй в приложении)" : "";
+  return `<div class="small ${bad ? "" : "muted"}" ${t.error ? `title="${h(t.error)}"` : ""}>TikTok: ${bad ? `<b>${h(t.label)}</b>` : h(t.label)}${where}${(bad || t.status === "skipped") && t.error ? `<div class="muted">${h(t.error)}</div>` : ""}</div>`;
+}
+
 function planActions(r, busy) {
   const b = (act, label, cls = "") => `<button class="btn small ${cls}" data-pact="${act}" ${busy ? "disabled" : ""}>${label}</button>`;
   if (r.status === "published") {
@@ -1772,6 +1781,7 @@ function planActions(r, busy) {
       accList().length > 1 ? b("also", "Ещё и в другой аккаунт…") : "",
       r.telegram?.status === "failed" ? b("tg", "Отправить в Telegram ещё раз", "primary") : "",
       r.youtube?.status === "failed" ? b("yt", "Отправить на YouTube ещё раз", "primary") : "",
+      r.tiktok?.status === "failed" ? b("tt", "Отправить в TikTok ещё раз", "primary") : "",
     ].filter(Boolean).join(" ");
   }
   if (r.status === "removed") return b("restore", "Вернуть");
@@ -1809,6 +1819,7 @@ function pubAction(id, act, rows) {
   if (act === "retry") return go("retry", {}, "Повторю при следующем проходе");
   if (act === "tg") return go("telegram", {}, "Отправляю в Telegram…");
   if (act === "yt") return go("youtube", {}, "Отправляю на YouTube…");
+  if (act === "tt") return go("tiktok", {}, "Отправляю в TikTok…");
   if (act === "cancel") return confirmBox(`Отменить загрузку «${r.hook || "клип " + r.clip}»? Reel вернётся в план на ближайший свободный слот.`, "Отменить загрузку", () => go("cancel", {}, "Загрузка отменена, Reel снова в плане"));
   if (act === "now") return confirmBox(`Опубликовать «${r.hook || "клип " + r.clip}» в Instagram прямо сейчас?`, "Опубликовать", () => go("now", {}, "Публикую…"), false);
   if (act === "also") {
@@ -1942,6 +1953,81 @@ function tgHint(msg) {
 function tgErr(msg) {
   const hint = tgHint(msg);
   return `${h(msg)}${hint ? `<div class="muted">${h(hint)}</div>` : ""}`;
+}
+
+// --- TikTok (#166) ------------------------------------------------------------------------
+
+const TT_MODE = { draft: "Черновик (публикую сам в приложении)", direct: "Прямая публикация (до аудита только приватно)" };
+const TT_PRIVACY = { SELF_ONLY: "Только я", MUTUAL_FOLLOW_FRIENDS: "Друзья", FOLLOWER_OF_CREATOR: "Подписчики", PUBLIC_TO_EVERYONE: "Все" };
+
+function ttHint(msg) {
+  const m = String(msg || "").toLowerCase();
+  if (m.includes("отозван") || m.includes("войди заново")) return "Нажми «Войти заново» у аккаунта и подтверди доступ в браузере.";
+  if (m.includes("ключи приложения")) return "Проверь client_key и client_secret в кабинете developers.tiktok.com, раздел приложения.";
+  if (m.includes("аудит")) return "Пока приложение не прошло аудит TikTok, прямые посты только приватные. Для публичных используй режим «Черновик».";
+  if (m.includes("порт")) return "Закрой программу, которая занимает порт входа, или смени REELSCLIPPER_TT_PORT и адрес возврата в приложении TikTok.";
+  if (m.includes("черновик")) return "Открой приложение TikTok на телефоне, опубликуй или удали старые черновики.";
+  return "";
+}
+
+async function viewTiktok() {
+  render(`<h1>TikTok</h1><div class="card muted">Проверяю…</div>`);
+  let st;
+  try { st = await api("/api/tt"); } catch (e) { return fail(e); }
+  const linked = st.accounts.filter((a) => a.open_id);
+  const waiting = st.accounts.some((a) => a.login && a.login.status === "waiting");
+  const summary = linked.length
+    ? `Работает: Reels ${linked.map((a) => "@" + h(a.username)).join(", ")} после выхода в Instagram уходят в TikTok.`
+    : "Пока не настроено: пройди шаги ниже сверху вниз.";
+  const s1 = st.keys ? "done" : "todo";
+  const s2 = st.keys ? "done" : "todo";
+  const s3 = !st.keys ? "wait" : linked.length ? "done" : "todo";
+  const rows = st.accounts.map((a) => {
+    const err = a.problem || (a.login && a.login.status === "error" ? a.login.message : "");
+    const state = a.login && a.login.status === "waiting" ? `<span class="muted">${h(a.login.message)}</span>` : a.open_id ? `<span class="acc-dot ok"></span>${h(a.name || a.open_id)} <span class="muted">(за сутки ${a.used} из ${a.total})</span>` : `<span class="muted">не привязан</span>`;
+    const mode = a.open_id ? `<select data-tt="mode" data-aid="${a.id}">${Object.entries(TT_MODE).map(([k, v]) => `<option value="${k}" ${a.mode === k ? "selected" : ""}>${v}</option>`).join("")}</select> ${a.mode === "direct" ? `<select data-tt="privacy" data-aid="${a.id}">${Object.entries(TT_PRIVACY).map(([k, v]) => `<option value="${k}" ${a.privacy === k ? "selected" : ""}>${v}</option>`).join("")}</select>` : ""}` : `<select data-tt="newmode" data-aid="${a.id}"><option value="draft">Черновик</option><option value="direct">Прямая публикация</option></select>`;
+    const btns = a.open_id ? `<button class="btn small" data-tt="login" data-aid="${a.id}" ${waiting ? "disabled" : ""}>Войти заново</button> <button class="btn small link danger" data-tt="unlink" data-aid="${a.id}">Отвязать</button>` : `<button class="btn small primary" data-tt="login" data-aid="${a.id}" ${waiting ? "disabled" : ""}>Войти</button>`;
+    const hint = ttHint(err);
+    return `<tr><td>@${h(a.username)}</td><td>${state}${err ? `<div class="small field-error">${h(err)}${hint ? `<div class="muted">${h(hint)}</div>` : ""}</div>` : ""}</td><td>${mode}</td><td>${btns}</td></tr>`;
+  }).join("");
+  render(`<h1>TikTok</h1>
+    <div class="card">
+      <p style="margin-top:0"><b>Что делает этот раздел.</b> Когда Reel выходит в Instagram, приложение отправляет тот же ролик в TikTok аккаунта. Режим «Черновик»: файл приходит в приложение TikTok, ты правишь подпись и жмёшь «Опубликовать» (подпись придёт тебе в Telegram). Режим «Прямая публикация»: приложение публикует само, но пока приложение TikTok не прошло аудит, посты приватные.</p>
+      <p class="small muted" style="margin-bottom:0">Аудит для личного инструмента на свои аккаунты TikTok по своим правилам не даёт, поэтому для публичных постов выбирай «Черновик». Пароль приложение не видит.</p>
+      <p class="small" style="margin-bottom:0"><b>${summary}</b></p>
+    </div>
+    ${tgStep(1, s1, "Создай приложение TikTok", `<ol class="small tg-list"><li>Открой developers.tiktok.com, войди, создай приложение (Manage apps, Connect an app).</li><li>Добавь продукты Login Kit и Content Posting API, права user.info.basic, video.upload, video.publish.</li><li>В Login Kit для рабочего стола внеси адрес возврата: <b>${h(st.redirect_uri)}</b></li><li>Скопируй client_key и client_secret.</li></ol>`)}
+    ${tgStep(2, s2, "Вставь ключи приложения", st.keys
+      ? `<div class="row"><span class="small">Ключи сохранены в Связке ключей, на экране не показываются.</span><span class="spacer"></span><button class="btn small link danger" id="tt-del">Удалить ключи</button></div>`
+      : `<form id="tt-form" autocomplete="off"><label class="field"><span>client_key</span><input type="text" name="client_key" placeholder="awxxxxxxxxxxxxxxxx"><div class="field-error"></div></label><label class="field"><span>client_secret</span><input type="password" name="client_secret"><div class="field-error"></div></label><div class="row"><span class="spacer"></span><button class="btn primary">Сохранить</button></div></form>`)}
+    ${tgStep(3, s3, "Войди в TikTok и выбери режим", st.accounts.length
+      ? `<table class="tbl"><thead><tr><th>Аккаунт</th><th>TikTok</th><th>Режим</th><th></th></tr></thead><tbody>${rows}</tbody></table><div class="small muted">Кнопка «Войти» открывает браузер: войди в TikTok и подтверди доступ. Режим выбирается до входа (у каждого свои права); смена режима у привязанного аккаунта требует войти заново. Вышедшие раньше привязки Reels в TikTok не попадают.</div>`
+      : `<div class="small muted">Сначала подключи аккаунт Instagram.</div>`)}`);
+  const form = document.getElementById("tt-form");
+  if (form) form.onsubmit = async (ev) => {
+    ev.preventDefault();
+    const fd = new FormData(form);
+    try { await api("/api/tt/keys", { method: "PUT", body: { client_key: fd.get("client_key"), client_secret: fd.get("client_secret") } }); toast("Ключи сохранены"); viewTiktok(); } catch (e) { fail(e); }
+  };
+  const del = document.getElementById("tt-del");
+  if (del) del.onclick = () => confirmBox("Удалить ключи приложения TikTok?", "Удалить", async () => {
+    try { await api("/api/tt/keys", { method: "DELETE" }); viewTiktok(); } catch (e) { fail(e); }
+  });
+  document.querySelectorAll("[data-tt]").forEach((el) => {
+    const aid = el.dataset.aid;
+    const pick = (name) => document.querySelector(`[data-tt="${name}"][data-aid="${aid}"]`);
+    if (el.dataset.tt === "login") el.onclick = async () => {
+      const chosen = pick("newmode")?.value || pick("mode")?.value || "draft";
+      try { await api(`/api/ig/${aid}/tiktok`, { method: "POST", body: { mode: chosen, privacy: pick("privacy")?.value || "SELF_ONLY" } }); toast("Открой окно браузера и подтверди вход"); viewTiktok(); } catch (e) { fail(e); }
+    };
+    if (el.dataset.tt === "unlink") el.onclick = () => confirmBox("Отвязать TikTok? Reels аккаунта перестанут уходить в TikTok.", "Отвязать", async () => {
+      try { await api(`/api/ig/${aid}/tiktok`, { method: "DELETE" }); viewTiktok(); } catch (e) { fail(e); }
+    });
+    if (el.dataset.tt === "mode" || el.dataset.tt === "privacy") el.onchange = async () => {
+      try { await api(`/api/ig/${aid}/tiktok/mode`, { method: "PUT", body: { mode: pick("mode")?.value, privacy: pick("privacy")?.value } }); toast("Сохранено. Если режим сменился, войди заново"); viewTiktok(); } catch (e) { fail(e); }
+    };
+  });
+  if (waiting && current.name === "tiktok") setTimeout(() => { if (current.name === "tiktok") viewTiktok(); }, 2000);
 }
 
 function tgStep(n, state, title, body) {
@@ -2094,6 +2180,7 @@ function healthRows(hl) {
   return `<div class="acc-info small">
     <div><span class="muted">Токен:</span> ${dot(hl.token.level)}${h(hl.token.text)}${hl.token.checked_at ? ` <span class="muted">(проверен ${ago(hl.token.checked_at)})</span>` : ""}</div>
     <div><span class="muted">Публикации за 24 ч:</span> ${dot(hl.quota.level)}${hl.quota.used} из ${hl.quota.total}</div>
+    ${hl.tiktok ? `<div><span class="muted">TikTok:</span> ${dot(hl.tiktok.level)}${h(hl.tiktok.name)} (${hl.tiktok.mode === "draft" ? "черновик" : "прямая"}), за сутки ${hl.tiktok.quota.used} из ${hl.tiktok.quota.total}${hl.tiktok.problem ? ` <span class="field-error">${h(hl.tiktok.problem)}</span>` : ""}</div>` : ""}
     <div><span class="muted">Последняя успешная:</span> ${hl.last_success_at ? ago(hl.last_success_at) : "ещё не было"}</div>
     <div><span class="muted">Последняя ошибка:</span> ${err ? `${h(err.text)} <span class="muted">(${ago(err.at)})</span>` : "нет"}</div>
     <div><span class="muted">В очереди:</span> ${hl.queued}</div></div>`;

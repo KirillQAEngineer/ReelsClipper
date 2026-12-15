@@ -44,6 +44,7 @@ from reelsclipper import (
     worker,
 )
 from reelsclipper.adapters.telegram import TelegramError
+from reelsclipper.adapters.tiktok import TikTokError
 from reelsclipper.adapters.youtube import YouTubeError
 from reelsclipper.assets import ICON_PNG
 from reelsclipper.config import Settings, load_settings
@@ -64,6 +65,7 @@ from reelsclipper.models import (
     PublicationStatus,
     Stage,
     TgPost,
+    TtPost,
     YtPost,
     utcnow,
 )
@@ -74,6 +76,7 @@ from reelsclipper.secrets import can_store, mask
 from reelsclipper.services import (
     QUEUE_LABELS,
     TG_LABELS,
+    TT_LABELS,
     TYPE_LABELS,
     YT_LABELS,
     ServiceError,
@@ -132,11 +135,15 @@ class GuiContext:
     # YouTube (#143): вход в браузере и проверка канала; тесты подменяют фейками.
     yt_login: Callable[[Any], str] = field(default_factory=lambda: _yt_login)
     yt_client: Callable[[Any], Any] = field(default_factory=lambda: _yt_client)
+    # TikTok (#165): вход в браузере и проверка аккаунта; тесты подменяют фейками.
+    tt_login: Callable[[Any, str, int], Any] = field(default_factory=lambda: _tt_login)
+    tt_client: Callable[..., Any] = field(default_factory=lambda: _tt_client)
     # Обновление (#153): git и uv; тесты подменяют на фейк.
     update_run: Callable[..., Any] = field(default=subprocess.run)
     update_dir: Path | None = None  # корень установки; по умолчанию по расположению пакета
     _yt_logins: dict[int, dict[str, Any]] = field(default_factory=dict)
     _yt_lock: Any = field(default_factory=lambda: __import__("threading").RLock())
+    _tt_logins: dict[int, dict[str, Any]] = field(default_factory=dict)
     _sched_cache: tuple[float, dict[str, Any]] | None = None
 
     def settings(self) -> Settings:
@@ -167,6 +174,18 @@ def _yt_client(creds: Any) -> Any:
     from reelsclipper.adapters.youtube import YouTubeClient
 
     return YouTubeClient(creds)
+
+
+def _tt_login(creds: Any, mode: str, port: int) -> Any:
+    from reelsclipper.adapters.tiktok import login
+
+    return login(creds, mode=mode, port=port)
+
+
+def _tt_client(creds: Any, on_refresh: Any = None) -> Any:
+    from reelsclipper.adapters.tiktok import TikTokClient
+
+    return TikTokClient(creds, on_refresh=on_refresh)
 
 
 def _tmdb_client(key: str) -> Any:
@@ -479,6 +498,7 @@ def make_app(ctx: GuiContext) -> Bottle:
                         account=acc_of(s, pub),
                         tg=s.get_tg_post(pub.id),
                         yt=s.get_yt_post(pub.id),
+                        tt=s.get_tt_post(pub.id),
                     )
                     if pub
                     else None,
@@ -513,6 +533,18 @@ def make_app(ctx: GuiContext) -> Bottle:
             "url": f"https://youtube.com/shorts/{yt.video_id}" if yt.video_id else None,
         }
 
+    def tt_view(tt: TtPost | None) -> dict[str, Any] | None:
+        """Отметка TikTok у публикации: ``None``, если аккаунта TikTok не было."""
+        if tt is None:
+            return None
+        return {
+            "status": tt.status.value,
+            "label": TT_LABELS[tt.status.value],
+            "mode": tt.mode,
+            "error": tt.error,
+            "sent_at": tt.sent_at,
+        }
+
     def pub_view(
         settings: Settings,
         p: Publication,
@@ -522,11 +554,13 @@ def make_app(ctx: GuiContext) -> Bottle:
         account: IgAccount | None = None,
         tg: TgPost | None = None,
         yt: YtPost | None = None,
+        tt: TtPost | None = None,
     ) -> dict[str, Any]:
         when = p.published_at if p.status == PublicationStatus.PUBLISHED else p.slot_at
         return {
             "telegram": tg_view(tg),
             "youtube": yt_view(yt),
+            "tiktok": tt_view(tt),
             "account": {"id": account.id, "username": account.username} if account else None,
             "id": p.id,
             "job_id": p.job_id,
@@ -1983,6 +2017,212 @@ def make_app(ctx: GuiContext) -> Bottle:
         response.status = 202
         return spawn("yt_send", {"pub": pub_id, "again": again}, pub.job_id)
 
+    # --- TikTok (#165) -------------------------------------------------------------------
+
+    def tt_state() -> dict[str, Any]:
+        from reelsclipper.adapters.tiktok import DAILY, redirect_uri
+        from reelsclipper.secrets import get_tt_credentials
+
+        settings = ctx.settings()
+        found = get_tt_credentials(settings)
+        accounts_: list[dict[str, Any]] = []
+        if settings.db_path.exists():
+            with store() as s:
+                now = ctx.now() - timedelta(hours=24)
+                accounts_ = [
+                    {
+                        "id": a.id,
+                        "username": a.username,
+                        "open_id": a.tt_open_id,
+                        "name": a.tt_display_name,
+                        "mode": a.tt_mode,
+                        "privacy": a.tt_privacy,
+                        "problem": a.tt_problem,
+                        "used": s.count_tt_sent_since(a.tt_open_id, a.tt_mode, now)
+                        if a.tt_open_id
+                        else 0,
+                        "total": DAILY[a.tt_mode],
+                        "login": ctx._tt_logins.get(a.id or 0),
+                    }
+                    for a in s.list_accounts()
+                ]
+        return {
+            "keys": bool(found),
+            "redirect_uri": redirect_uri(settings.tt_port),
+            "accounts": accounts_,
+        }
+
+    @app.get("/api/tt")
+    @api
+    def tt_status() -> dict[str, Any]:
+        return tt_state()
+
+    @app.put("/api/tt/keys")
+    @api
+    def tt_keys_save() -> dict[str, Any]:
+        from reelsclipper.secrets import set_tt_credentials
+
+        data = body()
+        client_key = str(data.get("client_key") or "").strip()
+        client_secret = str(data.get("client_secret") or "").strip()
+        if not client_key:
+            raise ApiError(422, "Укажи client_key", "client_key")
+        if not client_secret:
+            raise ApiError(422, "Укажи client_secret", "client_secret")
+        if not set_tt_credentials(client_key, client_secret):
+            raise ApiError(
+                422,
+                "Нужна Связка ключей (Keychain): TikTok меняет токен при каждом обновлении, "
+                "без хранилища вход потеряется",
+            )
+        return tt_state()
+
+    @app.delete("/api/tt/keys")
+    @api
+    def tt_keys_delete() -> dict[str, Any]:
+        from reelsclipper.secrets import delete_tt_credentials
+
+        delete_tt_credentials()
+        return tt_state()
+
+    @app.post("/api/ig/<aid:int>/tiktok")
+    @api
+    def tt_login_start(aid: int) -> dict[str, Any]:
+        """Вход в TikTok для аккаунта: браузер открывается на этом ПК, окно опрашивает итог."""
+        import threading
+
+        from reelsclipper.adapters.tiktok import MODES, PRIVACIES, Credentials
+        from reelsclipper.secrets import (
+            can_store,
+            delete_tt_account_token,
+            get_tt_credentials,
+            set_tt_account_token,
+        )
+
+        data = body()
+        mode = str(data.get("mode") or "draft")
+        privacy = str(data.get("privacy") or "SELF_ONLY")
+        if mode not in MODES:
+            raise ApiError(422, f"Режим: {', '.join(MODES)}", "mode")
+        if privacy not in PRIVACIES:
+            raise ApiError(422, f"Приватность: {', '.join(PRIVACIES)}", "privacy")
+        settings = ctx.settings()
+        with store() as s:
+            account = s.get_account(aid)
+        if account is None:
+            raise ApiError(404, f"Нет аккаунта {aid}")
+        found = get_tt_credentials(settings)
+        if found is None:
+            raise ApiError(409, "Сначала сохрани ключи приложения TikTok (шаг 2)")
+        if not can_store():
+            raise ApiError(409, "Нужна Связка ключей (Keychain): токен TikTok меняется при входе")
+        key, secret = found[0], found[1]
+        with ctx._yt_lock:
+            if (ctx._tt_logins.get(aid) or {}).get("status") == "waiting":
+                return tt_state()
+            mine = {"status": "waiting", "message": "Жду вход в браузере…"}
+            ctx._tt_logins[aid] = mine
+
+        def still_mine() -> bool:
+            return ctx._tt_logins.get(aid) is mine  # отвязка во время входа его отменяет
+
+        def run() -> None:
+            try:
+                done = ctx.tt_login(Credentials(key, secret), mode, settings.tt_port)
+                latest = [done.refresh_token]
+                client = ctx.tt_client(
+                    Credentials(key, secret, done.refresh_token), on_refresh=latest.append
+                )
+                try:
+                    open_id, name = client.profile()
+                finally:
+                    client.close()
+                if not still_mine():
+                    return
+                if not set_tt_account_token(account.ig_user_id, latest[-1]):
+                    raise TikTokError("Не удалось записать токен в Связку ключей", "auth")
+                with ctx._yt_lock:
+                    if not still_mine():
+                        delete_tt_account_token(account.ig_user_id)
+                        return
+                    with store() as s:
+                        s.set_account_tiktok(aid, open_id, name, None, mode, privacy)
+                    ctx._tt_logins[aid] = {"status": "done", "message": f"Аккаунт «{name}»"}
+            except TikTokError as exc:
+                if still_mine():
+                    ctx._tt_logins[aid] = {"status": "error", "message": str(exc)}
+            except Exception as exc:
+                if still_mine():
+                    ctx._tt_logins[aid] = {
+                        "status": "error",
+                        "message": f"Вход не удался: {mask(str(exc))}",
+                    }
+
+        threading.Thread(target=run, daemon=True).start()
+        response.status = 202
+        return tt_state()
+
+    @app.delete("/api/ig/<aid:int>/tiktok")
+    @api
+    def tt_unlink(aid: int) -> dict[str, Any]:
+        from reelsclipper import tiktok
+
+        with store() as s:
+            account = s.get_account(aid)
+            if account is None:
+                raise ApiError(404, f"Нет аккаунта {aid}")
+            with ctx._yt_lock:
+                ctx._tt_logins.pop(aid, None)
+                tiktok.unlink(s, account)
+        return tt_state()
+
+    @app.put("/api/ig/<aid:int>/tiktok/mode")
+    @api
+    def tt_mode(aid: int) -> dict[str, Any]:
+        from reelsclipper import tiktok
+
+        data = body()
+        with store() as s:
+            account = s.get_account(aid)
+            if account is None:
+                raise ApiError(404, f"Нет аккаунта {aid}")
+            try:
+                tiktok.set_mode(
+                    s,
+                    account,
+                    str(data.get("mode") or "") or None,
+                    str(data.get("privacy") or "") or None,
+                )
+            except TikTokError as exc:
+                raise ApiError(422, str(exc), "mode") from None
+        return tt_state()
+
+    @app.post("/api/queue/<pub_id:int>/tiktok")
+    @api
+    def queue_tiktok(pub_id: int) -> dict[str, Any]:
+        """«Отправить в TikTok ещё раз»: отправка идёт в фоне, как «Опубликовать сейчас»."""
+        settings = ctx.settings()
+        again = bool(body().get("again"))
+        existing = worker.find_active(settings.data_dir, "tt_send", pub=pub_id)
+        if existing is not None:
+            response.status = 202
+            return {"worker": worker_view(existing)}
+        with store() as s:
+            pub = services.get_pub(s, pub_id)
+            post = s.get_tt_post(pub_id)
+            if pub.status != PublicationStatus.PUBLISHED:
+                raise ApiError(409, "Reel ещё не опубликован в Instagram")
+            if post is None:
+                acc = acc_of(s, pub)
+                if acc is None or not acc.tt_open_id:
+                    raise ApiError(409, "У аккаунта нет TikTok: вкладка TikTok")
+            if post is not None and post.status.value == "sent" and not again:
+                raise ApiError(409, "Уже отправлен в TikTok")
+            if post is not None and post.status.value in ("pending", "sending"):
+                raise ApiError(409, "Отправка уже в очереди или идёт")
+        response.status = 202
+        return spawn("tt_send", {"pub": pub_id, "again": again}, pub.job_id)
+
     # --- уведомления владельцу в Telegram (#133) ----------------------------------------
 
     def owner_state() -> dict[str, Any]:
@@ -2126,6 +2366,7 @@ def make_app(ctx: GuiContext) -> Bottle:
             pubs = services.list_plan(s, str(request.query.get("all") or "0") == "1")
             tgs = {t.publication_id: t for t in s.list_tg_posts()}
             yts = {t.publication_id: t for t in s.list_yt_posts()}
+            tts = {t.publication_id: t for t in s.list_tt_posts()}
             return [
                 pub_view(
                     settings,
@@ -2136,6 +2377,7 @@ def make_app(ctx: GuiContext) -> Bottle:
                     account=r["account"],
                     tg=tgs.get(r["pub"].id),
                     yt=yts.get(r["pub"].id),
+                    tt=tts.get(r["pub"].id),
                 )
                 for r in services.plan_rows(s, pubs)
             ]
@@ -2154,6 +2396,7 @@ def make_app(ctx: GuiContext) -> Bottle:
                 account=acc_of(s, pub),
                 tg=s.get_tg_post(pub.id),
                 yt=s.get_yt_post(pub.id),
+                tt=s.get_tt_post(pub.id),
             )
 
     @app.post("/api/queue/<pub_id:int>/move")

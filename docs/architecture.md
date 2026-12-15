@@ -168,6 +168,9 @@ src/reelsclipper/
   tiktok.py       [#164] make_client(settings, account) (ключи приложения `tiktok` + токен аккаунта
                       `tiktok:<ig_user_id>`; новый токен обновления сразу в keyring), unlink,
                       set_mode (draft/direct, приватность), prepare_send (очередь для `tt send`)
+                  cli.py [#165]: группа `tt` (login/status/test/mode/privacy/unlink/send); login: ключи
+                      приложения скрытым вводом, браузер, профиль, запись в Связку ключей; send идёт
+                      под замком публикации, как `yt send`
   health.py       [#134] здоровье аккаунта из базы: токен (ok/warn/bad), публикации за 24 ч из 50,
                       последняя ошибка и успех, очередь; due_for_check: раз в сутки публикатор
                       проверяет токен (Publisher._probe_token); поле health в accounts.view;
@@ -576,6 +579,13 @@ ReelsClipper.app (~/Applications, скрипт запускает .venv прое
                   commits, reason, checked_at, stale}; POST /api/update/check проверяет сейчас;
                   POST /api/update/apply обновляет (409 с причиной, если занято; restart: true,
                   когда код поменялся) (#153, плашка в боковой панели и карточка в «Настройках»)
+       GET /api/tt -> {keys, redirect_uri, accounts: [{id, username, open_id, name, mode, privacy,
+                  problem, used, total, login}]} (#166, вкладка «TikTok», #/tiktok); PUT /api/tt/keys
+                  {client_key, client_secret} (в ответе их нет; нужна Связка ключей); DELETE /api/tt/keys;
+                  POST /api/ig/<id>/tiktok {mode?, privacy?} -> 202, вход в браузере в фоне (окно
+                  опрашивает `login`); DELETE /api/ig/<id>/tiktok; PUT /api/ig/<id>/tiktok/mode
+                  {mode?, privacy?}; POST /api/queue/<id>/tiktok {again?} -> воркер tt_send;
+                  в строке очереди `tiktok: {status, label, mode, error, sent_at}` или null
        GET /api/yt -> {keys, accounts: [{id, username, channel_id, title, privacy, problem,
                   login}], quota: {used, total}} (#143, вкладка «YouTube», #/youtube);
                   PUT /api/yt/keys {client_id, client_secret} кладёт ключи приложения в Keychain
