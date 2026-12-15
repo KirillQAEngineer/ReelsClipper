@@ -967,6 +967,35 @@ def ig_accounts(as_json: bool = typer.Option(False, "--json", help="Машинн
         )
 
 
+@ig_app.command("health")
+def ig_health() -> None:
+    """Здоровье аккаунтов: токен, публикации за 24 часа, последняя ошибка, очередь."""
+    settings = _settings()
+    if not settings.db_path.exists():
+        typer.echo("Аккаунтов нет: reelsclipper ig login")
+        return
+    with Store(settings.db_path) as store:
+        data = accounts.list_view(store, settings, _now())
+    if not data["accounts"]:
+        typer.echo("Аккаунтов нет: reelsclipper ig login")
+        return
+    names = {"ok": "в порядке", "warn": "внимание", "bad": "нужно действие"}
+    for a in data["accounts"]:
+        hl = a["health"]
+        typer.echo(f"@{a['username']}: {names[hl['level']]}")
+        typer.echo(f"  токен: {hl['token']['text']}")
+        typer.echo(f"  публикаций за 24 ч: {hl['quota']['used']} из {hl['quota']['total']}")
+        ok = hl["last_success_at"]
+        typer.echo(
+            f"  последняя успешная: {ok.astimezone(settings.tz):%d.%m %H:%M}"
+            if ok
+            else "  последняя успешная: ещё не было"
+        )
+        err = hl["last_error"]
+        typer.echo(f"  последняя ошибка: {err['text']}" if err else "  последняя ошибка: нет")
+        typer.echo(f"  в очереди: {hl['queued']}")
+
+
 @ig_app.command("default")
 def ig_default(ref: str = typer.Argument(..., metavar="@имя|id")) -> None:
     """Сделать аккаунт основным: в него идут новые Reels без выбранного аккаунта."""
