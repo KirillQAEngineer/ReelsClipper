@@ -12,9 +12,12 @@ Instagram принимает файл с ПК только как видео (re
 from __future__ import annotations
 
 import random
+import re
+import secrets
 import shutil
+import time
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -210,3 +213,90 @@ def remove(store: Store, settings: Settings, post_id: int) -> None:
         raise PostError("Пост сейчас публикуется", 5)
     store.delete_post(post_id)
     shutil.rmtree(post_dir(settings, post_id), ignore_errors=True)
+
+
+# --- файлы из окна: временная папка, пока пост не создан ------------------------------
+
+STAGE_ID = re.compile(r"[0-9a-f]{32}")
+STAGE_TTL_S = 24 * 3600
+
+
+def staging_dir(settings: Settings) -> Path:
+    return settings.data_dir / "post_uploads"
+
+
+def stage(
+    settings: Settings, chunks: Iterable[bytes], name: str, declared_size: int | None
+) -> dict[str, str]:
+    """Принимает файл потоком во временную папку; не фото и не видео отклоняется."""
+    kind = item_kind(Path(name.replace("\\", "/").rsplit("/", 1)[-1]))
+    if declared_size is not None and declared_size > MAX_FILE_BYTES:
+        raise PostError(f"{name}: больше 100 МБ")
+    base = staging_dir(settings)
+    base.mkdir(parents=True, exist_ok=True)
+    file_id = secrets.token_hex(16)
+    ext = Path(name).suffix.lower()
+    dest = base / f"{file_id}{ext}"
+    part = dest.with_suffix(".part")
+    size = 0
+    try:
+        with part.open("wb") as fh:
+            for chunk in chunks:
+                size += len(chunk)
+                if size > MAX_FILE_BYTES:
+                    raise PostError(f"{name}: больше 100 МБ")
+                fh.write(chunk)
+        if declared_size is not None and size != declared_size:
+            raise PostError("Загрузка оборвалась: файл пришёл не целиком", 1)
+        part.replace(dest)
+    except BaseException:
+        part.unlink(missing_ok=True)
+        dest.unlink(missing_ok=True)
+        raise
+    return {"file_id": file_id, "name": Path(name).name, "kind": kind}
+
+
+def staged_path(settings: Settings, file_id: str) -> Path:
+    if not STAGE_ID.fullmatch(file_id):
+        raise PostError("Файл не найден: загрузи его заново", 2)
+    found = sorted(staging_dir(settings).glob(f"{file_id}.*"))
+    if not found:
+        raise PostError("Файл не найден: загрузи его заново", 2)
+    return found[0]
+
+
+def discard_staged(settings: Settings, file_ids: Iterable[str]) -> None:
+    for file_id in file_ids:
+        if STAGE_ID.fullmatch(file_id):
+            for path in staging_dir(settings).glob(f"{file_id}.*"):
+                path.unlink(missing_ok=True)
+
+
+def cleanup_staging(settings: Settings, now: float | None = None) -> int:
+    """Удаляет загрузки старше суток, которые так и не стали постом."""
+    cutoff = (now if now is not None else time.time()) - STAGE_TTL_S
+    removed = 0
+    for path in staging_dir(settings).glob("*"):
+        if path.is_file() and path.stat().st_mtime < cutoff:
+            path.unlink(missing_ok=True)
+            removed += 1
+    return removed
+
+
+def view(settings: Settings, post: Post, username: str | None) -> dict[str, Any]:
+    local = post.slot_at.astimezone(settings.tz)
+    return {
+        "id": post.id,
+        "kind": post.kind.value,
+        "account": username,
+        "account_id": post.account_id,
+        "caption": post.caption,
+        "status": post.status.value,
+        "when_local": f"{local:%d.%m %H:%M}",
+        "slot_at": post.slot_at.isoformat(),
+        "error": post.error,
+        "permalink": post.permalink,
+        "items": [
+            {"position": i.position, "kind": i.kind, "duration": i.duration} for i in post.items
+        ],
+    }

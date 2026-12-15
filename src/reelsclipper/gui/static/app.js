@@ -169,6 +169,7 @@ function route() {
   if (name === "queue") return viewQueue();
   if (name === "ig" && parts[1]) return viewAccount(Number(parts[1]));
   if (name === "ig") return viewIg();
+  if (name === "posts") return viewPosts();
   if (name === "telegram") return viewTelegram();
   if (name === "youtube") return viewYoutube();
   if (name === "analytics") return viewAnalytics(Number(parts[1]) || null);
@@ -2692,6 +2693,132 @@ async function loadPreview() {
 // --- старт ---------------------------------------------------------------------------
 
 window.closeModal = closeModal;
+// --- карусели и фото-сторис (#155) ----------------------------------------------------
+
+const POST_KIND = { carousel: "Карусель", photo_story: "Фото-сторис" };
+const POST_STATUS = { queued: "ждёт слота", uploading: "загружается", publishing: "публикуется", published: "опубликован", failed: "ошибка" };
+
+let postDraft = null;  // {kind, files: [{file_id, name, kind}]}
+
+function uploadPostFile(file) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", "/api/posts/files");
+    xhr.setRequestHeader("X-RC-Token", TOKEN);
+    xhr.setRequestHeader("Content-Type", "application/octet-stream");
+    xhr.setRequestHeader("X-Filename", encodeURIComponent(file.name));
+    xhr.onload = () => {
+      let data = {};
+      try { data = JSON.parse(xhr.responseText); } catch (e) { data = {}; }
+      if (xhr.status === 201) resolve(data); else reject(new Error(data.error || `Ошибка ${xhr.status}`));
+    };
+    xhr.onerror = () => reject(new Error("Приложение не отвечает"));
+    xhr.send(file);
+  });
+}
+
+async function viewPosts() {
+  render(`<h1>Карусели и фото-сторис</h1><div class="muted">Загрузка…</div>`);
+  let data;
+  try { data = await api("/api/posts"); } catch (e) { return fail(e); }
+  if (!postDraft) postDraft = { kind: "carousel", files: [] };
+  const accounts = (STATE && STATE.accounts) || [];
+  const accOpts = accounts.map((a) => `<option value="${a.id}" ${a.is_default ? "selected" : ""}>@${h(a.username)}</option>`).join("");
+  render(`<h1>Карусели и фото-сторис</h1>
+    <div class="small muted">Выходят по слотам аккаунта отдельно от Reels: не чаще ${data.carousels_per_day} карусели в день. Фото публикуются как короткое видео (5 с в карусели, 3 с в сторис), потому что Instagram принимает файл с ПК только как видео. В Telegram и YouTube не уходят.</div>
+    <h2>Новый пост</h2>
+    <form id="post-form" class="card stack" autocomplete="off">
+      <div class="row"><span class="seg" id="post-kind"><button type="button" data-v="carousel">Карусель</button><button type="button" data-v="photo_story">Фото-сторис</button></span>
+        <span class="spacer"></span>
+        <select name="account">${accOpts}</select></div>
+      <div id="post-files"></div>
+      <div class="row"><button type="button" class="btn small" id="post-add">Добавить файлы</button>
+        <input type="file" id="post-input" multiple accept="image/*,video/*" hidden>
+        <span class="small muted" id="post-hint"></span></div>
+      <label class="field" id="post-caption-box"><span>Описание</span><textarea name="caption" rows="4" placeholder="{Смотри|Глянь} это… можно со спинтаксом"></textarea></label>
+      <label class="field"><span>Точное время (необязательно)</span><input type="datetime-local" name="at"></label>
+      <div class="field-error" id="post-error"></div>
+      <div class="row"><span class="spacer"></span><button class="btn primary" id="post-submit">Поставить в очередь</button></div>
+    </form>
+    <h2>Посты</h2><div id="post-list"></div>`);
+  const form = document.getElementById("post-form");
+  const input = document.getElementById("post-input");
+  const err = document.getElementById("post-error");
+  const drawDraft = () => {
+    const story = postDraft.kind === "photo_story";
+    form.querySelectorAll("#post-kind button").forEach((b) => b.classList.toggle("on", b.dataset.v === postDraft.kind));
+    document.getElementById("post-caption-box").hidden = story;
+    input.multiple = !story;
+    input.accept = story ? "image/*" : "image/*,video/*";
+    document.getElementById("post-hint").textContent = story ? "Одно фото." : `От ${data.limits.min} до ${data.limits.max} файлов, видео от 3 до 60 с.`;
+    const box = document.getElementById("post-files");
+    box.innerHTML = postDraft.files.length ? `<ol class="small" style="margin:8px 0">${postDraft.files.map((f, i) => `<li>${h(f.name)} <span class="muted">(${f.kind === "photo" ? "фото" : "видео"})</span>
+      <button type="button" class="btn small" data-up="${i}" ${i === 0 ? "disabled" : ""}>↑</button>
+      <button type="button" class="btn small" data-down="${i}" ${i === postDraft.files.length - 1 ? "disabled" : ""}>↓</button>
+      <button type="button" class="btn small danger" data-del="${i}">Убрать</button></li>`).join("")}</ol>` : `<div class="small muted">Файлы не выбраны</div>`;
+    box.querySelectorAll("[data-up]").forEach((b) => { b.onclick = () => { const i = Number(b.dataset.up); const f = postDraft.files; [f[i - 1], f[i]] = [f[i], f[i - 1]]; drawDraft(); }; });
+    box.querySelectorAll("[data-down]").forEach((b) => { b.onclick = () => { const i = Number(b.dataset.down); const f = postDraft.files; [f[i + 1], f[i]] = [f[i], f[i + 1]]; drawDraft(); }; });
+    box.querySelectorAll("[data-del]").forEach((b) => { b.onclick = () => { const [f] = postDraft.files.splice(Number(b.dataset.del), 1); api(`/api/posts/files/${f.file_id}`, { method: "DELETE" }).catch(() => {}); drawDraft(); }; });
+  };
+  form.querySelectorAll("#post-kind button").forEach((b) => {
+    b.onclick = () => {
+      if (postDraft.kind === b.dataset.v) return;
+      postDraft.files.forEach((f) => api(`/api/posts/files/${f.file_id}`, { method: "DELETE" }).catch(() => {}));
+      postDraft = { kind: b.dataset.v, files: [] };
+      drawDraft();
+    };
+  });
+  document.getElementById("post-add").onclick = () => input.click();
+  input.onchange = async () => {
+    const picked = Array.from(input.files || []);
+    input.value = "";
+    err.textContent = "";
+    for (const file of picked) {
+      if (postDraft.kind === "photo_story" && postDraft.files.length >= 1) break;
+      document.getElementById("post-hint").textContent = `Загружаю ${file.name}…`;
+      try { postDraft.files.push(await uploadPostFile(file)); } catch (e) { err.textContent = e.message; break; }
+    }
+    drawDraft();
+  };
+  form.onsubmit = async (ev) => {
+    ev.preventDefault();
+    err.textContent = "";
+    const submit = document.getElementById("post-submit");
+    submit.disabled = true;
+    try {
+      const res = await api("/api/posts", { method: "POST", body: {
+        kind: postDraft.kind,
+        account_id: Number(form.elements.account.value) || null,
+        files: postDraft.files.map((f) => f.file_id),
+        caption: form.elements.caption.value,
+        at: form.elements.at.value || null,
+      } });
+      postDraft = null;
+      toast(`${POST_KIND[res.kind]} поставлена: ${res.when_local}`);
+      viewPosts();
+    } catch (e) { err.textContent = e.message; submit.disabled = false; }
+  };
+  drawDraft();
+  const list = document.getElementById("post-list");
+  const drawList = (d) => {
+    list.innerHTML = d.posts.length ? `<table class="plan"><thead><tr><th>Вид</th><th>Аккаунт</th><th>Когда</th><th>Файлов</th><th>Статус</th><th></th></tr></thead><tbody>${d.posts.map((p) => `<tr>
+      <td>${h(POST_KIND[p.kind])}${p.caption ? `<div class="small muted">${h(p.caption.slice(0, 80))}</div>` : ""}</td>
+      <td>@${h(p.account || "?")}</td><td style="white-space:nowrap">${h(p.when_local)}</td><td>${p.items.length}</td>
+      <td>${h(POST_STATUS[p.status] || p.status)}${p.error ? `<div class="small" style="color:var(--bad)">${h(p.error)}</div>` : ""}${p.permalink ? `<div class="small"><a href="${h(p.permalink)}" target="_blank" rel="noreferrer">открыть</a></div>` : ""}</td>
+      <td style="white-space:nowrap">${p.status === "queued" ? `<button class="btn small" data-now="${p.id}">Сейчас</button> ` : ""}${p.status === "failed" ? `<button class="btn small" data-retry="${p.id}">Повторить</button> ` : ""}${["queued", "failed", "published"].includes(p.status) ? `<button class="btn small danger" data-rm="${p.id}">Удалить</button>` : ""}</td></tr>`).join("")}</tbody></table>` : `<div class="muted">Постов пока нет.</div>`;
+    list.querySelectorAll("[data-now]").forEach((b) => { b.onclick = () => api(`/api/posts/${b.dataset.now}/now`, { method: "POST", body: {} }).then(() => { toast("Выйдет в ближайший проход публикатора"); viewPosts(); }).catch(fail); });
+    list.querySelectorAll("[data-retry]").forEach((b) => { b.onclick = () => api(`/api/posts/${b.dataset.retry}/retry`, { method: "POST", body: {} }).then(() => viewPosts()).catch(fail); });
+    list.querySelectorAll("[data-rm]").forEach((b) => { b.onclick = () => confirmBox("Удалить пост и его файлы? В Instagram ничего не удалится.", "Удалить", () => api(`/api/posts/${b.dataset.rm}`, { method: "DELETE" }).then(() => viewPosts()).catch(fail)); });
+  };
+  drawList(data);
+  let lastRefresh = Date.now();
+  current.onState = () => {
+    if (editing || Date.now() - lastRefresh < 10000) return;
+    lastRefresh = Date.now();
+    api("/api/posts").then(drawList).catch(() => {});
+  };
+}
+
 // --- обновление приложения (#153) ----------------------------------------------------
 
 let UPDATE = null;
