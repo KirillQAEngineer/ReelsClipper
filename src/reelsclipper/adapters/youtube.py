@@ -115,8 +115,11 @@ class Loopback:
                     self.end_headers()
                     return
                 if query.get("state", [""])[0] != outer._state:
-                    outer.error = "состояние входа не совпало, начни вход заново"
-                elif "error" in query:
+                    # чужой запрос не должен срывать вход: отвечаем 400 и ждём дальше
+                    self.send_response(400)
+                    self.end_headers()
+                    return
+                if "error" in query:
                     outer.error = f"Google отказал: {query['error'][0]}"
                 else:
                     outer.code = query["code"][0]
@@ -429,8 +432,8 @@ class YouTubeClient:
                 continue
             if resp.status_code in (200, 201):
                 return str(resp.json()["id"])
-            if resp.status_code >= 500:
-                last = YouTubeError("сервис YouTube временно недоступен", "net")
+            if resp.status_code >= 500 or resp.status_code == 308:
+                last = YouTubeError("загрузка принята не полностью", "net")
                 continue
             _raise_for(resp, "Загрузка на YouTube")
         raise YouTubeError(

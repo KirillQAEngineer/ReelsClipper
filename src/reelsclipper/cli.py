@@ -1068,10 +1068,21 @@ def yt_login(
     if set_yt_credentials(creds.client_id, creds.client_secret, token):
         typer.echo(f"Канал «{channel.title}» подключён, ключи сохранены в системном хранилище.")
     else:
+        from reelsclipper import envfile
+
+        path = envfile.env_path()
+        lines = [
+            f"REELSCLIPPER_YT_CLIENT_ID={creds.client_id}",
+            f"REELSCLIPPER_YT_CLIENT_SECRET={creds.client_secret}",
+            f"REELSCLIPPER_YT_REFRESH_TOKEN={token}",
+        ]
+        prior = path.read_text(encoding="utf-8") if path.exists() else ""
+        kept = [ln for ln in prior.splitlines() if not ln.startswith("REELSCLIPPER_YT_")]
+        path.write_text("\n".join([*kept, *lines]) + "\n", encoding="utf-8")
+        path.chmod(0o600)
         typer.echo(
-            f"Канал «{channel.title}» подошёл, но системного хранилища нет: добавь в .env "
-            "REELSCLIPPER_YT_CLIENT_ID, REELSCLIPPER_YT_CLIENT_SECRET и "
-            "REELSCLIPPER_YT_REFRESH_TOKEN"
+            f"Канал «{channel.title}» подключён. Системного хранилища нет, ключи записаны "
+            f"в {path} (права 0600)."
         )
 
 

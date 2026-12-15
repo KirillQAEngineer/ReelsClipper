@@ -194,16 +194,48 @@ def test_login_flow_with_loopback() -> None:
     assert got == "1//new"
 
 
-def test_login_rejects_wrong_state() -> None:
+def test_login_ignores_foreign_request_with_wrong_state() -> None:
+    """Запрос с чужим state получает 400 и вход не срывает: настоящий код проходит."""
+
+    def token(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"refresh_token": "1//ok"})
+
     def open_url(url: str) -> None:
+        import urllib.error
         import urllib.parse
 
-        redirect = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)["redirect_uri"][0]
-        threading.Thread(
-            target=lambda: urllib.request.urlopen(
-                f"{redirect}/?code=C&state=evil", timeout=5
-            ).read()
-        ).start()
+        query = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)
+        redirect = query["redirect_uri"][0]
 
-    with pytest.raises(YouTubeError, match="состояние"):
-        yt.login(Credentials("cid", "sec"), open_url=open_url, timeout=10)
+        def go() -> None:
+            with pytest.raises(urllib.error.HTTPError):
+                urllib.request.urlopen(f"{redirect}/?code=C&state=evil", timeout=5)
+            urllib.request.urlopen(f"{redirect}/?code=OK&state={query['state'][0]}", timeout=5)
+
+        threading.Thread(target=go).start()
+
+    got = yt.login(
+        Credentials("cid", "sec"),
+        open_url=open_url,
+        transport=httpx.MockTransport(token),
+        timeout=10,
+    )
+    assert got == "1//ok"
+
+
+def test_partial_308_on_put_is_resumed(tmp_path: Path) -> None:
+    path = video(tmp_path, 2_000_000)
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        rng = request.headers.get("Content-Range", "")
+        seen.append(rng)
+        if rng == "bytes 0-1999999/2000000":
+            return httpx.Response(308, headers={"Range": "bytes=0-999999"})
+        if rng == "bytes */2000000":
+            return httpx.Response(308, headers={"Range": "bytes=0-999999"})
+        return httpx.Response(200, json={"id": "V9"})
+
+    with make_client(handler) as client:
+        assert client.send("https://up.example/s", path) == "V9"
+    assert seen[-1] == "bytes 1000000-1999999/2000000"
