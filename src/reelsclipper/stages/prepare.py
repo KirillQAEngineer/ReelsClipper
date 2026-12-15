@@ -349,12 +349,12 @@ def run(job: Job, ctx: StageContext, only: frozenset[int] | None = None) -> list
         hook = render_hook(
             snap, entry.hook, clip_chooser(ctx.spin_store, job.account_key, job.id, index, "hook")
         )
-        ass_plain = build_ass(chunks, hook, FONT_FAMILY, snap.cover)
+        ass_plain = build_ass(chunks, hook, FONT_FAMILY, snap.cover, snap.subs)
         hook_ass = build_ass([], hook, FONT_FAMILY, snap.cover)
         base_fp = fingerprint(clip_file, ass_plain)
         # Баннеры владельца (фича 005, US6): текстовые плашки в ASS, картинки оверлеем.
         edit = load_edit(job, index)
-        placements = list(edit.banners) if edit is not None else []
+        placements = list(edit.banners if edit is not None and edit.banners else snap.banners)
         ass = banner_core.add_to_ass(ass_plain, placements, FONT_FAMILY, info.duration_s)
         bpart = banner_core.fingerprint_part(placements)
         video_ass = f"{ass}\n{bpart}" if bpart else ass

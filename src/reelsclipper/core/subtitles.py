@@ -9,7 +9,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from dataclasses import dataclass
 
-from reelsclipper.models import Backdrop, CoverStyle, HookPosition, Word
+from reelsclipper.models import Backdrop, CoverStyle, HookPosition, SubStyle, Word
 
 # Версия оформления: меняется при любой правке стиля, чтобы пересобрать Reels (R6).
 STYLE_VERSION = 1
@@ -163,14 +163,13 @@ def ass_time(seconds: float) -> str:
     return f"{h}:{m:02d}:{s:02d}.{cs:02d}"
 
 
-def _sub_text(chunk: Chunk) -> str:
-    lines = wrap_lines(escape_ass(chunk.text), LINE_CHARS)
+def _sub_text(chunk: Chunk, size: int = SUB_FONT_SIZE) -> str:
+    lines = wrap_lines(escape_ass(chunk.text), round(LINE_CHARS * SUB_FONT_SIZE / size))
     if len(lines) <= 2:
         return r"\N".join(lines)
-    small = wrap_lines(
-        escape_ass(chunk.text), round(LINE_CHARS * SUB_FONT_SIZE / SUB_SMALL_FONT_SIZE)
-    )
-    return rf"{{\fs{SUB_SMALL_FONT_SIZE}}}" + r"\N".join(small)
+    small_size = round(size * SUB_SMALL_FONT_SIZE / SUB_FONT_SIZE)
+    small = wrap_lines(escape_ass(chunk.text), round(LINE_CHARS * SUB_FONT_SIZE / small_size))
+    return rf"{{\fs{small_size}}}" + r"\N".join(small)
 
 
 def ass_color(hex_color: str, opacity: int = 100) -> str:
@@ -214,8 +213,22 @@ def hook_style_line(font_family: str, size: int, style: CoverStyle) -> str:
     )
 
 
+def sub_style_line(font_family: str, subs: SubStyle) -> str:
+    """Строка ``Style: Sub``; при значениях по умолчанию совпадает с прежней побайтово."""
+    return (
+        f"Style: Sub,{font_family},{subs.size},{ass_color(subs.text_color)},"
+        f"{ass_color(subs.text_color)},{ass_color(subs.outline_color)},"
+        f"&H80000000,0,0,0,0,100,100,0,0,1,6,3,2,{SUB_MARGIN_H},{SUB_MARGIN_H},"
+        f"{subs.margin_v},1"
+    )
+
+
 def build_ass(
-    chunks: list[Chunk], hook: str, font_family: str, style: CoverStyle | None = None
+    chunks: list[Chunk],
+    hook: str,
+    font_family: str,
+    style: CoverStyle | None = None,
+    subs: SubStyle | None = None,
 ) -> str:
     """ASS-файл: стиль ``Sub`` (субтитры внизу) и ``Hook`` (заголовок по стилю шаблона).
 
@@ -227,11 +240,9 @@ def build_ass(
         "BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, "
         "BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding"
     )
-    sub_style = (
-        f"Style: Sub,{font_family},{SUB_FONT_SIZE},&H00FFFFFF,&H00FFFFFF,&H00000000,"
-        f"&H80000000,0,0,0,0,100,100,0,0,1,6,3,2,{SUB_MARGIN_H},{SUB_MARGIN_H},"
-        f"{SUB_MARGIN_V},1"
-    )
+    subs = subs or SubStyle()
+    sub_size = subs.size
+    sub_style = sub_style_line(font_family, subs)
     hook = " ".join(hook.split())
     size, hook_lines = hook_layout(hook, style)
     hook_style = hook_style_line(font_family, size, style)
@@ -258,9 +269,8 @@ def build_ass(
             f"{{\\fad(0,{HOOK_FADE_MS})}}{hook_text}"
         )
     for c in chunks:
-        lines.append(
-            f"Dialogue: 0,{ass_time(c.start)},{ass_time(c.end)},Sub,,0,0,0,,{_sub_text(c)}"
-        )
+        times = f"{ass_time(c.start)},{ass_time(c.end)}"
+        lines.append(f"Dialogue: 0,{times},Sub,,0,0,0,,{_sub_text(c, sub_size)}")
     return "\n".join(lines) + "\n"
 
 

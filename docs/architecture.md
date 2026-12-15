@@ -154,6 +154,7 @@ src/reelsclipper/
                       FFmpeg.compress_to_size, иначе обложка или текст
   telegram.py     [006] привязка канала Telegram к аккаунту: make_client (токен из keyring),
                       link (проверка прав бота), unlink, send_test, prepare_send (очередь отправки для `tg send`)
+  (TemplateBody [#145]: + subs: SubStyle, banners; в prepare стиль идёт в ASS и отпечаток)
   variants.py     [#144] copy_for_account: копия готовой задачи под другой аккаунт (жёсткие
                       ссылки на source/analysis/clips/work, свой снимок шаблона и prepare);
                       схема БД не менялась; GUI `POST /api/queue/<id>/also`, воркер-операция `also`
