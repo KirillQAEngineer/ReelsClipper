@@ -5,7 +5,7 @@
 ## Правила работы
 
 - Общение с владельцем: по-русски, на «ты», кратко, без эмодзи.
-- Конституция `docs/constitution.md` (3.2.0) главнее любого скилла, ADR и тикета.
+- Конституция `docs/constitution.md` (3.3.0) главнее любого скилла, ADR и тикета.
 - Новая работа: `/grill-me` → `/to-spec` → `/to-tickets` → `/implement`. Каждый тикет — отдельный issue, ветка и PR по цепочке проекта.
 - Любое изменение в `main` только через issue -> ветка -> Pull Request -> code review -> merge. Прямой пуш в `main` запрещён.
 - Цепочка PR: разработка → `test-runner` → `code-reviewer` → `docs-sync` → CI зелёный → ревью → squash merge.
