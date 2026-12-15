@@ -2112,6 +2112,54 @@ def app_uninstall(
     typer.echo(f"Удалено: {removed}" if removed else "Приложение не установлено.")
 
 
+# --- обновление приложения (этап 3, A6) -------------------------------------------------
+
+update_app = typer.Typer(help="Обновление приложения из origin/main.", no_args_is_help=True)
+app.add_typer(update_app, name="update")
+
+
+@update_app.command("check")
+def update_check() -> None:
+    """Есть ли новая версия в origin/main (ничего не меняет)."""
+    from reelsclipper import updater
+
+    settings = _settings()
+    try:
+        root = updater.project_root()
+    except updater.UpdateError as exc:
+        _fail(exc.message, EXIT_STAGE)
+    status = updater.check(root, utcnow())
+    updater.save_cache(settings.data_dir, status)
+    if status.state == "unavailable":
+        _fail(f"Проверка недоступна: {status.reason}", EXIT_STAGE)
+    if status.state == "up_to_date":
+        typer.echo("Установлена последняя версия.")
+        return
+    typer.echo(f"Доступна новая версия, новых изменений: {status.behind}")
+    for line in status.commits:
+        typer.echo(f"  {line}")
+    typer.echo("Обновить: reelsclipper update apply")
+
+
+@update_app.command("apply")
+def update_apply() -> None:
+    """Обновить: git pull --ff-only и uv sync. Отказывает, пока идёт работа или есть правки."""
+    from reelsclipper import updater
+
+    settings = _settings()
+    try:
+        _, updated = updater.apply(
+            updater.project_root(), settings.data_dir, settings.publish_lock, utcnow()
+        )
+    except updater.UpdateError as exc:
+        _fail(exc.message, EXIT_STAGE)
+    typer.echo(
+        "Готово. Перезапусти приложение (закрой окно и открой снова)."
+        if updated
+        else "Версия уже последняя."
+    )
+
+
 # --- шаблоны публикаций (фича 004, contracts/cli.md) ---------------------------------
 
 templates_app = typer.Typer(help="Шаблоны публикаций аккаунта.", no_args_is_help=True)
