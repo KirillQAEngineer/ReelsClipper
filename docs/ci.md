@@ -15,6 +15,7 @@ test (4/4) ─┘                      │
 ```
 
 - `lint` идёт параллельно тестам и не ставит ffmpeg.
+- `windows` (windows-latest, этап 3): разбор `scripts/install.ps1` парсером PowerShell, `uv sync --locked` и тесты ярлыка и планировщика (`test_bundle.py`, `test_osscheduler.py`). Нужен, потому что проверить Windows больше негде; не входит в `coverage`.
 - `test` это матрица из 4 шардов на отдельных раннерах. В каждом: ffmpeg из apt и проверка,
   что он собран с libass (фильтр `ass`), `uv sync --locked`, затем
   `pytest <файлы шарда> -m "not models and not instagram and not gui" -n auto --dist loadgroup

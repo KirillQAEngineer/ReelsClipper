@@ -2038,7 +2038,10 @@ def scheduler_status() -> None:
 
 # --- приложение для ПК (фича 003, contracts/cli.md) -------------------------------------
 
-app_app = typer.Typer(help="Приложение ReelsClipper.app для macOS.", no_args_is_help=True)
+app_app = typer.Typer(
+    help="Приложение ReelsClipper: .app для macOS, ярлык меню «Пуск» для Windows.",
+    no_args_is_help=True,
+)
 app.add_typer(app_app, name="app")
 
 
@@ -2050,7 +2053,10 @@ def gui(
     no_open: bool = typer.Option(False, "--no-open", help="Не открывать браузер (тесты)."),
 ) -> None:
     """Открыть окно приложения."""
+    from reelsclipper.gui import bundle
     from reelsclipper.gui.app import GuiUnavailable, run_browser, run_window
+
+    bundle.attach_log()  # pythonw (ярлык Windows) запускается без консоли
 
     if demo and not browser:
         _fail("--demo работает только с --browser", EXIT_ARGS)
@@ -2067,31 +2073,42 @@ def gui(
 
 @app_app.command("install")
 def app_install(
-    dest: Path | None = typer.Option(None, "--dest", help="Папка, по умолчанию ~/Applications."),
+    dest: Path | None = typer.Option(
+        None, "--dest", help="Папка: ~/Applications (macOS) или «Программы» меню «Пуск» (Windows)."
+    ),
 ) -> None:
-    """Положить ReelsClipper.app в «Программы»: он запускает код этого проекта."""
+    """Положить ReelsClipper.app (macOS) или ярлык «Пуск» (Windows); код берётся из проекта."""
     from reelsclipper.gui import bundle
 
-    if sys.platform != "darwin":
-        _fail("Приложение .app есть только для macOS. Запуск окна: reelsclipper gui", EXIT_ARGS)
+    if sys.platform not in ("darwin", "win32"):
+        _fail("Приложение есть для macOS и Windows. Запуск окна: reelsclipper gui", EXIT_ARGS)
     try:
-        path = bundle.install(project_dir=Path.cwd(), dest=dest)
+        if sys.platform == "win32":
+            path = bundle.install_windows(project_dir=Path.cwd(), dest=dest)
+        else:
+            path = bundle.install(project_dir=Path.cwd(), dest=dest)
     except bundle.BundleError as exc:
         _fail(str(exc), EXIT_ARGS)
     typer.echo("Готовлю быстрый первый запуск…")
     bundle.warm_up(Path.cwd())
     typer.echo(f"Готово: {path}")
-    typer.echo("Открой из Spotlight: ReelsClipper")
+    if sys.platform == "win32":
+        typer.echo("Открой из меню «Пуск»: ReelsClipper")
+    else:
+        typer.echo("Открой из Spotlight: ReelsClipper")
 
 
 @app_app.command("uninstall")
 def app_uninstall(
-    dest: Path | None = typer.Option(None, "--dest", help="Папка, по умолчанию ~/Applications."),
+    dest: Path | None = typer.Option(None, "--dest", help="Папка установки."),
 ) -> None:
-    """Удалить ReelsClipper.app. Задачи, очередь и настройки остаются."""
+    """Удалить ReelsClipper.app или ярлык. Задачи, очередь и настройки остаются."""
     from reelsclipper.gui import bundle
 
-    removed = bundle.uninstall(dest=dest)
+    if sys.platform == "win32":
+        removed = bundle.uninstall_windows(dest=dest)
+    else:
+        removed = bundle.uninstall(dest=dest)
     typer.echo(f"Удалено: {removed}" if removed else "Приложение не установлено.")
 
 
