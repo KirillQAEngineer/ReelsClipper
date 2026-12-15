@@ -165,6 +165,9 @@ src/reelsclipper/
                       последняя ошибка и успех, очередь; due_for_check: раз в сутки публикатор
                       проверяет токен (Publisher._probe_token); поле health в accounts.view;
                       [#142] строка youtube: канал, проблема входа, загрузки за сутки из 100
+  updater.py      [#153] обновление из origin/main: check (git fetch, сравнение, кеш `update.json` в
+                      папке данных, раз в сутки), apply (git pull --ff-only + uv sync; отказ при
+                      правках, ветке не main, heavy.lock и publish.lock)
   owner_notify.py [#133] уведомления владельцу в личный чат Telegram: state/bind/unbind/set_event/
                       send_test/dispatch (5 событий, настройки в таблице owner_prefs, схема v10);
                       dispatch вызывают publisher (published, publish_failed, token, queue_empty)
@@ -452,6 +455,7 @@ add --account` его перекрывает. Ёмкость слота: оди�
 | `reelsclipper schedule show [--days 14] [--json]` / `schedule set "пн,ср 18:00" "1,15 12:00"` | слоты расписания, пояс ПК и ближайшие даты; замена слотов с перестройкой плана (фича 005) |
 | `reelsclipper queue at <№> "ДД.ММ.ГГГГ ЧЧ:ММ"` / `queue at <№> --slot` | точное время публикации (не сдвигается вместе со слотами, «точно» в плане) / вернуть в слоты |
 | `reelsclipper gui [--browser] [--demo] [--port N]` | открыть окно; `--browser` в браузере, `--demo` на демо-данных |
+| `reelsclipper update check` / `update apply` | есть ли новая версия в origin/main / обновить (git pull --ff-only, uv sync); отказывает, пока идёт работа или есть правки (этап 3, A6) |
 | `reelsclipper app install` / `app uninstall` | поставить или убрать ReelsClipper.app в ~/Applications (macOS) или ярлык ReelsClipper в меню «Пуск» (Windows, `gui/bundle.py`, `scripts/install.ps1`) |
 
 Настройки через переменные `REELSCLIPPER_*` или `.env` (папка задач, модели Whisper и
@@ -531,6 +535,10 @@ ReelsClipper.app (~/Applications, скрипт запускает .venv прое
                   отправлен без again, отправка идёт). Публикации в /api/queue и в клипах задачи
                   несут `telegram: {status, label, error, sent_at}` или null и
                   `youtube: {status, label, error, sent_at, url}` или null
+       GET /api/update -> сохранённый статус {state: up_to_date|behind|unavailable, behind,
+                  commits, reason, checked_at, stale}; POST /api/update/check проверяет сейчас;
+                  POST /api/update/apply обновляет (409 с причиной, если занято; restart: true,
+                  когда код поменялся) (#153, плашка в боковой панели и карточка в «Настройках»)
        GET /api/yt -> {keys, accounts: [{id, username, channel_id, title, privacy, problem,
                   login}], quota: {used, total}} (#143, вкладка «YouTube», #/youtube);
                   PUT /api/yt/keys {client_id, client_secret} кладёт ключи приложения в Keychain

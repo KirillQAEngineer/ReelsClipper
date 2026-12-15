@@ -60,6 +60,8 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .side a.active { background: var(--panel); box-shadow: var(--shadow); font-weight: 600; }
 .side svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 .side svg .fill { fill: currentColor; stroke: none; }
+.side-update { margin: auto 6px 0; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--accent, #4c8dff); background: transparent; color: var(--text); font: inherit; font-size: 12px; text-align: left; cursor: pointer; }
+.side-update + .side-foot { margin-top: 0; }
 .side-foot { margin-top: auto; padding: 8px 10px; color: var(--muted); font-size: 12px; }
 
 main { overflow: auto; padding: 26px 32px 60px; outline: none; }

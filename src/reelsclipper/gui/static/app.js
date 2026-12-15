@@ -2378,6 +2378,9 @@ async function viewSettings() {
       <div class="row"><span class="muted small" id="tmdb-state">…</span><a class="small" href="https://www.themoviedb.org/settings/api" target="_blank" rel="noreferrer">Как получить ключ</a><span class="spacer"></span>
         <button type="button" class="btn small link danger" id="tmdb-del" hidden>Удалить</button><button class="btn primary">Проверить и сохранить</button></div>
     </form>
+    <h2>Обновление</h2><div class="card"><div id="upd-card">${updateCard()}</div>
+      <div class="row"><button class="btn small" id="upd-check">Проверить обновления</button><span class="spacer"></span>
+      <button class="btn small primary" id="upd-open" ${UPDATE && UPDATE.state === "behind" ? "" : "hidden"}>Обновить…</button></div></div>
     <h2>Проверка окружения</h2><div class="card" id="doctor"><span class="muted">Проверяю…</span></div>`);
   const tmdb = document.getElementById("tmdb");
   const tmdbState = (on) => {
@@ -2420,6 +2423,12 @@ async function viewSettings() {
     }
   };
   try {
+    document.getElementById("upd-check").onclick = async () => {
+      await loadUpdate(true);
+      document.getElementById("upd-card").innerHTML = updateCard();
+      document.getElementById("upd-open").hidden = !(UPDATE && UPDATE.state === "behind");
+    };
+    document.getElementById("upd-open").onclick = openUpdate;
     const checks = await api("/api/doctor");
     document.getElementById("doctor").innerHTML = `<ul class="checks">${checks.map((c) => `<li><span class="dot ${h(c.status)}"></span><span>${h(c.text)}</span></li>`).join("")}</ul>`;
   } catch (e) {
@@ -2677,8 +2686,63 @@ async function loadPreview() {
 // --- старт ---------------------------------------------------------------------------
 
 window.closeModal = closeModal;
+// --- обновление приложения (#153) ----------------------------------------------------
+
+let UPDATE = null;
+
+function drawUpdate() {
+  const el = document.getElementById("side-update");
+  const on = UPDATE && UPDATE.state === "behind";
+  el.hidden = !on;
+  if (on) el.textContent = "Доступна новая версия";
+}
+
+async function loadUpdate(force = false) {
+  try {
+    UPDATE = await api("/api/update");
+    if (force || UPDATE.stale) UPDATE = await api("/api/update/check", { method: "POST", body: {} });
+  } catch (e) { UPDATE = null; }
+  drawUpdate();
+  return UPDATE;
+}
+
+function updateCard() {
+  const u = UPDATE;
+  if (!u) return "Не удалось проверить";
+  if (u.state === "behind") {
+    return `<p>Доступна новая версия: новых изменений ${u.behind}.</p><ul class="small">${u.commits.map((c) => `<li>${h(c)}</li>`).join("")}</ul>`;
+  }
+  return u.state === "up_to_date" ? "Установлена последняя версия." : `Проверка недоступна: ${h(u.reason)}`;
+}
+
+function openUpdate() {
+  openModal(`<h2>Обновление</h2><div id="upd-body">${updateCard()}</div>
+    <div class="small muted">Обновление заменит код приложения; нарезка и публикация в это время не должны идти.</div>
+    <div class="row"><span class="spacer"></span>
+      <button class="btn" data-act="cancel">Закрыть</button>
+      <button class="btn primary" data-act="ok" ${UPDATE && UPDATE.state === "behind" ? "" : "hidden"}>Обновить</button></div>`);
+  modal.querySelector('[data-act="cancel"]').onclick = closeModal;
+  const ok = modal.querySelector('[data-act="ok"]');
+  ok.onclick = async () => {
+    ok.disabled = true;
+    document.getElementById("upd-body").textContent = "Обновляю: git pull и uv sync, это может занять пару минут…";
+    try {
+      UPDATE = await api("/api/update/apply", { method: "POST", body: {} });
+      drawUpdate();
+      document.getElementById("upd-body").textContent = UPDATE.restart === false ? "Версия уже последняя." : "Готово. Закрой окно и открой ReelsClipper снова, чтобы запустить новую версию.";
+      ok.hidden = true;
+    } catch (e) {
+      document.getElementById("upd-body").innerHTML = `<span style="color:var(--bad)">${h(e.message)}</span>`;
+      ok.disabled = false;
+    }
+  };
+}
+
+document.getElementById("side-update").onclick = openUpdate;
+
 route();
 poll();
+loadUpdate();
 
 // --- Расписание (фича 005, US4) --------------------------------------------------------
 

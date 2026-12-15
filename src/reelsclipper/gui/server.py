@@ -37,6 +37,7 @@ from reelsclipper import (
     services,
     telegram,
     templates,
+    updater,
     uploads,
     worker,
 )
@@ -127,6 +128,8 @@ class GuiContext:
     # YouTube (#143): вход в браузере и проверка канала; тесты подменяют фейками.
     yt_login: Callable[[Any], str] = field(default_factory=lambda: _yt_login)
     yt_client: Callable[[Any], Any] = field(default_factory=lambda: _yt_client)
+    # Обновление (#153): git и uv; тесты подменяют на фейк.
+    update_run: Callable[..., Any] = field(default=subprocess.run)
     _yt_logins: dict[int, dict[str, Any]] = field(default_factory=dict)
     _yt_lock: Any = field(default_factory=lambda: __import__("threading").RLock())
     _sched_cache: tuple[float, dict[str, Any]] | None = None
@@ -2480,6 +2483,38 @@ def make_app(ctx: GuiContext) -> Bottle:
         else:
             services.scheduler_uninstall(settings)
         return scheduler_view(settings, fresh=True)
+
+    # --- обновление приложения (#153) --------------------------------------------------
+
+    def update_view(status: updater.UpdateStatus | None, stale: bool) -> dict[str, Any]:
+        out = (status or updater.UpdateStatus("unavailable", reason="Ещё не проверялось")).as_dict()
+        out["stale"] = stale
+        return out
+
+    @app.get("/api/update")
+    @api
+    def update_get() -> dict[str, Any]:
+        cached = updater.load_cache(ctx.settings().data_dir)
+        return update_view(cached, updater.is_stale(cached, ctx.now()))
+
+    @app.post("/api/update/check")
+    @api
+    def update_check() -> dict[str, Any]:
+        status = updater.check(ctx.workdir, ctx.now(), ctx.update_run)
+        updater.save_cache(ctx.settings().data_dir, status)
+        return update_view(status, False)
+
+    @app.post("/api/update/apply")
+    @api
+    def update_apply() -> dict[str, Any]:
+        settings = ctx.settings()
+        try:
+            status, updated = updater.apply(
+                ctx.workdir, settings.data_dir, settings.publish_lock, ctx.now(), ctx.update_run
+            )
+        except updater.UpdateError as exc:
+            raise ApiError(409, exc.message) from None
+        return {**update_view(status, False), "restart": updated}
 
     # --- настройки (US4) ------------------------------------------------------------
 
