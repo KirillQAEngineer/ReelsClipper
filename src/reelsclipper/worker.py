@@ -35,6 +35,7 @@ Op = Literal[
     "prepare",
     "caption",
     "publish_now",
+    "also",
     "tg_send",
     "yt_send",
     "template",
@@ -57,6 +58,7 @@ LABELS = {
     "prepare": "Подготовка к публикации",
     "caption": "Пересборка клипа",
     "publish_now": "Публикация",
+    "also": "Reel для другого аккаунта",
     "tg_send": "Отправка в Telegram",
     "yt_send": "Отправка на YouTube",
     "trim": "Обрезка Reel",
@@ -226,6 +228,8 @@ def cli_args(op: str, args: dict[str, Any], job_id: str | None) -> list[str]:
         return out
     if op == "publish_now":
         return ["queue", "now", str(int(args["pub"]))]
+    if op == "also":
+        return ["queue", "also", str(int(args["pub"])), str(int(args["account"]))]
     if op == "tg_send":
         out = ["tg", "send", str(int(args["pub"]))]
         return [*out, "--again"] if args.get("again") else out

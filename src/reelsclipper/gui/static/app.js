@@ -1768,6 +1768,7 @@ function planActions(r, busy) {
   const b = (act, label, cls = "") => `<button class="btn small ${cls}" data-pact="${act}" ${busy ? "disabled" : ""}>${label}</button>`;
   if (r.status === "published") {
     return [
+      accList().length > 1 ? b("also", "Ещё и в другой аккаунт…") : "",
       r.telegram?.status === "failed" ? b("tg", "Отправить в Telegram ещё раз", "primary") : "",
       r.youtube?.status === "failed" ? b("yt", "Отправить на YouTube ещё раз", "primary") : "",
     ].filter(Boolean).join(" ");
@@ -1784,6 +1785,7 @@ function planActions(r, busy) {
     return [free("move", "Точное время…"), free("now", "Опубликовать повторно", "primary"), free("remove", "Снять", "link")].join(" ");
   }
   const out = [b("move", "Точное время…")];
+  if (accList().length > 1) out.push(b("also", "Ещё и в другой аккаунт…"));
   if (r.fixed) out.push(b("slot", "Вернуть в слоты"));
   out.push(b("now", "Опубликовать сейчас", "primary"));
   out.push(b("remove", "Снять", "link"));
@@ -1808,6 +1810,27 @@ function pubAction(id, act, rows) {
   if (act === "yt") return go("youtube", {}, "Отправляю на YouTube…");
   if (act === "cancel") return confirmBox(`Отменить загрузку «${r.hook || "клип " + r.clip}»? Reel вернётся в план на ближайший свободный слот.`, "Отменить загрузку", () => go("cancel", {}, "Загрузка отменена, Reel снова в плане"));
   if (act === "now") return confirmBox(`Опубликовать «${r.hook || "клип " + r.clip}» в Instagram прямо сейчас?`, "Опубликовать", () => go("now", {}, "Публикую…"), false);
+  if (act === "also") {
+    const others = accList().filter((a) => !r.account || a.id !== r.account.id);
+    if (!others.length) return toast("Других аккаунтов нет");
+    openModal(`<h2 style="margin-top:0">Выложить клип ещё и в другой аккаунт</h2>
+      <form id="al"><label class="field"><span>Аккаунт</span><select name="account">${others.map((a) => `<option value="${a.id}">@${h(a.username)}</option>`).join("")}</select></label>
+      <div class="small muted" style="margin-bottom:12px">Приложение соберёт Reel заново по шаблону этого аккаунта (свои субтитры, заголовок, описание) и поставит его в очередь аккаунта. Видео не меняется, исходник не качается заново. Сборка идёт в фоне.</div>
+      <div class="row"><span class="spacer"></span><button type="button" class="btn" data-act="cancel">Отмена</button><button class="btn primary">Собрать и поставить</button></div></form>`);
+    const form = modal.querySelector("#al");
+    form.querySelector('[data-act="cancel"]').onclick = closeModal;
+    form.onsubmit = async (ev) => {
+      ev.preventDefault();
+      try {
+        await api(`/api/queue/${id}/also`, { method: "POST", body: { account_id: Number(form.elements.account.value) } });
+        closeModal();
+        toast("Собираю Reel для другого аккаунта, он появится в очереди");
+        await poll();
+        loadPlan();
+      } catch (e) { form.querySelector(".field").insertAdjacentHTML("beforeend", `<div class="field-error">${h(e.message)}</div>`); }
+    };
+    return;
+  }
   if (act === "move") {
     editing = true;
     openModal(`<h2 style="margin-top:0">Точное время публикации</h2>
