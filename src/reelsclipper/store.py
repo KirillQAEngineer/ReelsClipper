@@ -214,8 +214,9 @@ PUBLICATION_COLUMNS_V4 = (
 # 7 = автосторис (#116: ``stories``, ``stories_enabled`` у аккаунта),
 # 8 = Telegram (#109: канал у аккаунта, ``tg_posts``),
 # 9 = спинтакс (#132: выбранные варианты ``spin_picks``),
-# 10 = уведомления владельцу в Telegram (#133: настройки ``owner_prefs``).
-SCHEMA_VERSION = 10
+# 10 = уведомления владельцу в Telegram (#133: настройки ``owner_prefs``),
+# 11 = здоровье аккаунтов (#134: ``token_checked_at``, ``token_problem`` у аккаунта).
+SCHEMA_VERSION = 11
 INFLIGHT = (
     PublicationStatus.UPLOADING,
     PublicationStatus.PROCESSING,
@@ -227,6 +228,7 @@ ACCOUNT_COLUMNS_V8 = [
     ("tg_chat_title", "TEXT"),
     ("tg_linked_at", "TEXT"),
 ]
+ACCOUNT_COLUMNS_V11 = [("token_checked_at", "TEXT"), ("token_problem", "TEXT")]
 _TG_FIELDS = ("status", "message_id", "sent_at", "error", "chat_id")
 _STORY_FIELDS = (
     "status",
@@ -341,7 +343,7 @@ class Store:
         for table, columns in (
             ("jobs", JOB_COLUMNS_V3),
             ("publications", PUBLICATION_COLUMNS_V4),
-            ("ig_accounts", ACCOUNT_COLUMNS_V7 + ACCOUNT_COLUMNS_V8),
+            ("ig_accounts", ACCOUNT_COLUMNS_V7 + ACCOUNT_COLUMNS_V8 + ACCOUNT_COLUMNS_V11),
         ):
             have = {r["name"] for r in self._conn.execute(f"PRAGMA table_info({table})")}
             for name, decl in columns:
@@ -724,7 +726,12 @@ class Store:
                 " account_type=excluded.account_type,"
                 " token_issued_at=excluded.token_issued_at,"
                 " token_expires_at=excluded.token_expires_at, status=excluded.status,"
-                " last_warned_at=excluded.last_warned_at",
+                " last_warned_at=excluded.last_warned_at,"
+                # Новый токен (вход заново или обновление): старая проверка и её ошибка не в счёт.
+                " token_problem = CASE WHEN excluded.token_issued_at != token_issued_at"
+                " THEN NULL ELSE token_problem END,"
+                " token_checked_at = CASE WHEN excluded.token_issued_at != token_issued_at"
+                " THEN NULL ELSE token_checked_at END",
                 (
                     account.ig_user_id,
                     account.username,
@@ -739,6 +746,14 @@ class Store:
         found = self._row("SELECT * FROM ig_accounts WHERE ig_user_id = ?", account.ig_user_id)
         assert found is not None
         return self._account(found)
+
+    def set_token_check(self, account_id: int, at: datetime, problem: str | None) -> None:
+        """Итог ежесуточной проверки токена (#134); ``problem`` = ``None`` когда всё в порядке."""
+        with self._tx() as c:
+            c.execute(
+                "UPDATE ig_accounts SET token_checked_at = ?, token_problem = ? WHERE id = ?",
+                (_dt(at), problem, account_id),
+            )
 
     def set_stories_enabled(self, account_id: int, enabled: bool) -> IgAccount:
         """Включатель автосторис аккаунта (#116); вход заново его не сбрасывает."""

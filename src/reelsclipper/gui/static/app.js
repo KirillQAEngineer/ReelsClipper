@@ -1850,6 +1850,33 @@ function tgCell(a) {
   return t ? `<span class="acc-dot ok"></span>${h(t.title || t.chat_id)}` : `<span class="muted">не привязан</span> <a href="#/telegram">подключить</a>`;
 }
 
+// Здоровье аккаунтов (#134): сводка из базы, без запросов к API
+function ago(iso) {
+  if (!iso) return "—";
+  const m = Math.max(0, Math.round((Date.now() - new Date(iso)) / 60000));
+  return m < 60 ? `${m} мин назад` : m < 1440 ? `${Math.round(m / 60)} ч назад` : `${Math.round(m / 1440)} дн. назад`;
+}
+
+function healthRows(hl) {
+  const dot = (lvl) => `<span class="acc-dot ${lvl === "ok" ? "ok" : lvl === "warn" ? "warn" : "bad"}"></span>`;
+  const err = hl.last_error;
+  return `<div class="acc-info small">
+    <div><span class="muted">Токен:</span> ${dot(hl.token.level)}${h(hl.token.text)}${hl.token.checked_at ? ` <span class="muted">(проверен ${ago(hl.token.checked_at)})</span>` : ""}</div>
+    <div><span class="muted">Публикации за 24 ч:</span> ${dot(hl.quota.level)}${hl.quota.used} из ${hl.quota.total}</div>
+    <div><span class="muted">Последняя успешная:</span> ${hl.last_success_at ? ago(hl.last_success_at) : "ещё не было"}</div>
+    <div><span class="muted">Последняя ошибка:</span> ${err ? `${h(err.text)} <span class="muted">(${ago(err.at)})</span>` : "нет"}</div>
+    <div><span class="muted">В очереди:</span> ${hl.queued}</div></div>`;
+}
+
+function healthPanel(list) {
+  const order = { bad: 0, warn: 1, ok: 2 };
+  const sorted = [...list].sort((x, y) => order[x.health.level] - order[y.health.level]);
+  const verdict = { ok: "всё в порядке", warn: "обрати внимание", bad: "нужно действие" };
+  return `<h2>Здоровье аккаунтов</h2><div class="stats">${sorted.map((a) => `<a href="#/ig/${a.id}" class="card acc-link" style="display:block">
+    <div class="row"><b>@${h(a.username)}</b><span class="spacer"></span><span class="small"><span class="acc-dot ${a.health.level === "ok" ? "ok" : a.health.level === "warn" ? "warn" : "bad"}"></span>${verdict[a.health.level]}</span></div>
+    ${healthRows(a.health)}</a>`).join("")}</div>`;
+}
+
 async function viewIg() {
   render(`<h1>Instagram</h1><div id="ig" class="card muted">Проверяю аккаунты…</div>`);
   let data;
@@ -1867,7 +1894,7 @@ async function viewIg() {
   const dot = (a) => a.status !== "active" || a.expired
     ? `<span class="acc-dot bad"></span>войдите заново`
     : soon(a) ? `<span class="acc-dot warn"></span>скоро истечёт` : `<span class="acc-dot ok"></span>активен`;
-  box.innerHTML = `<table class="plan accounts"><thead><tr><th>Аккаунт</th><th>Статус</th><th>Telegram-канал</th><th>Доступ до</th><th>В плане</th><th></th></tr></thead><tbody>
+  box.innerHTML = `${healthPanel(list)}<h2>Аккаунты</h2><table class="plan accounts"><thead><tr><th>Аккаунт</th><th>Статус</th><th>Telegram-канал</th><th>Доступ до</th><th>В плане</th><th></th></tr></thead><tbody>
     ${list.map((a) => `<tr data-aid="${a.id}">
       <td><a href="#/ig/${a.id}" class="acc-link"><b>@${h(a.username)}</b></a> <span class="small muted">${h(a.type)}</span>${a.is_default ? ` <span class="tag-fixed">основной</span>` : ""}</td>
       <td class="small" style="white-space:nowrap">${dot(a)}</td>
@@ -1931,6 +1958,9 @@ async function viewAccount(id, refresh = false) {
       <div><span class="muted">Вход:</span> ${h(d.login || "ключа нет")}</div>
       <div><span class="muted">Доступ до:</span> ${h(a.access_until)}</div>
       <div><span class="muted">Telegram-канал:</span> ${tgCell(a)}</div>
+      <div><span class="muted">Здоровье токена:</span> ${h(a.health.token.text)}${a.health.token.checked_at ? ` (проверен ${ago(a.health.token.checked_at)})` : ""}</div>
+      <div><span class="muted">Последняя успешная:</span> ${a.health.last_success_at ? ago(a.health.last_success_at) : "ещё не было"}</div>
+      <div><span class="muted">Последняя ошибка:</span> ${a.health.last_error ? `${h(a.health.last_error.text)} (${ago(a.health.last_error.at)})` : "нет"}</div>
       <div><span class="muted">Публикации за сутки:</span> ${d.quota ? `${d.quota.used} из ${d.quota.total}` : "не проверить"}</div>
       <div><span class="muted">В плане:</span> ${a.queued}</div></div>
       <label class="row small" style="margin-top:10px"><input type="checkbox" id="acc-stories" ${a.stories_enabled ? "checked" : ""}>

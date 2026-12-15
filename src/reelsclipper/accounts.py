@@ -12,6 +12,7 @@ from datetime import datetime
 from typing import Any
 
 from reelsclipper.config import Settings
+from reelsclipper.health import account_health
 from reelsclipper.models import (
     IgAccount,
     IgAccountStatus,
@@ -194,6 +195,7 @@ def view(store: Store, settings: Settings, account: IgAccount, now: datetime) ->
         if account.tg_chat_id
         else None,
         "queued": len(queued_rows(store, account)),
+        "health": account_health(store, account, now),
     }
 
 

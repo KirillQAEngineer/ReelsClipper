@@ -67,6 +67,16 @@ def test_ig_accounts_lists_both_without_token(runner: CliRunner, two: None) -> N
         assert TOKEN_A not in out and TOKEN_B not in out
 
 
+def test_ig_health_lists_both(runner: CliRunner, two: None) -> None:
+    r = _run(runner, "ig", "health")
+    assert r.exit_code == 0, r.output
+    assert "@first" in r.output and "@second" in r.output
+    assert "токен:" in r.output and "из 50" in r.output and "последняя ошибка: нет" in r.output
+    data = json.loads(_run(runner, "ig", "accounts", "--json").output)
+    assert data["accounts"][0]["health"]["level"] in ("ok", "warn", "bad")
+    assert TOKEN_A not in r.output
+
+
 def test_ig_default_switches(runner: CliRunner, two: None, db: Store) -> None:
     r = _run(runner, "ig", "default", "@second")
     assert r.exit_code == 0 and "@second" in r.output

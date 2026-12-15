@@ -19,7 +19,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from reelsclipper import owner_notify
+from reelsclipper import health, owner_notify
 from reelsclipper.adapters.telegram import VIDEO_MAX_BYTES, VIDEO_TARGET_BYTES
 from reelsclipper.config import Settings
 from reelsclipper.core.publish_state import (
@@ -471,6 +471,7 @@ class Publisher:
             try:
                 if not self._check_token(now):
                     continue
+                self._probe_token(now)
                 for pub in self._recoverable(now, only):
                     if self._mine(pub, owner):
                         self._recover(pub, now)
@@ -573,6 +574,23 @@ class Publisher:
             self.store.update_account(account.id, last_warned_at=now)
         self._account = account
         return True
+
+    def _probe_token(self, now: datetime) -> None:
+        """Раз в сутки спрашивает API, жив ли токен (#134), не дожидаясь сорванной публикации."""
+        assert self._account is not None and self._account.id is not None
+        account = self.store.get_account(self._account.id)
+        if account is None or account.id is None or not health.due_for_check(account, now):
+            return
+        try:
+            self.ig().publishing_limit()
+        except IgAuthError as exc:
+            self.store.set_token_check(account.id, now, error_phrase(exc))
+            self._lose_access(exc)
+            raise _Stop from None
+        except Exception as exc:  # сеть, лимит, сбой разбора: токен не обвиняем, проход не рвём
+            self.log.warning("publish.token_probe_failed", error=mask(str(exc)))
+            return
+        self.store.set_token_check(account.id, now, None)
 
     def _owner(self, event: str, text: str) -> None:
         """Копия события владельцу в Telegram (#133); сбой не влияет на публикацию."""

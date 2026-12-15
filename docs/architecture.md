@@ -148,6 +148,9 @@ src/reelsclipper/
                       FFmpeg.compress_to_size, иначе обложка или текст
   telegram.py     [006] привязка канала Telegram к аккаунту: make_client (токен из keyring),
                       link (проверка прав бота), unlink, send_test, prepare_send (очередь отправки для `tg send`)
+  health.py       [#134] здоровье аккаунта из базы: токен (ok/warn/bad), публикации за 24 ч из 50,
+                      последняя ошибка и успех, очередь; due_for_check: раз в сутки публикатор
+                      проверяет токен (Publisher._probe_token); поле health в accounts.view
   owner_notify.py [#133] уведомления владельцу в личный чат Telegram: state/bind/unbind/set_event/
                       send_test/dispatch (5 событий, настройки в таблице owner_prefs, схема v10);
                       dispatch вызывают publisher (published, publish_failed, token, queue_empty)
@@ -290,6 +293,8 @@ scripts/
 `analytics_channels` (канал аккаунта, статус ok/unavailable/new, причина, время обновления;
 уникальна пара аккаунт + имя, удаляется вместе с аккаунтом) и `channel_media` (последние
 25 видео канала: ссылка, превью, лайки, комментарии, просмотры).
+Схема v11 (#134): у `ig_accounts` колонки `token_checked_at` и `token_problem` (итог ежесуточной
+проверки токена).
 Схема v10 (#133): `owner_prefs` (ключ/значение: чат владельца, переключатели событий).
 Схема v9 (#132): `spin_picks` (выбранный вариант спинтакса по задаче, клипу, полю и группе,
 по ней же берётся «прошлый вариант» аккаунта).

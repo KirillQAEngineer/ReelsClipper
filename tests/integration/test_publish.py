@@ -91,7 +91,8 @@ def test_queue_add_orders_by_score_into_daily_slots(world: World) -> None:
 def test_publishes_only_when_slot_comes(world: World) -> None:
     job = _queue(world)
     assert world.run(NOW).published == []
-    assert world.ig.calls == []  # до слота даже не ходит в Instagram
+    # до слота ничего не публикует; ходит только ежесуточная проверка токена (#134)
+    assert [c for c in world.ig.calls if c[0] != "limit"] == []
 
     result = world.run(SLOT1 + timedelta(minutes=2))
     assert len(result.published) == 1

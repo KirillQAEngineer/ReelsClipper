@@ -666,6 +666,9 @@ class IgAccount(_Model):
     tg_chat_id: str | None = None
     tg_chat_title: str | None = None
     tg_linked_at: UtcDatetime | None = None
+    # Здоровье (#134): последняя ежесуточная проверка токена запросом к API и её итог.
+    token_checked_at: UtcDatetime | None = None
+    token_problem: str | None = None
 
     @model_validator(mode="after")
     def _dates(self) -> IgAccount:
