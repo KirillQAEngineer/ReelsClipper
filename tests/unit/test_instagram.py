@@ -414,3 +414,88 @@ def test_business_discovery_parses_media_and_needs_facebook_token() -> None:
     assert "business_discovery.username(some.channel)" in req.url.params["fields"]
     with pytest.raises(IgError, match="Facebook Login"):
         _client(handler).business_discovery("x")
+
+
+def test_dm_conversations_and_send_instagram_login() -> None:
+    import json as _json
+
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if request.url.path.endswith("/conversations"):
+            return httpx.Response(
+                200,
+                json={
+                    "data": [
+                        {
+                            "id": "c1",
+                            "messages": {
+                                "data": [
+                                    {
+                                        "id": "m_old",
+                                        "created_time": "2026-12-15T10:00:00+0000",
+                                        "from": {"id": "u1"},
+                                        "message": "раньше",
+                                    },
+                                    {
+                                        "id": "m_new",
+                                        "created_time": "2026-12-15T11:00:00+0000",
+                                        "from": {"id": "u1"},
+                                        "message": "цена?",
+                                    },
+                                ]
+                            },
+                        }
+                    ]
+                },
+            )
+        return httpx.Response(200, json={"recipient_id": "u1", "message_id": "mid.1"})
+
+    client = _client(handler, user_id=UID)
+    convs = client.dm_conversations()
+    assert [m["id"] for m in convs[0]["messages"]] == ["m_new", "m_old"]
+    assert convs[0]["messages"][0]["from_id"] == "u1"
+    assert seen[0].url.host == "graph.instagram.com"
+    assert seen[0].url.path == f"/v23.0/{UID}/conversations"
+    assert seen[0].url.params["platform"] == "instagram"
+    assert client.send_dm("u1", "ответ") == "mid.1"
+    body = _json.loads(seen[1].content)
+    assert seen[1].url.path == f"/v23.0/{UID}/messages"
+    assert body == {"recipient": {"id": "u1"}, "message": {"text": "ответ"}}
+    assert "HUMAN_AGENT" not in seen[1].content.decode()
+
+
+def test_dm_facebook_login_uses_page_token() -> None:
+    import json as _json
+
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if request.url.path.endswith("/me/accounts"):
+            return httpx.Response(
+                200,
+                json={
+                    "data": [
+                        {
+                            "id": "P1",
+                            "access_token": "PAGE",
+                            "instagram_business_account": {"id": UID},
+                        }
+                    ]
+                },
+            )
+        return httpx.Response(200, json={"data": [], "message_id": "mid.2"})
+
+    client = InstagramClient(
+        "EAAfacebookToken1234567890",
+        "v23.0",
+        user_id=UID,
+        transport=httpx.MockTransport(handler),
+    )
+    assert client.dm_conversations() == []
+    assert seen[-1].url.path == "/v23.0/P1/conversations"
+    assert seen[-1].url.params["access_token"] == "PAGE"
+    client.send_dm("u1", "x")
+    assert _json.loads(seen[-1].content)["messaging_type"] == "RESPONSE"

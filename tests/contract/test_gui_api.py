@@ -1640,3 +1640,42 @@ def test_hashtag_search_without_public_content_access(
     r = call(app, "POST", "/api/analytics/hashtags/search", {"account_id": aid, "tag": "кино"})
     assert r.status == 409 and "Public Content Access" in r.json["error"]
     assert call(app, "GET", f"/api/analytics/hashtags?account={aid}").json["quota"]["used"] == 0
+
+
+# --- Директ: автоответ (#173) --------------------------------------------------------------
+
+
+def _dm_msg(mid: str, sender: str, text: str) -> dict[str, Any]:
+    at = (NOW - timedelta(minutes=10)).strftime("%Y-%m-%dT%H:%M:%S+0000")
+    return {"id": f"c{mid}", "messages": [{"id": mid, "at": at, "from_id": sender, "text": text}]}
+
+
+def test_dm_rules_toggle_check_and_disclosure(
+    gui: dict[str, Any], memory_keyring: MemoryKeyring
+) -> None:
+    app, ig = gui["app"], gui["ig"]
+    aid = _login_eaa(gui)
+    st = call(app, "GET", "/api/dm").json
+    assert st["accounts"][0]["enabled"] is False and st["disclosure"] == "Это автоответ."
+    # Выключено: проверка отказывает.
+    assert call(app, "POST", f"/api/ig/{aid}/dm/check", {}).status == 422
+    bad = call(app, "POST", f"/api/ig/{aid}/dm/rules", {"keywords": "цена", "reply": ""})
+    assert bad.status == 422
+    ok = call(app, "POST", f"/api/ig/{aid}/dm/rules", {"keywords": "Цена", "reply": "Дорого"})
+    assert ok.status == 200 and ok.json["keywords"] == ["цена"]
+    assert call(app, "POST", f"/api/ig/{aid}/dm", {"enabled": "да"}).status == 400
+    on = call(app, "POST", f"/api/ig/{aid}/dm", {"enabled": True})
+    assert on.status == 200 and on.json["enabled"] is True
+    # Сообщение пришло до включения (включено «сейчас» = NOW): не трогаем.
+    ig.conversations = [_dm_msg("m1", "u1", "цена?")]
+    res = call(app, "POST", f"/api/ig/{aid}/dm/check", {})
+    assert res.status == 200 and res.json["replied"] == 0 and ig.sent_dms == []
+    # Пометку можно выключить и вернуть.
+    assert call(app, "PUT", "/api/dm/disclosure", {"text": ""}).json["disclosure"] == ""
+    assert call(app, "PUT", "/api/dm/disclosure", {"text": None}).json["disclosure"] == (
+        "Это автоответ."
+    )
+    rid = ok.json["id"]
+    assert call(app, "DELETE", f"/api/ig/{aid}/dm/rules/{rid}").status == 204
+    assert call(app, "DELETE", f"/api/ig/{aid}/dm/rules/{rid}").status == 422
+    assert call(app, "POST", "/api/ig/999/dm", {"enabled": True}).status == 404

@@ -177,6 +177,8 @@ class FakeInstagram:
     stats: dict[str, dict[str, int | None]] = field(default_factory=dict)
     channels: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     hashtags: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
+    conversations: list[dict[str, Any]] = field(default_factory=list)
+    sent_dms: list[tuple[str, str]] = field(default_factory=list)
     expires_in: int | None = None  # срок ключа Facebook Login: 0 бессрочный, None неизвестно
 
     def _maybe_fail(self, point: str) -> None:
@@ -355,6 +357,19 @@ class FakeInstagram:
         self._maybe_fail("hashtag")
         self.calls.append(("hashtag", (tag, kind)))
         return list(self.hashtags.get(tag, []))[:limit]
+
+    def dm_conversations(self, limit: int = 20) -> list[dict[str, Any]]:
+        self._auth()
+        self._maybe_fail("dm_list")
+        self.calls.append(("dm_list", None))
+        return list(self.conversations)[:limit]
+
+    def send_dm(self, recipient_id: str, text: str) -> str:
+        self._auth()
+        self._maybe_fail("dm_send")
+        self.calls.append(("dm_send", (recipient_id, text)))
+        self.sent_dms.append((recipient_id, text))
+        return f"mid{len(self.sent_dms)}"
 
     def media_stats(self, media_id: str) -> dict[str, int | None]:
         self._auth()

@@ -522,6 +522,7 @@ class Publisher:
                 if only is None:
                     self._stories(now)
                     self._posts(now)
+                    self._dm(now)
             except _Stop:
                 self._result.paused = True
         self._account = None
@@ -633,6 +634,34 @@ class Publisher:
             self.log.warning("publish.token_probe_failed", error=mask(str(exc)))
             return
         self.store.set_token_check(account.id, now, None)
+
+    def _dm(self, now: datetime) -> None:
+        """Автоответ в Директе (#172). Сбой Директа не трогает публикацию."""
+        account = self._account
+        if account is None or account.id is None:
+            return
+        from reelsclipper import dm
+
+        try:
+            if not dm.enabled(self.store, account.id):
+                return
+            res = dm.run_account(
+                self.store,
+                self.ig(),
+                account,
+                now,
+                notify=lambda text: self._owner("dm_human", text),
+            )
+            if res.replied or res.failed or res.problem:
+                self.log.info(
+                    "dm.pass",
+                    account=account.username,
+                    replied=res.replied,
+                    failed=res.failed,
+                    problem=res.problem,
+                )
+        except Exception as exc:
+            self.log.warning("dm.error", account=account.username, error=mask(str(exc)))
 
     def _owner(self, event: str, text: str) -> None:
         """Копия события владельцу в Telegram (#133); сбой не влияет на публикацию."""
