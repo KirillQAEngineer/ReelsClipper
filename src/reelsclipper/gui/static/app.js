@@ -2372,7 +2372,7 @@ async function viewAnalytics(accountId, refresh = false) {
 
 function tagLine(tags) { return tags.map((t) => "#" + t).join(" "); }
 
-async function loadHashtags(accountId) {
+async function loadHashtags(accountId, found = "") {
   const box = document.getElementById("an-tags");
   if (!box) return;
   let t;
@@ -2384,7 +2384,7 @@ async function loadHashtags(accountId) {
     ${rows ? `<table class="plan"><thead><tr><th>Хештег</th><th>У залетевших</th><th>Роликов</th><th>Лайков</th></tr></thead><tbody>${rows}</tbody></table>
       <div class="row" style="margin-top:8px"><button class="btn small" id="tag-copy">Скопировать отмеченные</button><span class="muted small" id="tag-copied"></span></div>` : `<div class="card muted">Хештегов пока нет: добавь каналы ниже и обнови данные.</div>`}
     <form id="tag-search" class="row" style="margin-top:12px" autocomplete="off"><input type="text" name="tag" placeholder="#хештег" spellcheck="false" style="max-width:260px"><select name="kind"><option value="top">Топ</option><option value="recent">Свежие</option></select><button class="btn primary">Найти в Instagram</button><span class="muted small">Лимит Instagram: ${t.quota.used} из ${t.quota.total} разных хештегов за 7 дней</span><span class="field-error" id="tag-err"></span></form>
-    <div id="tag-found"></div>`;
+    <div id="tag-found">${found}</div>`;
   const copy = document.getElementById("tag-copy");
   if (copy) copy.onclick = async () => {
     const tags = [...box.querySelectorAll("[data-tag]:checked")].map((x) => x.dataset.tag);
@@ -2396,11 +2396,13 @@ async function loadHashtags(accountId) {
     const f = ev.target.elements;
     const err = document.getElementById("tag-err");
     err.textContent = "";
+    const go = ev.target.querySelector("button"); go.disabled = true;
     try {
       const r = await api("/api/analytics/hashtags/search", { method: "POST", body: { account_id: accountId, tag: f.tag.value, kind: f.kind.value } });
       const near = r.near.map((x) => `#${h(x.tag)} <span class="muted">${x.posts}</span>`).join(", ");
       document.getElementById("tag-found").innerHTML = `<div class="card" style="margin-top:8px"><b>#${h(r.tag)}</b>: найдено ${r.media.length} (${r.kind === "recent" ? "свежие" : "топ"}).${near ? `<div class="small" style="margin-top:6px">Рядом: ${near}</div>` : ""}<div class="small muted" style="margin-top:6px">Лимит: ${r.quota.used} из ${r.quota.total} за 7 дней.</div></div>`;
-    } catch (e) { err.textContent = e.message; }
+      loadHashtags(accountId, document.getElementById("tag-found").innerHTML);
+    } catch (e) { err.textContent = e.message; go.disabled = false; }
   };
 }
 

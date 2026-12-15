@@ -4,7 +4,7 @@
 через официальный ``ig_hashtag_search`` (ключ Facebook Login и одобренная Meta функция
 Instagram Public Content Access). Лимит API: 30 уникальных хештегов за 7 дней на аккаунт;
 журнал ``hashtag_queries`` предупреждает до запроса. Ротация хештегов в описании уже есть
-через спинтакс (A1), кнопка «В шаблон» отдаёт готовую строку.
+через спинтакс (A1), кнопка «Скопировать отмеченные» отдаёт готовую строку.
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from reelsclipper.adapters.instagram import is_facebook_token
-from reelsclipper.analytics import NEED_FACEBOOK, _is_viral
+from reelsclipper.analytics import _is_viral
 from reelsclipper.config import Settings
 from reelsclipper.core.publish_state import error_phrase
 from reelsclipper.errors import IgError
@@ -29,6 +29,10 @@ LIMIT = 30
 TOP = 30
 HASHTAG_RE = re.compile(r"#(\w+)")
 TAG_RE = re.compile(r"^\w{2,100}$")
+NEED_KEY = (
+    "Поиск по хештегу работает только с ключом Facebook Login (EAA…). "
+    "Ключ Instagram Login (IGAA…) его не поддерживает."
+)
 NEED_ACCESS = (
     "Instagram не пускает к поиску по хештегу: в приложении Meta нужна функция "
     "Instagram Public Content Access (после проверки Meta). Рейтинг из твоих каналов "
@@ -104,7 +108,7 @@ def search(
     if not token or account.status != IgAccountStatus.ACTIVE or account.token_expires_at <= now:
         raise ServiceError("Доступа нет: войди в аккаунт заново", 5)
     if not is_facebook_token(token):
-        raise ServiceError(NEED_FACEBOOK.replace("Аналитика каналов", "Поиск по хештегу"), 5)
+        raise ServiceError(NEED_KEY, 5)
     recent = store.hashtag_recent(account_id, now - WINDOW)
     if name not in recent and len(recent) >= LIMIT:
         free = min(recent.values()) + WINDOW
@@ -119,6 +123,11 @@ def search(
     except IgError as exc:
         if exc.code in (10, 200):
             raise ServiceError(NEED_ACCESS, 5) from None
+        if exc.code in (4, 17, 613):
+            raise ServiceError("Instagram просит подождать: слишком много запросов", 5) from None
+        # Хештег мог уже засчитаться у Meta (поиск прошёл, медиа нет): считаем его занятым.
+        if exc.code != 100:
+            store.hashtag_add(account_id, name, now)
         raise ServiceError(f"Поиск не удался: {error_phrase(exc)}", 5) from None
     finally:
         close = getattr(client, "close", None)
