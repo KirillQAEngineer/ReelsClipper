@@ -116,3 +116,37 @@ def test_log_tail_is_limited_and_starts_on_line_boundary(
 def test_redact_is_idempotent(text: str) -> None:
     once = report_bundle.redact(text)
     assert report_bundle.redact(once) == once
+
+
+def test_redact_repr_dict_and_bare_bot_token() -> None:
+    text = "{'access_token': 'ya29.a0AfH6SMBabcdefghijklmnop12345', 'chat_id': 555222333}"
+    out = report_bundle.redact(text)
+    assert "ya29" not in out and "555222333" not in out
+    assert "bot token 123456789:AAEhBOweik6ad9r_QXMENQjcrGbqCr4K-Xyz0 failed" not in (
+        report_bundle.redact("bot token 123456789:AAEhBOweik6ad9r_QXMENQjcrGbqCr4K-Xyz0 failed")
+    )
+
+
+def test_redact_hides_known_value_without_prefix() -> None:
+    assert "plainsecretvalue" not in report_bundle.redact(
+        "x plainsecretvalue y", {"plainsecretvalue"}
+    )
+
+
+def test_redact_windows_home_path_escaped_in_json(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(report_bundle.Path, "home", staticmethod(lambda: Path("C:\\Users\\ivan")))
+    out = report_bundle.redact('{"p": "C:\\\\Users\\\\ivan\\\\x.log"}')
+    assert "ivan" not in out
+
+
+def test_keyring_tokens_are_hidden(settings: Settings, monkeypatch: pytest.MonkeyPatch) -> None:
+    from reelsclipper import secrets
+
+    monkeypatch.setattr(secrets, "get_token", lambda *a, **k: "opaquetokenvalue99")
+    monkeypatch.setattr(secrets, "get_tg_token", lambda *a, **k: None)
+    monkeypatch.setattr(secrets, "get_tmdb_key", lambda *a, **k: None)
+    monkeypatch.setattr(
+        secrets, "get_yt_credentials", lambda *a, **k: ("cid", "csecretvalue", "rtok")
+    )
+    assert "opaquetokenvalue99" in report_bundle.secret_values(settings, None)
+    assert "csecretvalue" in report_bundle.secret_values(settings, None)

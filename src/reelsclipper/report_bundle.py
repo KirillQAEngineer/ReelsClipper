@@ -62,11 +62,42 @@ def secret_values(settings: Settings, store: Store | None) -> set[str]:
             raw = value.get_secret_value() if hasattr(value, "get_secret_value") else str(value)
             if len(raw) >= 6:
                 values.add(raw)
+    values.update(_stored_secrets(settings, store))
     return {v for v in values if len(v) >= 4}
 
 
+def _stored_secrets(settings: Settings, store: Store | None) -> set[str]:
+    """Значения из связки ключей: токены аккаунтов, бота, YouTube, ключ TMDB."""
+    from reelsclipper import secrets
+
+    found: set[str] = set()
+    getters: list[Any] = [
+        lambda: secrets.get_token(settings),
+        lambda: secrets.get_tg_token(settings),
+        lambda: secrets.get_tmdb_key(settings),
+    ]
+    if store is not None:
+        for account in store.list_accounts():
+            getters.append(lambda a=account: secrets.get_token(settings, a.ig_user_id))
+    for get in getters:
+        try:
+            value = get()
+        except Exception:
+            continue
+        if isinstance(value, str) and value:
+            found.add(value)
+    try:
+        creds = secrets.get_yt_credentials(settings)
+    except Exception:
+        creds = None
+    if creds:
+        found.update(part for part in creds if isinstance(part, str) and part)
+    return found
+
+
 def _path_forms() -> list[str]:
-    forms = {str(Path.home()), str(Path.home()).replace("\\", "/")}
+    home = str(Path.home())
+    forms = {home, home.replace("\\", "/"), home.replace("\\", "\\\\")}
     return sorted((f for f in forms if len(f) > 3), key=len, reverse=True)
 
 
@@ -243,10 +274,13 @@ def build(
         for name, path in log_files(settings, store):
             parts[f"logs/{name}"] = _tail(path)
         tmp = target.with_suffix(".part")
-        with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
-            for name, text in parts.items():
-                z.writestr(name, redact(text, known))
-        tmp.replace(target)
+        try:
+            with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
+                for name, text in parts.items():
+                    z.writestr(name, redact(text, known))
+            tmp.replace(target)
+        finally:
+            tmp.unlink(missing_ok=True)
     finally:
         if store is not None:
             store.close()
