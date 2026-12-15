@@ -41,6 +41,7 @@ from reelsclipper.models import (
     Transcript,
     utcnow,
 )
+from reelsclipper.spintax import clip_chooser
 from reelsclipper.stages import (
     StageContext,
     StageFailed,
@@ -345,7 +346,9 @@ def run(job: Job, ctx: StageContext, only: frozenset[int] | None = None) -> list
         clip_file = job.job_dir / load_meta(job, index)["file"]
         info = ff.stream_info(clip_file)
         chunks = chunk_words(clip_words(words, cand.start_s, cand.end_s), clip_len=info.duration_s)
-        hook = render_hook(snap, entry.hook)
+        hook = render_hook(
+            snap, entry.hook, clip_chooser(ctx.spin_store, job.account_key, job.id, index, "hook")
+        )
         ass_plain = build_ass(chunks, hook, FONT_FAMILY, snap.cover)
         hook_ass = build_ass([], hook, FONT_FAMILY, snap.cover)
         base_fp = fingerprint(clip_file, ass_plain)
@@ -376,7 +379,14 @@ def run(job: Job, ctx: StageContext, only: frozenset[int] | None = None) -> list
             thumb_ms, still_at = STILL_THUMB_MS, None
             fp = fingerprint(clip_file, f"{video_ass}\nposter:{film_cover[2]}")
         own = list(entry.hashtags) if entry.own_tags else []
-        caption, tags = render_caption(snap, entry.text, hook, clip_tags(job, own), film_vals)
+        caption, tags = render_caption(
+            snap,
+            entry.text,
+            hook,
+            clip_tags(job, own),
+            film_vals,
+            clip_chooser(ctx.spin_store, job.account_key, job.id, index, "caption"),
+        )
         old = load_asset(job, index)
         common: dict[str, Any] = {
             "hook": hook,

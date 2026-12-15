@@ -29,6 +29,7 @@ from reelsclipper.models import (
     TemplateBody,
     TemplateSnapshot,
 )
+from reelsclipper.spintax import clip_chooser
 from reelsclipper.stages import atomic_write_json, read_json
 from reelsclipper.store import (
     INFLIGHT,
@@ -526,7 +527,8 @@ def render_cover_image(
 def preview(store: Store, settings: Settings, ffmpeg: Any, data: dict[str, Any]) -> dict[str, Any]:
     """Полная публикация по черновику шаблона: описание, заголовок, счётчики, обложка."""
     from reelsclipper.core.caption import caption_problems
-    from reelsclipper.core.template import render_caption, render_hook
+    from reelsclipper.core.template import has_spintax, render_caption, render_hook
+    from reelsclipper.spintax import sample_choosers
 
     raw = data.get("template")
     body = parse_body(raw if isinstance(raw, dict) else {})
@@ -547,8 +549,17 @@ def preview(store: Store, settings: Settings, ffmpeg: Any, data: dict[str, Any])
             "warnings": issues(check.warnings),
             "cover": None,
         }
-    hook = render_hook(body, hook_raw)
-    caption, tags = render_caption(body, text, hook, topic, film)
+    # Спинтакс (#132): основной образец и ещё два других раскрытия формулы.
+    samples = sample_choosers(3)
+    hook = render_hook(body, hook_raw, samples[0])
+    caption, tags = render_caption(body, text, hook, topic, film, samples[0])
+    variants = []
+    if has_spintax(body.caption_formula) or has_spintax(body.hook_formula):
+        for choose in samples[1:]:
+            h = render_hook(body, hook_raw, choose)
+            variants.append(
+                {"hook": h, "caption": render_caption(body, text, h, topic, film, choose)[0]}
+            )
     at_s = (
         0.0  # образец это одна картинка
         if still
@@ -561,6 +572,7 @@ def preview(store: Store, settings: Settings, ffmpeg: Any, data: dict[str, Any])
         "caption": caption,
         "hook": hook,
         "hashtags": tags,
+        "variants": variants,
         "counts": {
             "chars": len(caption),
             "hashtags": len(re.findall(r"(?<!\w)#\w+", caption)),
@@ -598,9 +610,16 @@ def job_caption_preview(
 
     _clip_source(store, job.id, clip)  # 404, если клипа нет
     snap = load_snapshot(job, settings)
-    final_hook = render_hook(snap, hook)
+    chooser_h = clip_chooser(store, job.account_key, job.id, clip, "hook", readonly=True)
+    chooser_c = clip_chooser(store, job.account_key, job.id, clip, "caption", readonly=True)
+    final_hook = render_hook(snap, hook, chooser_h)
     caption, out_tags = render_caption(
-        snap, text, final_hook, clip_tags(job, normalize_hashtags(tags)), job_film_values(job)
+        snap,
+        text,
+        final_hook,
+        clip_tags(job, normalize_hashtags(tags)),
+        job_film_values(job),
+        chooser_c,
     )
     return {
         "hook": final_hook,

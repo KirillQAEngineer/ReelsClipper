@@ -319,7 +319,9 @@ def _rebuild(
     from reelsclipper.stages.metadata import metadata_one
     from reelsclipper.stages.render import render_one
 
-    ctx = StageContext(settings=job_settings(settings, job), log=log, adapters=adapters)
+    ctx = StageContext(
+        settings=job_settings(settings, job), log=log, adapters=adapters, spin_store=store
+    )
     progress(f"Клип {index}: нарезка и 9:16")
     render_one(job, ctx, index)
     progress(f"Клип {index}: новые метаданные")
@@ -613,7 +615,9 @@ def _rebuild_banners(
 
     if not store.stage_is_done(job, Stage.PREPARE):
         return  # Reels ещё не собраны: баннеры возьмёт обычный этап prepare
-    ctx = StageContext(settings=job_settings(settings, job), log=log, adapters=adapters)
+    ctx = StageContext(
+        settings=job_settings(settings, job), log=log, adapters=adapters, spin_store=store
+    )
     progress(f"Клип {index}: баннеры, субтитры и заголовок")
     templates.ensure_snapshot(store, settings, job)
     ctx.locked_clips = templates.locked_clips(store, job)

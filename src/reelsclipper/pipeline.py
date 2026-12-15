@@ -159,7 +159,10 @@ class Pipeline:
         log = JobLog(job.job_dir)
         # Свой ролик (US5): лимиты Reels и один клип вместо 5–10 нарезок по 30–60 с.
         ctx = StageContext(
-            settings=job_settings(self.settings, job), log=log, adapters=self.adapters
+            settings=job_settings(self.settings, job),
+            log=log,
+            adapters=self.adapters,
+            spin_store=self.store,
         )
         started = time.monotonic()
         # Пока задача идёт, её блокировку держит этот процесс: окно и другие команды
