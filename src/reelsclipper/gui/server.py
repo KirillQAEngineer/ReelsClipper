@@ -266,6 +266,7 @@ def make_app(ctx: GuiContext) -> Bottle:
     # Загрузки старше суток, из которых так и не создали задачу (contracts/gui-api.md).
     with contextlib.suppress(Exception):
         uploads.cleanup(ctx.settings())
+    with contextlib.suppress(Exception):
         posts.cleanup_staging(ctx.settings())
 
     def media_token_ok() -> bool:
