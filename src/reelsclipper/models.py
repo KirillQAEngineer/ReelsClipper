@@ -669,6 +669,13 @@ class IgAccount(_Model):
     # Здоровье (#134): последняя ежесуточная проверка токена запросом к API и её итог.
     token_checked_at: UtcDatetime | None = None
     token_problem: str | None = None
+    # YouTube Shorts (#142): канал аккаунта; ``yt_linked_at``: что вышло раньше, на канал не идёт.
+    yt_channel_id: str | None = None
+    yt_channel_title: str | None = None
+    yt_linked_at: UtcDatetime | None = None
+    yt_privacy: str = "public"
+    yt_category: str = "24"
+    yt_problem: str | None = None
 
     @model_validator(mode="after")
     def _dates(self) -> IgAccount:

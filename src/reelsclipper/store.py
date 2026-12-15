@@ -153,6 +153,17 @@ CREATE TABLE IF NOT EXISTS tg_posts (
     error          TEXT,
     updated_at     TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS yt_posts (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    publication_id INTEGER NOT NULL UNIQUE REFERENCES publications(id) ON DELETE CASCADE,
+    channel_id     TEXT NOT NULL,
+    status         TEXT NOT NULL,
+    video_id       TEXT,
+    sent_at        TEXT,
+    error          TEXT,
+    attempts       INTEGER NOT NULL DEFAULT 0,
+    updated_at     TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS templates (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     account_key TEXT NOT NULL,
@@ -215,8 +226,9 @@ PUBLICATION_COLUMNS_V4 = (
 # 8 = Telegram (#109: канал у аккаунта, ``tg_posts``),
 # 9 = спинтакс (#132: выбранные варианты ``spin_picks``),
 # 10 = уведомления владельцу в Telegram (#133: настройки ``owner_prefs``),
-# 11 = здоровье аккаунтов (#134: ``token_checked_at``, ``token_problem`` у аккаунта).
-SCHEMA_VERSION = 11
+# 11 = здоровье аккаунтов (#134: ``token_checked_at``, ``token_problem`` у аккаунта),
+# 12 = YouTube Shorts (#142: канал у аккаунта ``yt_*``, таблица ``yt_posts``).
+SCHEMA_VERSION = 12
 INFLIGHT = (
     PublicationStatus.UPLOADING,
     PublicationStatus.PROCESSING,
@@ -229,6 +241,14 @@ ACCOUNT_COLUMNS_V8 = [
     ("tg_linked_at", "TEXT"),
 ]
 ACCOUNT_COLUMNS_V11 = [("token_checked_at", "TEXT"), ("token_problem", "TEXT")]
+ACCOUNT_COLUMNS_V12 = [
+    ("yt_channel_id", "TEXT"),
+    ("yt_channel_title", "TEXT"),
+    ("yt_linked_at", "TEXT"),
+    ("yt_privacy", "TEXT NOT NULL DEFAULT 'public'"),
+    ("yt_category", "TEXT NOT NULL DEFAULT '24'"),
+    ("yt_problem", "TEXT"),
+]
 _TG_FIELDS = ("status", "message_id", "sent_at", "error", "chat_id")
 _STORY_FIELDS = (
     "status",
@@ -343,7 +363,10 @@ class Store:
         for table, columns in (
             ("jobs", JOB_COLUMNS_V3),
             ("publications", PUBLICATION_COLUMNS_V4),
-            ("ig_accounts", ACCOUNT_COLUMNS_V7 + ACCOUNT_COLUMNS_V8 + ACCOUNT_COLUMNS_V11),
+            (
+                "ig_accounts",
+                ACCOUNT_COLUMNS_V7 + ACCOUNT_COLUMNS_V8 + ACCOUNT_COLUMNS_V11 + ACCOUNT_COLUMNS_V12,
+            ),
         ):
             have = {r["name"] for r in self._conn.execute(f"PRAGMA table_info({table})")}
             for name, decl in columns:
@@ -754,6 +777,49 @@ class Store:
                 "UPDATE ig_accounts SET token_checked_at = ?, token_problem = ? WHERE id = ?",
                 (_dt(at), problem, account_id),
             )
+
+    def set_account_youtube(
+        self,
+        account_id: int,
+        channel_id: str | None,
+        title: str | None = None,
+        linked_at: datetime | None = None,
+        privacy: str = "public",
+        category: str = "24",
+    ) -> IgAccount:
+        """Привязывает канал YouTube к аккаунту или (``channel_id=None``) снимает привязку."""
+        if self.get_account(account_id) is None:
+            raise AccountNotFound(f"Нет аккаунта {account_id}")
+        with self._tx() as c:
+            c.execute(
+                "UPDATE ig_accounts SET yt_channel_id = ?, yt_channel_title = ?,"
+                " yt_linked_at = ?, yt_privacy = ?, yt_category = ?, yt_problem = NULL"
+                " WHERE id = ?",
+                (
+                    channel_id,
+                    title if channel_id else None,
+                    _dt(linked_at or utcnow()) if channel_id else None,
+                    privacy,
+                    category,
+                    account_id,
+                ),
+            )
+        account = self.get_account(account_id)
+        assert account is not None
+        return account
+
+    def count_yt_sent_since(self, since: datetime) -> int:
+        """Сколько видео ушло на YouTube с момента ``since`` (лимит проекта, не аккаунта)."""
+        row = self._row(
+            "SELECT COUNT(*) AS n FROM yt_posts WHERE status = 'sent' AND sent_at >= ?",
+            _dt(since),
+        )
+        return int(row["n"]) if row is not None else 0
+
+    def set_yt_problem(self, account_id: int, problem: str | None) -> None:
+        """Причина, по которой YouTube аккаунта на паузе (``None`` = всё в порядке)."""
+        with self._tx() as c:
+            c.execute("UPDATE ig_accounts SET yt_problem = ? WHERE id = ?", (problem, account_id))
 
     def set_stories_enabled(self, account_id: int, enabled: bool) -> IgAccount:
         """Включатель автосторис аккаунта (#116); вход заново его не сбрасывает."""

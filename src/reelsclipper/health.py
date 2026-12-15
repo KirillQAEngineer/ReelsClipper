@@ -17,6 +17,8 @@ QUOTA_WARN = 45
 TOKEN_WARN = timedelta(days=7)
 CHECK_EVERY = timedelta(hours=24)
 WINDOW = timedelta(hours=24)
+YT_DAILY_LIMIT = 100  # videos.insert в сутки на проект Google (документация, без аудита)
+YT_QUOTA_WARN = 90
 NEVER_DAYS = 3650  # как в services.NEVER_DAYS: токен без срока хранится с датой на 10 лет
 
 S = PublicationStatus
@@ -71,11 +73,30 @@ def account_health(store: Store, account: IgAccount, now: datetime) -> dict[str,
         err_level = "warn"
     queued = sum(1 for p in mine if p.status in (S.QUEUED, S.PAUSED))
     level = _worse(_worse(str(token["level"]), quota_level), err_level)
+    youtube = youtube_health(store, account, now)
+    if youtube is not None:
+        level = _worse(level, str(youtube["level"]))
     return {
+        "youtube": youtube,
         "level": level,
         "token": token,
         "quota": {"used": used, "total": API_DAILY_LIMIT, "level": quota_level},
         "last_error": error,
         "last_success_at": last_ok,
         "queued": queued,
+    }
+
+
+def youtube_health(store: Store, account: IgAccount, now: datetime) -> dict[str, Any] | None:
+    """Строка YouTube (#142): канал, проблема входа, загрузки за сутки из лимита проекта."""
+    if not account.yt_channel_id:
+        return None
+    used = store.count_yt_sent_since(now - WINDOW)
+    quota_level = "bad" if used >= YT_DAILY_LIMIT else "warn" if used >= YT_QUOTA_WARN else "ok"
+    level = "bad" if account.yt_problem else quota_level
+    return {
+        "level": level,
+        "channel": account.yt_channel_title or account.yt_channel_id,
+        "problem": account.yt_problem,
+        "quota": {"used": used, "total": YT_DAILY_LIMIT, "level": quota_level},
     }
