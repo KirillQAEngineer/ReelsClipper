@@ -192,6 +192,9 @@ src/reelsclipper/
   analytics.py    [#115] «Аналитика»: каналы аккаунта (@username вручную), ролики через Business
                       Discovery (только ключ EAA, только Business/Creator), отбор залетевших
                       (лайков >= 2 × медиана последних 25 видео канала), топ-10, кеш на сутки
+  hashtags.py     [#171] «Хештеги»: рейтинг из подписей роликов каналов (залетевшие первыми),
+                      поиск ig_hashtag_search (только EAA + Public Content Access), лимит 30
+                      разных хештегов за 7 дней по журналу `hashtag_queries` (схема v15)
   account_detail.py [#114] окно аккаунта: вход, лимит, Reels приложения и их статистика
                       (лайки, комментарии, просмотры из insights), кеш `media_stats` на сутки
   osscheduler.py  [002] автозапуск publish --due: plist launchd, systemd timer, schtasks;
@@ -536,6 +539,10 @@ ReelsClipper.app (~/Applications, скрипт запускает .venv прое
                   с banners и POST .../banners/preview (кадр с баннерами до сохранения)
        POST /api/uploads (сырое тело, X-Filename), POST /api/jobs/upload, DELETE
                   /api/uploads/<id> -> свой ролик (005, US5), воркер upload --job
+       GET /api/analytics/hashtags?account=<id> -> рейтинг хештегов и остаток лимита поиска (#171);
+                  POST /api/analytics/hashtags/search {account_id, tag, kind: top|recent} ->
+                  медиа, хештеги рядом, лимит (409: лимит 30/7 дней, ключ IGAA, нет Public Content
+                  Access)
        GET /api/ig/<id>/detail[?refresh=1] -> окно аккаунта (#114, маршрут #/ig/<id>):
                   вход (IGAA/EAA), доступ до, лимит за сутки, итоги и последние 50 Reels,
                   опубликованных приложением, со статистикой. Статистика из `media_stats`;

@@ -843,6 +843,8 @@ yt_app = typer.Typer(help="Публикация Shorts на YouTube.", no_args_i
 app.add_typer(yt_app, name="yt")
 tt_app = typer.Typer(help="Публикация Reels в TikTok.", no_args_is_help=True)
 app.add_typer(tt_app, name="tt")
+hashtags_app = typer.Typer(help="Хештеги: рейтинг из каналов и поиск.", no_args_is_help=True)
+app.add_typer(hashtags_app, name="hashtags")
 app.add_typer(queue_app, name="queue")
 
 
@@ -3258,3 +3260,67 @@ def banner_list(
         typer.echo(f"{i}. {name}: x {p.x:g}, y {p.y:g}, ширина {p.width:g}, {_span(p)}")
     for w in warnings:
         typer.echo(f"Внимание: {w}")
+
+
+# --- хештеги (#171) -------------------------------------------------------------------
+
+
+@hashtags_app.command("top")
+def hashtags_top(
+    ref: str | None = typer.Argument(None, metavar="[@аккаунт|id]", help="Без него основной."),
+    line: bool = typer.Option(False, "--line", help="Только строка #тег #тег для шаблона."),
+) -> None:
+    """Рейтинг хештегов из подписей роликов каналов «Аналитики» (залетевшие первыми)."""
+    from reelsclipper import hashtags as ht
+
+    settings = _settings()
+    account = _account_ref(settings, ref)
+    if account is None:
+        _fail("Аккаунтов нет: reelsclipper ig login", EXIT_ARGS)
+    with Store(settings.db_path) as store:
+        rows = ht.ranking(store, int(account.id or 0))
+    if line:
+        typer.echo(ht.as_line([r["tag"] for r in rows[:10]]))
+        return
+    if not rows:
+        typer.echo("Хештегов нет: добавь каналы в «Аналитике» и обнови данные.")
+        return
+    for r in rows:
+        typer.echo(
+            f"#{r['tag']}: у залетевших {r['viral']}, роликов {r['posts']}, лайков {r['likes']}"
+        )
+
+
+@hashtags_app.command("search")
+def hashtags_search(
+    tag: str = typer.Argument(..., metavar="ХЕШТЕГ"),
+    ref: str | None = typer.Argument(None, metavar="[@аккаунт|id]", help="Без него основной."),
+    recent: bool = typer.Option(False, "--recent", help="Свежие вместо топа."),
+) -> None:
+    """Поиск по хештегу через Instagram API (лимит 30 разных хештегов за 7 дней)."""
+    from reelsclipper import hashtags as ht
+
+    settings = _settings()
+    account = _account_ref(settings, ref)
+    if account is None:
+        _fail("Аккаунтов нет: reelsclipper ig login", EXIT_ARGS)
+    with Store(settings.db_path) as store:
+        try:
+            found = ht.search(
+                store,
+                settings,
+                make_instagram,
+                int(account.id or 0),
+                tag,
+                _now(),
+                "recent" if recent else "top",
+            )
+        except ServiceError as exc:
+            _fail(exc.message, exc.code)
+    typer.echo(f"#{found['tag']}: найдено {len(found['media'])}")
+    for m in found["media"][:10]:
+        typer.echo(f"  {m['likes'] if m['likes'] is not None else '-'} лайков  {m['permalink']}")
+    if found["near"]:
+        typer.echo("Рядом: " + " ".join(f"#{n['tag']}" for n in found["near"]))
+    q = found["quota"]
+    typer.echo(f"Лимит Instagram: {q['used']} из {q['total']} хештегов за 7 дней")

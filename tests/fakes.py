@@ -176,6 +176,7 @@ class FakeInstagram:
     refreshed: int = 0
     stats: dict[str, dict[str, int | None]] = field(default_factory=dict)
     channels: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
+    hashtags: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     expires_in: int | None = None  # срок ключа Facebook Login: 0 бессрочный, None неизвестно
 
     def _maybe_fail(self, point: str) -> None:
@@ -348,6 +349,12 @@ class FakeInstagram:
         if username not in self.channels:
             raise IgError("Unable to find the requested user", 110)
         return list(self.channels[username])[:limit]
+
+    def hashtag_media(self, tag: str, kind: str = "top", limit: int = 25) -> list[dict[str, Any]]:
+        self._auth()
+        self._maybe_fail("hashtag")
+        self.calls.append(("hashtag", (tag, kind)))
+        return list(self.hashtags.get(tag, []))[:limit]
 
     def media_stats(self, media_id: str) -> dict[str, int | None]:
         self._auth()

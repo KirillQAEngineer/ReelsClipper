@@ -1573,3 +1573,70 @@ def test_account_stories_toggle(gui: dict[str, Any], memory_keyring: MemoryKeyri
     assert r.status == 200 and r.json["stories_enabled"] is True
     assert call(app, "GET", "/api/ig").json["accounts"][0]["stories_enabled"] is True
     assert call(app, "POST", "/api/ig/999/stories", {"enabled": True}).status == 404
+
+
+# --- Хештеги (#171) ------------------------------------------------------------------------
+
+
+def _tagged(i: int, likes: int, caption: str) -> dict[str, Any]:
+    return {**_video(i, likes), "caption": caption}
+
+
+def test_hashtag_ranking_viral_first(gui: dict[str, Any], memory_keyring: MemoryKeyring) -> None:
+    app, ig = gui["app"], gui["ig"]
+    aid = _login_eaa(gui)
+    rows = [_tagged(i, 100, "обычный #Кино #фильм") for i in range(10)]
+    rows[0] = _tagged(0, 900, "залёт #Кино #хит #123")
+    ig.channels = {"hot": rows}
+    call(app, "POST", "/api/analytics/channels", {"account_id": aid, "username": "hot"})
+    call(app, "GET", "/api/analytics")
+    d = call(app, "GET", f"/api/analytics/hashtags?account={aid}").json
+    tags = [r["tag"] for r in d["ranking"]]
+    top = d["ranking"][0]
+    assert top["tag"] == "кино" and top["viral"] == 1 and top["posts"] == 10
+    assert "123" not in tags and d["quota"] == {**d["quota"], "used": 0, "total": 30}
+    assert call(app, "GET", "/api/analytics/hashtags").status == 400
+
+
+def test_hashtag_search_counts_unique_and_limit(
+    gui: dict[str, Any], memory_keyring: MemoryKeyring
+) -> None:
+    app, ig = gui["app"], gui["ig"]
+    aid = _login_eaa(gui)
+    ig.hashtags = {"кино": [_tagged(1, 50, "x #кино #хит"), _tagged(2, 70, "y #кино #хит #драма")]}
+    r = call(app, "POST", "/api/analytics/hashtags/search", {"account_id": aid, "tag": "#Кино"})
+    assert r.status == 200 and r.json["tag"] == "кино" and len(r.json["media"]) == 2
+    assert r.json["near"][0] == {"tag": "хит", "posts": 2}
+    assert r.json["quota"]["used"] == 1
+    # Тот же хештег не занимает лимит повторно.
+    call(app, "POST", "/api/analytics/hashtags/search", {"account_id": aid, "tag": "кино"})
+    assert call(app, "GET", f"/api/analytics/hashtags?account={aid}").json["quota"]["used"] == 1
+    with Store(gui["settings"].db_path) as s:
+        for i in range(29):
+            s.hashtag_add(aid, f"t{i}", NOW)
+    full = call(app, "POST", "/api/analytics/hashtags/search", {"account_id": aid, "tag": "новый"})
+    assert full.status == 409 and "30 разных" in full.json["error"]
+    again = call(app, "POST", "/api/analytics/hashtags/search", {"account_id": aid, "tag": "кино"})
+    assert again.status == 200
+
+
+def test_hashtag_search_needs_facebook_key_and_access(
+    gui: dict[str, Any], memory_keyring: MemoryKeyring
+) -> None:
+    app = gui["app"]
+    ok = call(app, "POST", "/api/ig/login", {"token": "IGAAinstagramLoginToken123456789"})
+    assert ok.status == 200
+    aid = int(call(app, "GET", "/api/ig").json["accounts"][0]["id"])
+    bad = call(app, "POST", "/api/analytics/hashtags/search", {"account_id": aid, "tag": "кино"})
+    assert bad.status == 409 and "Facebook Login" in bad.json["error"]
+
+
+def test_hashtag_search_without_public_content_access(
+    gui: dict[str, Any], memory_keyring: MemoryKeyring
+) -> None:
+    app, ig = gui["app"], gui["ig"]
+    aid = _login_eaa(gui)
+    ig.fail["hashtag"] = IgError("Application does not have permission", 10)
+    r = call(app, "POST", "/api/analytics/hashtags/search", {"account_id": aid, "tag": "кино"})
+    assert r.status == 409 and "Public Content Access" in r.json["error"]
+    assert call(app, "GET", f"/api/analytics/hashtags?account={aid}").json["quota"]["used"] == 0

@@ -33,6 +33,7 @@ from reelsclipper import (
     analytics,
     envfile,
     films,
+    hashtags,
     metadata_view,
     posts,
     report_bundle,
@@ -2654,6 +2655,43 @@ def make_app(ctx: GuiContext) -> Bottle:
                 raise ApiError(404, "Канал не найден") from None
         response.status = 204
         return None
+
+    @app.get("/api/analytics/hashtags")
+    @api
+    def analytics_hashtags() -> dict[str, Any]:
+        """Хештеги (#171): рейтинг из каналов аккаунта и остаток лимита поиска."""
+        raw = request.query.get("account")
+        if not raw or not raw.isdigit():
+            raise ApiError(400, "Номер аккаунта числом", "account")
+        with store() as s:
+            try:
+                return {
+                    "ranking": hashtags.ranking(s, int(raw)),
+                    "quota": hashtags.quota(s, int(raw), ctx.now()),
+                }
+            except AccountNotFound:
+                raise ApiError(404, "Аккаунт не найден") from None
+
+    @app.post("/api/analytics/hashtags/search")
+    @api
+    def analytics_hashtag_search() -> dict[str, Any]:
+        data = body()
+        account_id = data.get("account_id")
+        if not isinstance(account_id, int) or isinstance(account_id, bool):
+            raise ApiError(400, "Номер аккаунта числом", "account_id")
+        with store() as s:
+            try:
+                return hashtags.search(
+                    s,
+                    ctx.settings(),
+                    ctx.client_factory,
+                    account_id,
+                    str(data.get("tag") or ""),
+                    ctx.now(),
+                    "recent" if data.get("kind") == "recent" else "top",
+                )
+            except AccountNotFound:
+                raise ApiError(404, "Аккаунт не найден", "account_id") from None
 
     @app.get("/api/ig/<aid:int>/detail")
     @api
