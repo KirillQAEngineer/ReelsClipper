@@ -543,6 +543,13 @@ ReelsClipper.app (~/Applications, скрипт запускает .venv прое
                   отправлен без again, отправка идёт). Публикации в /api/queue и в клипах задачи
                   несут `telegram: {status, label, error, sent_at}` или null и
                   `youtube: {status, label, error, sent_at, url}` или null
+       GET /api/posts -> {posts: [{id, kind carousel|photo_story, account, caption, status, when_local,
+                  error, permalink, items}], carousels_per_day, limits} (#155, раздел «Карусели», #/posts);
+                  POST /api/posts/files (сырое тело, заголовок X-Filename) кладёт фото или видео во
+                  временную папку `post_uploads` (до суток) -> {file_id, name, kind}; DELETE
+                  /api/posts/files/<id>; POST /api/posts {kind, files: [file_id], account_id?, caption?,
+                  at?} -> 201 пост (422 с причиной: число файлов, длина видео, спинтакс);
+                  POST /api/posts/<id>/now|retry (409, если статус не подходит); DELETE /api/posts/<id>
        GET /api/update -> сохранённый статус {state: up_to_date|behind|unavailable, behind,
                   commits, reason, checked_at, stale}; POST /api/update/check проверяет сейчас;
                   POST /api/update/apply обновляет (409 с причиной, если занято; restart: true,

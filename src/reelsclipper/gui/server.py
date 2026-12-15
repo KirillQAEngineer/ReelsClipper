@@ -34,6 +34,7 @@ from reelsclipper import (
     envfile,
     films,
     metadata_view,
+    posts,
     services,
     telegram,
     templates,
@@ -57,6 +58,7 @@ from reelsclipper.models import (
     JobKind,
     JobStatus,
     PosterOption,
+    PostKind,
     Publication,
     PublicationStatus,
     Stage,
@@ -81,12 +83,13 @@ from reelsclipper.store import (
     ChannelNotFound,
     JobNotFound,
     Store,
+    StoreError,
 )
 
 STATIC = resources.files("reelsclipper.gui") / "static"
 JOB_LIMIT = 50
 # Эндпоинты с сырым телом вместо JSON (свой ролик, contracts/gui-api.md).
-RAW_BODY = frozenset({"uploads_create"})
+RAW_BODY = frozenset({"uploads_create", "posts_file_create"})
 SCHEDULER_TTL_S = 20.0
 STATUS_LABELS = {
     "created": "в очереди обработки",
@@ -263,6 +266,8 @@ def make_app(ctx: GuiContext) -> Bottle:
     # Загрузки старше суток, из которых так и не создали задачу (contracts/gui-api.md).
     with contextlib.suppress(Exception):
         uploads.cleanup(ctx.settings())
+    with contextlib.suppress(Exception):
+        posts.cleanup_staging(ctx.settings())
 
     def media_token_ok() -> bool:
         return hmac.compare_digest(str(request.query.get("t") or ""), ctx.token)
@@ -2484,6 +2489,137 @@ def make_app(ctx: GuiContext) -> Bottle:
         else:
             services.scheduler_uninstall(settings)
         return scheduler_view(settings, fresh=True)
+
+    # --- карусели и фото-сторис (#155) -------------------------------------------------
+
+    def posts_view() -> dict[str, Any]:
+        settings = ctx.settings()
+        with store() as s:
+            names = {a.id: a.username for a in s.list_accounts()}
+            rows = s.list_posts()
+        rows.sort(key=lambda p: (p.status.value in ("published", "failed"), p.slot_at, p.id))
+        return {
+            "posts": [posts.view(settings, p, names.get(p.account_id)) for p in rows],
+            "carousels_per_day": settings.carousels_per_day,
+            "limits": {"min": posts.MIN_ITEMS, "max": posts.MAX_ITEMS},
+        }
+
+    @app.get("/api/posts")
+    @api
+    def posts_list() -> dict[str, Any]:
+        return posts_view()
+
+    @app.post("/api/posts/files")
+    @api
+    def posts_file_create() -> dict[str, Any]:
+        """Сырое тело фото или видео во временную папку; из них потом собирается пост."""
+        settings = ctx.settings()
+        try:
+            length = int(request.get_header("Content-Length") or "")
+        except ValueError:
+            raise ApiError(411, "Нужен размер файла (Content-Length)") from None
+        name = unquote(request.get_header("X-Filename") or "file")
+        stream = request.environ["wsgi.input"]
+
+        def chunks() -> Any:
+            left = length
+            while left > 0:
+                block = stream.read(min(1024 * 1024, left))
+                if not block:
+                    break
+                left -= len(block)
+                yield block
+
+        try:
+            out = posts.stage(settings, chunks(), name, length)
+        except posts.PostError as exc:
+            raise ApiError(422, exc.message, None, exc.code) from None
+        response.status = 201
+        return out
+
+    @app.delete("/api/posts/files/<file_id>")
+    @api
+    def posts_file_delete(file_id: str) -> HTTPResponse:
+        posts.discard_staged(ctx.settings(), [file_id])
+        return HTTPResponse(status=204)
+
+    @app.post("/api/posts")
+    @api
+    def posts_create() -> dict[str, Any]:
+        data = body()
+        settings = ctx.settings()
+        try:
+            kind = PostKind(str(data.get("kind") or ""))
+        except ValueError:
+            raise ApiError(400, "Вид поста: carousel или photo_story", "kind") from None
+        ids = data.get("files")
+        if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
+            raise ApiError(400, "Нужен список файлов", "files")
+        account_id = data.get("account_id")
+        if account_id is not None and not _is_int(account_id):
+            raise ApiError(400, "Аккаунт: номер", "account_id")
+        at = None
+        if data.get("at"):
+            at = services.check_upload_time(settings, str(data["at"]), ctx.now())
+        with store() as s:
+            account = s.get_account(account_id) if account_id else s.get_account()
+            if account is None or account.id is None:
+                raise ApiError(409, "Сначала подключи аккаунт Instagram", "account_id")
+            try:
+                paths = [posts.staged_path(settings, i) for i in ids]
+                post = posts.add_post(
+                    s,
+                    settings,
+                    ctx.ffmpeg().probe,
+                    account=account,
+                    kind=kind,
+                    files=paths,
+                    caption=str(data.get("caption") or ""),
+                    now=ctx.now(),
+                    at=at,
+                )
+            except posts.PostError as exc:
+                raise ApiError(422, exc.message, None, exc.code) from None
+        posts.discard_staged(settings, ids)
+        response.status = 201
+        return posts.view(settings, post, account.username)
+
+    def _post_op(post_id: int, action: str) -> dict[str, Any]:
+        settings = ctx.settings()
+        with store() as s:
+            try:
+                if action == "retry":
+                    post = posts.retry(s, settings, post_id, ctx.now())
+                else:
+                    post = posts.publish_now(s, post_id, ctx.now())
+            except posts.PostError as exc:
+                raise ApiError(409 if exc.code == 5 else 422, exc.message, None, exc.code) from None
+            except StoreError:
+                raise ApiError(404, "Пост не найден") from None
+            names = {a.id: a.username for a in s.list_accounts()}
+        return posts.view(settings, post, names.get(post.account_id))
+
+    @app.post("/api/posts/<pid:int>/retry")
+    @api
+    def posts_retry(pid: int) -> dict[str, Any]:
+        return _post_op(pid, "retry")
+
+    @app.post("/api/posts/<pid:int>/now")
+    @api
+    def posts_now(pid: int) -> dict[str, Any]:
+        return _post_op(pid, "now")
+
+    @app.delete("/api/posts/<pid:int>")
+    @api
+    def posts_delete(pid: int) -> HTTPResponse:
+        with store() as s:
+            try:
+                posts.remove(s, ctx.settings(), pid)
+            except posts.PostError as exc:
+                raise ApiError(409, exc.message, None, exc.code) from None
+            except StoreError:
+                raise ApiError(404, "Пост не найден") from None
+        return HTTPResponse(status=204)
 
     # --- обновление приложения (#153) --------------------------------------------------
 
