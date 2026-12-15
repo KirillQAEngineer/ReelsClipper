@@ -264,3 +264,16 @@ def test_schema_upgrade_from_v12_keeps_data(settings: Settings) -> None:
     with Store(settings.db_path) as store:
         assert store.list_posts() == []
         assert store._conn.execute("PRAGMA user_version").fetchone()[0] == 13
+
+
+def test_exhausted_publish_retries_still_detect_published_post(env: Env) -> None:
+    post = env.add("a.jpg", "b.jpg")
+    env.ig.fail["carousel_after_publish"] = IgTransientError("ответ потерян")
+    env.run(post.slot_at + timedelta(minutes=1))
+    # дальше API отвечает на статус сбоем, пока попытки не кончатся
+    for minute in (6, 11):
+        env.ig.fail["status"] = IgTransientError("сеть")
+        env.run(post.slot_at + timedelta(minutes=minute))
+    got = env.store.get_post(post.id)
+    assert got.status == PS.PUBLISHED  # контейнер сверен перед «ошибкой»
+    assert len(env.ig.media) == 1

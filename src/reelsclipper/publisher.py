@@ -1269,6 +1269,15 @@ class Publisher:
             self.store.update_post(post.id, attempts=attempts, error=phrase)
             self.log.warning("post.retry", post=post.id, attempts=attempts, error=phrase)
             return
+        if keep and post.container_id:
+            # Прежде чем признать сбой, сверяем контейнер: publish мог пройти, а ответ пропасть.
+            with contextlib.suppress(Exception):
+                if self.ig().container_status(post.container_id)[0].upper() == "PUBLISHED":
+                    self.store.update_post(
+                        post.id, status=PS.PUBLISHED, published_at=utcnow(), error=None
+                    )
+                    self.log.info("post.done", post=post.id, media=None)
+                    return
         self.store.clear_post_containers(post.id)
         self.store.update_post(
             post.id, status=PS.FAILED, attempts=attempts, container_id=None, error=phrase
