@@ -77,6 +77,11 @@ winget (если их нет), делает `uv sync`, кладёт ярлык R
 безопасен. Нужен git (Git for Windows), чтобы окно обновлялось кнопкой. Готового .exe нет
 (без подписи его блокирует SmartScreen). Снять ярлык: `reelsclipper app uninstall`.
 
+Установка на macOS одной командой: `bash scripts/install.sh` (Homebrew-пакеты uv и ffmpeg, если их нет,
+`uv sync`, `ReelsClipper.app`, автозапуск публикатора; флаги `--no-app`, `--no-scheduler`; нужен
+Homebrew, повторный запуск безопасен). Вручную то же делают команды ниже. Автозапуск на Windows
+снимает `reelsclipper scheduler uninstall` (`app uninstall` убирает только ярлык).
+
 Приложение для Mac (фича 003): `uv run reelsclipper app install` кладёт `ReelsClipper.app`
 в `~/Applications` (запускается из Launchpad или Dock). В окне пять разделов: «Задачи»
 (вставить ссылку, «Нарезать», этапы с оценкой времени, клипы с плеером, выбор моментов,
@@ -377,7 +382,7 @@ GLOSSARY.md         глоссарий терминов проекта
 pyproject.toml, uv.lock           пакет reelsclipper и зависимости
 .env.example        все настройки REELSCLIPPER_* с комментариями
 src/reelsclipper/   код приложения (см. docs/architecture.md); gui/ окно (фича 003)
-scripts/            иконка и лого (make_icon.py: icon.png, .icns для macOS, .ico для Windows), install.ps1 (установка на Windows), замер нагрузки окна, деление тестов на шарды CI
+scripts/            иконка и лого (make_icon.py: icon.png, .icns для macOS, .ico для Windows), install.ps1 и install.sh (установка на Windows и macOS), замер нагрузки окна, деление тестов на шарды CI
 tests/              unit, contract, integration; фикстуры ffmpeg и фейки
 docs/               архитектура, взаимодействие, CI/CD (ci.md)
 docs/constitution.md   конституция проекта (3.0.0)

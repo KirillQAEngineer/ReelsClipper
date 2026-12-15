@@ -30,7 +30,7 @@ function Update-SessionPath {
     # winget правит PATH в реестре, а этот сеанс видит старый.
     $machine = [Environment]::GetEnvironmentVariable('Path', 'Machine')
     $user = [Environment]::GetEnvironmentVariable('Path', 'User')
-    $env:Path = "$machine;$user"
+    $env:Path = "$env:Path;$machine;$user"
 }
 
 function Install-WithWinget([string]$tool, [string]$id) {
@@ -43,6 +43,7 @@ function Install-WithWinget([string]$tool, [string]$id) {
     }
     Write-Host "Ставлю $tool через winget..."
     winget install --id $id --exact --silent --accept-package-agreements --accept-source-agreements
+    if ($LASTEXITCODE -ne 0) { Write-Warning "winget вернул код $LASTEXITCODE для $tool" }
     Update-SessionPath
     if (-not (Test-Tool $tool)) {
         throw "$tool установлен, но не виден в PATH. Открой новое окно PowerShell и запусти скрипт ещё раз."
@@ -69,4 +70,5 @@ if (-not $NoScheduler) {
 }
 
 uv run reelsclipper doctor
+if ($LASTEXITCODE -ne 0) { Write-Warning 'doctor нашёл замечания: см. вывод выше.' }
 Write-Host 'Готово. Открой ReelsClipper из меню «Пуск».'

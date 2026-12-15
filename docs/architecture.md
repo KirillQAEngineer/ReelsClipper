@@ -280,6 +280,7 @@ scripts/
   make_icon.py    [003] генерация иконки и лого во всех форматах (uv run --with pillow)
   measure_idle.py [003] CPU и память окна в простое (uv run --with psutil)
   install.ps1     [006] установка на Windows: uv, ffmpeg (winget), uv sync, ярлык, планировщик
+  install.sh      [006] установка на macOS: uv, ffmpeg (brew), uv sync, .app, планировщик
 ```
 
 `core/` не знает о внешних инструментах, `adapters/` прячут их за узкими интерфейсами,

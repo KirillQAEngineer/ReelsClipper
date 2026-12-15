@@ -180,3 +180,15 @@ def test_install_script_is_idempotent_and_safe() -> None:
     assert "winget install" in script
     assert "app install" in script and "scheduler install" in script
     assert "Test-Tool" in script  # уже установленное не ставится второй раз
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="скрипт для macOS")
+def test_mac_install_script_is_safe() -> None:
+    path = Path(__file__).parents[2] / "scripts" / "install.sh"
+    script = path.read_text("utf-8")
+    assert os.access(path, os.X_OK)
+    assert "set -euo pipefail" in script
+    assert "brew install" in script and 'have "$1"' in script
+    assert "app install" in script and "scheduler install" in script
+    result = subprocess.run(["bash", "-n", str(path)], capture_output=True, check=False)
+    assert result.returncode == 0, result.stderr
