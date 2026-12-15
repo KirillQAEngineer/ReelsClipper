@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -114,6 +115,8 @@ class UploadOptions(BaseModel):
     publish: Publish = "none"
     at: UtcDatetime | None = None
     warnings: list[str] = Field(default_factory=list)
+    # Отпечаток файла (размер и начало) для пропуска дублей в пакете из папки (#135).
+    fingerprint: str | None = None
 
 
 def uploads_dir(settings: Settings) -> Path:
@@ -261,6 +264,7 @@ def create_job(
     template_id: int | None = None,
     publish: Publish = "none",
     at: datetime | None = None,
+    fingerprint: str | None = None,
 ) -> Job:
     """Задача с одним Reel (FR-040); файл переносится в папку задачи."""
     upload = get(settings, upload_id)
@@ -316,6 +320,7 @@ def create_job(
         publish=publish,
         at=at if publish == "at" else None,
         warnings=warnings,
+        fingerprint=fingerprint,
     )
     atomic_write_json(job.job_dir / OPTIONS_FILE, options)
     return job
@@ -323,6 +328,24 @@ def create_job(
 
 VIDEO_SUFFIXES = frozenset({".mp4", ".mov", ".m4v", ".mkv", ".webm", ".avi"})
 FOLDER_MAX = 100
+FINGERPRINT_HEAD = 1024 * 1024
+
+
+def file_fingerprint(path: Path) -> str:
+    """Размер и хэш первого мегабайта: хватает, чтобы узнать тот же файл без чтения 4 ГБ."""
+    with open(path, "rb") as fh:
+        head = fh.read(FINGERPRINT_HEAD)
+    return f"{path.stat().st_size}:{hashlib.sha1(head).hexdigest()}"
+
+
+def known_fingerprints(store: Store) -> dict[str, str]:
+    """Отпечатки уже созданных задач «Свой ролик»: отпечаток -> id задачи."""
+    found: dict[str, str] = {}
+    for job in store.list_jobs():
+        opts = load_options(job)
+        if opts is not None and opts.fingerprint:
+            found[opts.fingerprint] = job.id
+    return found
 
 
 class FolderItem(BaseModel):
@@ -348,43 +371,56 @@ def add_folder(
 ) -> list[FolderItem]:
     """Пакет «Свой ролик» из папки (#135): по задаче на видеофайл, общие настройки.
 
-    Вложенные папки и скрытые файлы не читаются. Не видео и битые файлы пропускаются с
-    причиной, остальные это не останавливает.
-    Задачи только создаются: обрабатывает их воркер или CLI по одной.
+    Вложенные папки и скрытые файлы не читаются. Не видео, битые файлы и дубли (тот же
+    файл уже есть задачей, в этом пакете или раньше) пропускаются с причиной, остальные
+    это не останавливает. Задачи только создаются: обрабатывает их воркер или CLI по одной.
     """
     if not folder.is_dir():
         raise UploadError(f"Папка не найдена: {folder.name}", 422, 2)
+    if account_id is not None and store.get_account(account_id) is None:
+        raise UploadError(f"Нет аккаунта {account_id}", 400, 2)
     items: list[FolderItem] = []
+    known = known_fingerprints(store)
     files = sorted(
         (p for p in folder.iterdir() if p.is_file() and not p.name.startswith(".")),
         key=lambda p: p.name.lower(),
     )
-    uploads_ = 0
+    taken = 0
     for path in files:
         name = clean_name(path.name)
         if path.suffix.lower() not in VIDEO_SUFFIXES:
             items.append(FolderItem(name=name, reason="Это не видео"))
             continue
-        if uploads_ >= FOLDER_MAX:
+        if taken >= FOLDER_MAX:
             items.append(FolderItem(name=name, reason=f"Больше {FOLDER_MAX} файлов за раз"))
             continue
-        uploads_ += 1
+        taken += 1
+        upload_id: str | None = None
         try:
-            up = receive_file(settings, ffmpeg, path)
+            fp = file_fingerprint(path)
+            if fp in known:
+                items.append(FolderItem(name=name, reason=f"Дубль: уже есть задача {known[fp]}"))
+                continue
+            upload_id = receive_file(settings, ffmpeg, path).upload_id
             job = create_job(
                 store,
                 settings,
-                up.upload_id,
+                upload_id,
                 subtitles=subtitles,
                 hook=hook,
                 content_type=content_type,
                 account_id=account_id,
                 template_id=template_id,
                 publish=publish,
+                fingerprint=fp,
             )
-        except UploadError as exc:
-            items.append(FolderItem(name=name, reason=exc.args[0]))
+        except (UploadError, OSError) as exc:
+            if upload_id is not None:
+                delete(settings, upload_id)
+            reason = exc.message if isinstance(exc, UploadError) else f"Файл не прочитать: {exc}"
+            items.append(FolderItem(name=name, reason=reason))
             continue
+        known[fp] = job.id
         items.append(FolderItem(name=name, job_id=job.id))
     return items
 

@@ -1482,7 +1482,10 @@ def queue_add_folder(
             try:
                 job = _drive(store, settings, adapters, job, console, interactive=False)
                 _after_upload(store, settings, job)
-            except (typer.Exit, SystemExit):
+            except (typer.Exit, SystemExit) as exc:
+                code = getattr(exc, "exit_code", getattr(exc, "code", None))
+                if code == EXIT_INTERRUPTED:  # Ctrl+C прерывает весь пакет, а не один файл
+                    raise
                 failed += 1
                 console.print(f"Не удалось: {item.name}, остальные продолжаются.")
         if failed:

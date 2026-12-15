@@ -84,6 +84,7 @@ function openModal(html, cls = "") {
 }
 
 function closeModal() {
+  if (typeof folderRun !== "undefined" && folderRun) { folderRun.stop = true; if (folderRun.xhr) folderRun.xhr.abort(); folderRun = null; }
   modal.querySelectorAll("video").forEach((v) => v.pause());
   modal.hidden = true;
   modal.innerHTML = "";
@@ -255,9 +256,12 @@ function viewJobs() {
 const FOLDER_VIDEO = /\.(mp4|mov|m4v|mkv|webm|avi)$/i;
 const FOLDER_MAX = 100;
 
+let folderRun = null;  // идущая загрузка папки: {stop, xhr}
+
 function uploadOne(file) {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
+    if (folderRun) folderRun.xhr = xhr;
     xhr.open("POST", "/api/uploads");
     xhr.setRequestHeader("X-RC-Token", TOKEN);
     xhr.setRequestHeader("Content-Type", "application/octet-stream");
@@ -268,13 +272,16 @@ function uploadOne(file) {
       if (xhr.status === 201) resolve(data); else reject(new Error(data.error || `Ошибка ${xhr.status}`));
     };
     xhr.onerror = () => reject(new Error("Приложение не отвечает"));
+    xhr.onabort = () => reject(new Error("Отменено"));
     xhr.send(file);
   });
 }
 
 async function uploadFolder(all) {
-  const files = all.filter((f) => !f.name.startsWith(".") && FOLDER_VIDEO.test(f.name));
-  const skipped = all.filter((f) => !files.includes(f) && !f.name.startsWith(".")).map((f) => ({ name: f.name, reason: "Это не видео" }));
+  // Как в CLI: только файлы самой папки, без вложенных (путь вида «папка/файл»).
+  const top = all.filter((f) => !f.webkitRelativePath || f.webkitRelativePath.split("/").length <= 2);
+  const files = top.filter((f) => !f.name.startsWith(".") && FOLDER_VIDEO.test(f.name));
+  const skipped = top.filter((f) => !files.includes(f) && !f.name.startsWith(".")).map((f) => ({ name: f.name, reason: "Это не видео" }));
   if (!files.length) { toast("В папке нет видеофайлов (mp4, mov, m4v, mkv, webm, avi)", true); return; }
   if (files.length > FOLDER_MAX) { toast(`В папке больше ${FOLDER_MAX} видео: раздели её на части`, true); return; }
   const accounts = (STATE && STATE.accounts) || [];
@@ -315,8 +322,15 @@ async function uploadFolder(all) {
   };
   fillTemplates();
   if (form.elements.account) form.elements.account.onchange = fillTemplates;
-  let stop = false;
-  document.getElementById("fo-cancel").onclick = () => { stop = true; closeModal(); poll(); };
+  const run = { stop: false, xhr: null };
+  const cancel = () => {
+    run.stop = true;
+    if (run.xhr) run.xhr.abort();
+    folderRun = null;
+    closeModal();
+    poll();
+  };
+  document.getElementById("fo-cancel").onclick = cancel;
   form.onsubmit = async (ev) => {
     ev.preventDefault();
     const opts = {
@@ -329,15 +343,17 @@ async function uploadFolder(all) {
     modal.onclick = null;  // пока идёт загрузка, клик мимо окна его не закрывает
     const prog = document.getElementById("fo-progress");
     let made = 0;
-    for (let i = 0; i < files.length && !stop; i++) {
+    folderRun = run;
+    for (let i = 0; i < files.length && !run.stop; i++) {
       prog.textContent = `${i + 1} из ${files.length}: ${files[i].name}…`;
       try {
         const up = await uploadOne(files[i]);
         await api("/api/jobs/upload", { method: "POST", body: { ...opts, upload_id: up.upload_id } });
         made++;
-      } catch (e) { skipped.push({ name: files[i].name, reason: e.message }); }
+      } catch (e) { if (!run.stop) skipped.push({ name: files[i].name, reason: e.message }); }
     }
-    if (stop) return;
+    folderRun = null;
+    if (run.stop) { toast(made ? `Отменено, уже создано задач: ${made}` : "Отменено"); return; }
     const rows = skipped.map((s) => `<div class="small"><b>${h(s.name)}</b>: ${h(s.reason)}</div>`).join("");
     openModal(`<h2 style="margin-top:0">Готово</h2><div>Задач создано: <b>${made}</b>${skipped.length ? `, пропущено: ${skipped.length}` : ""}.</div>
       <div class="small muted" style="margin:6px 0">Они обрабатываются по одной, ход виден в списке задач.</div>${rows}

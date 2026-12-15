@@ -94,8 +94,9 @@ def test_add_folder_makes_one_job_per_video(
     use_adapters(make_adapters(video))
     folder = tmp_path / "pack"
     folder.mkdir()
+    other = video_factory(width=320, height=180, duration_s=6.0)
     shutil.copy(video.path, folder / "one.mp4")
-    shutil.copy(video.path, folder / "two.mp4")
+    shutil.copy(other.path, folder / "two.mp4")
     (folder / "notes.txt").write_text("не видео\n" * 20, encoding="utf-8")
     result = runner.invoke(app, ["queue", "add-folder", str(folder)])
     assert result.exit_code == 0, result.output
@@ -107,5 +108,8 @@ def test_add_folder_makes_one_job_per_video(
         for job in jobs:
             (pub,) = store.job_publications(job.id)
             assert pub.status == PublicationStatus.QUEUED
+    again = runner.invoke(app, ["queue", "add-folder", str(folder)])
+    assert again.exit_code == 0 and "Дубль" in again.stdout  # тот же пакет второй раз
+    assert "Задач создано: 0" in again.stdout
     missing = runner.invoke(app, ["queue", "add-folder", str(tmp_path / "nope")])
     assert missing.exit_code == 2
