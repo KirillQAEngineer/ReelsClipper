@@ -7,8 +7,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from itertools import pairwise
 
@@ -60,6 +61,86 @@ class Check:
 
 
 Part = tuple[str, bool]  # (текст, это место подстановки)
+
+# Спинтакс (A1): группа ``{вариант1|вариант2}``; выбор делает ``SpinChooser``.
+SpinChooser = Callable[[str, Sequence[str]], int]
+
+
+def _match_brace(s: str, i: int) -> int:
+    """Индекс ``}``, закрывающей ``{`` в позиции ``i``; -1, если пары нет."""
+    depth = 0
+    for j in range(i, len(s)):
+        if s[j] == "{":
+            depth += 1
+        elif s[j] == "}":
+            depth -= 1
+            if depth == 0:
+                return j
+    return -1
+
+
+def _split_top(inner: str) -> list[str]:
+    parts: list[str] = []
+    depth = start = 0
+    for j, ch in enumerate(inner):
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+        elif ch == "|" and depth == 0:
+            parts.append(inner[start:j])
+            start = j + 1
+    parts.append(inner[start:])
+    return parts
+
+
+def group_key(inner: str) -> str:
+    """Стабильный ключ группы: хэш её текста (меняется вместе с вариантами)."""
+    return hashlib.sha1(inner.encode()).hexdigest()[:12]
+
+
+def expand_spintax(formula: str, choose: SpinChooser, fld: str = "") -> str:
+    """Раскрывает группы ``{a|b|{c|d}}``; ``{text}``, ``{{`` и ``}}`` остаются как есть.
+
+    Группа это ``{...}`` с ``|`` на верхнем уровне. Пустой вариант это ошибка.
+    """
+    out: list[str] = []
+    i = 0
+    while i < len(formula):
+        if formula[i] != "{":
+            out.append(formula[i])
+            i += 1
+            continue
+        j = _match_brace(formula, i)
+        if j < 0:  # скобка без пары: ошибку выдаст parse_formula
+            out.append(formula[i:])
+            break
+        inner = formula[i + 1 : j]
+        alts = _split_top(inner)
+        if len(alts) < 2:
+            out.append(formula[i : j + 1])
+        else:
+            if any(not a.strip() for a in alts):
+                raise TemplateError("Пустой вариант в группе {…|…}", fld)
+            pick = choose(group_key(inner), alts) if len(alts) > 1 else 0
+            out.append(expand_spintax(alts[pick], choose, fld))
+        i = j + 1
+    return "".join(out)
+
+
+def has_spintax(formula: str) -> bool:
+    try:
+        return expand_spintax(formula, lambda _k, _o: 0) != formula
+    except TemplateError:
+        return True
+
+
+def first_variant(_key: str, _options: Sequence[str]) -> int:
+    return 0
+
+
+def longest_variant(_key: str, options: Sequence[str]) -> int:
+    return max(range(len(options)), key=lambda n: len(options[n]))
 
 
 def parse_formula(formula: str, allowed: Iterable[str] = PLACEHOLDERS, fld: str = "") -> list[Part]:
@@ -164,11 +245,7 @@ def film_tags(film: object | None) -> list[str]:
 
 
 def uses_film(formula: str) -> bool:
-    try:
-        parts = parse_formula(formula)
-    except TemplateError:
-        return False
-    return any(_uses(parts, name) for name in FILM_PLACEHOLDERS)
+    return re.search(r"(?<!\{)\{(" + "|".join(FILM_PLACEHOLDERS) + r")\}", formula) is not None
 
 
 def render_caption(
@@ -177,13 +254,17 @@ def render_caption(
     hook: str,
     topic_tags: Iterable[str],
     film: Mapping[str, str] | None = None,
+    choose: SpinChooser = first_variant,
 ) -> tuple[str, list[str]]:
     """Описание по формуле в лимитах Instagram. Укорачивается только ``{text}``.
+
+    Группы спинтакса раскрывает ``choose`` (по умолчанию первый вариант).
 
     ``film`` это значения мест подстановки фильма (:func:`film_values`); пустые места
     убираются вместе с лишними пробелами, скобки вокруг пустого года тоже.
     """
-    parts = parse_formula(body.caption_formula, fld="caption_formula")
+    formula = expand_spintax(body.caption_formula, choose, "caption_formula")
+    parts = parse_formula(formula, fld="caption_formula")
     tags = combine_tags(topic_tags, body.hashtags)
     tail = " ".join(f"#{t}" for t in tags)
     values = {name: "" for name in FILM_PLACEHOLDERS}
@@ -211,7 +292,7 @@ def _fit_words(text: str, max_words: int, max_chars: int) -> str:
     return " ".join(words).strip(_EDGE)
 
 
-def render_hook(body: TemplateBody, hook: str) -> str:
+def render_hook(body: TemplateBody, hook: str, choose: SpinChooser = first_variant) -> str:
     """Заголовок по формуле: постоянный текст + укороченный хук в лимитах 6 слов / 40 символов.
 
     Пустой хук клипа (владелец стёр) и пустая формула дают пустой заголовок (FR-004a).
@@ -220,7 +301,9 @@ def render_hook(body: TemplateBody, hook: str) -> str:
     formula = body.hook_formula.strip()
     if not formula or not hook:
         return ""
-    parts = parse_formula(formula, ("hook",), "hook_formula")
+    parts = parse_formula(
+        expand_spintax(formula, choose, "hook_formula"), ("hook",), "hook_formula"
+    )
     literal = " ".join(_literal(parts).split())
     if not _uses(parts, "hook"):
         return literal
@@ -251,12 +334,22 @@ def validate_template(body: TemplateBody) -> Check:
     """Ошибки (шаблон не сохраняется) и предупреждения (сохранить можно), FR-005."""
     check = Check()
     try:
-        cparts = parse_formula(body.caption_formula, fld="caption_formula")
+        # Проверяется самое длинное раскрытие спинтакса; первое проверено заодно.
+        expand_spintax(body.caption_formula, first_variant, "caption_formula")
+        cparts = parse_formula(
+            expand_spintax(body.caption_formula, longest_variant, "caption_formula"),
+            fld="caption_formula",
+        )
     except TemplateError as exc:
         check.errors.append(Issue("caption_formula", exc.message))
         cparts = []
     try:
-        hparts = parse_formula(body.hook_formula, ("hook",), "hook_formula")
+        expand_spintax(body.hook_formula, first_variant, "hook_formula")
+        hparts = parse_formula(
+            expand_spintax(body.hook_formula, longest_variant, "hook_formula"),
+            ("hook",),
+            "hook_formula",
+        )
     except TemplateError as exc:
         check.errors.append(Issue("hook_formula", exc.message))
         hparts = []

@@ -161,6 +161,8 @@ src/reelsclipper/
   models.py       [+] pydantic-модели data-model.md (Job, StageRun, SourceVideo, Transcript,
                       Signals, MomentCandidate, CandidateList, Clip, MetadataCheck, JobReport)
   errors.py       [+] тексты отказа из contracts/cli.md
+  spintax.py      [#132] выбор вариантов спинтакса: без повтора на аккаунте, память за клипом
+                  (таблица spin_picks, схема v9)
   store.py        [+] SQLite (WAL): задачи, статусы этапов, переходы, проверка выходов на диске
   joblog.py       [+] job.log в JSON Lines + короткие строки в терминал
   notify.py       [+] уведомление на ПК (macOS: osascript), фолбэк в лог и звуковой сигнал
@@ -181,7 +183,8 @@ src/reelsclipper/
                       разнос по времени; до 3 подобранных плюс момент шаблона
     template.py       [004] формулы {text}/{hook}/{hashtags}, проверки лимитов Instagram,
                       предупреждения (в т.ч. повтор и склейка мест подстановки), встроенный
-                      «Стандартный», film_tags: хэштеги фильма (название слитно + жанры)
+                      «Стандартный», film_tags: хэштеги фильма (название слитно + жанры);
+                      [#132] спинтакс {a|b|{c|d}}: expand_spintax, выбор через SpinChooser
     caption.py        [002] проверка ответа LLM, шаблон, хэштеги, лимиты Instagram
     schedule.py       [002] слоты по REELSCLIPPER_PUBLISH_TIMES в часовом поясе, перенос,
                       разбор «01.12 18:00 / +2d», план догона
@@ -283,6 +286,8 @@ scripts/
 `analytics_channels` (канал аккаунта, статус ok/unavailable/new, причина, время обновления;
 уникальна пара аккаунт + имя, удаляется вместе с аккаунтом) и `channel_media` (последние
 25 видео канала: ссылка, превью, лайки, комментарии, просмотры).
+Схема v9 (#132): `spin_picks` (выбранный вариант спинтакса по задаче, клипу, полю и группе,
+по ней же берётся «прошлый вариант» аккаунта).
 Раскладка: [`contracts/job-folder.md`](specs/002-instagram-publishing/contracts/job-folder.md).
 
 Фича 004 (схема v3): таблица `templates` (шаблоны по ключу аккаунта `default` или

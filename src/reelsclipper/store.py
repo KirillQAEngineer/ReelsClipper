@@ -127,6 +127,18 @@ CREATE TABLE IF NOT EXISTS stories (
     updated_at      TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS stories_due ON stories(status, due_at);
+CREATE TABLE IF NOT EXISTS spin_picks (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    job_id      TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+    clip        INTEGER NOT NULL,
+    field       TEXT NOT NULL,
+    group_key   TEXT NOT NULL,
+    account_key TEXT NOT NULL,
+    idx         INTEGER NOT NULL,
+    created_at  TEXT NOT NULL,
+    UNIQUE (job_id, clip, field, group_key)
+);
+CREATE INDEX IF NOT EXISTS spin_picks_last ON spin_picks(account_key, field, group_key, id);
 CREATE TABLE IF NOT EXISTS tg_posts (
     id             INTEGER PRIMARY KEY AUTOINCREMENT,
     publication_id INTEGER NOT NULL UNIQUE REFERENCES publications(id) ON DELETE CASCADE,
@@ -196,8 +208,9 @@ PUBLICATION_COLUMNS_V4 = (
 # статистика опубликованных Reels ``media_stats``), 6 = «Аналитика» (#115: каналы
 # ``analytics_channels`` и их ролики ``channel_media``),
 # 7 = автосторис (#116: ``stories``, ``stories_enabled`` у аккаунта),
-# 8 = Telegram (#109: канал у аккаунта, ``tg_posts``).
-SCHEMA_VERSION = 8
+# 8 = Telegram (#109: канал у аккаунта, ``tg_posts``),
+# 9 = спинтакс (#132: выбранные варианты ``spin_picks``).
+SCHEMA_VERSION = 9
 INFLIGHT = (
     PublicationStatus.UPLOADING,
     PublicationStatus.PROCESSING,
@@ -364,6 +377,40 @@ class Store:
                 # Фича 004: задачи до шаблонов принадлежат текущему аккаунту.
                 c.execute("UPDATE jobs SET account_key = ?", (self.current_account_key(),))
             c.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+
+    # --- спинтакс (#132) ------------------------------------------------------------
+
+    def spin_get(self, job_id: str, clip: int, field: str, key: str) -> int | None:
+        row = self._row(
+            "SELECT idx FROM spin_picks WHERE job_id = ? AND clip = ? AND field = ?"
+            " AND group_key = ?",
+            job_id,
+            clip,
+            field,
+            key,
+        )
+        return int(row["idx"]) if row is not None else None
+
+    def spin_last(self, account_key: str, field: str, key: str) -> int | None:
+        """Вариант, выбранный в этой группе последним у аккаунта (любая задача и клип)."""
+        row = self._row(
+            "SELECT idx FROM spin_picks WHERE account_key = ? AND field = ? AND group_key = ?"
+            " ORDER BY id DESC LIMIT 1",
+            account_key,
+            field,
+            key,
+        )
+        return int(row["idx"]) if row is not None else None
+
+    def spin_put(
+        self, job_id: str, clip: int, field: str, key: str, account_key: str, idx: int
+    ) -> None:
+        with self._tx() as c:
+            c.execute(
+                "INSERT OR REPLACE INTO spin_picks (job_id, clip, field, group_key, account_key,"
+                " idx, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (job_id, clip, field, key, account_key, idx, _dt(utcnow())),
+            )
 
     def close(self) -> None:
         self._conn.close()

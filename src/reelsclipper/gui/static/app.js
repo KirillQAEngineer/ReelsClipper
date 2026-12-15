@@ -2228,6 +2228,7 @@ function renderEditor() {
         <button type="button" class="btn small" data-ins="{genre}">{genre}</button>
         <button type="button" class="btn small" data-ins="{plot}">{plot}</button>
         <span class="muted">фильм: название · год · жанр · описание</span></div>
+      <div class="small muted" style="margin-top:6px">Спинтакс: <code>{Смотри|Зацени|Глянь}</code> выбирает один вариант на каждую публикацию, без повтора подряд на аккаунте. Группы можно вкладывать, в хуке тоже работают.</div>
       <div class="field-error" data-for="caption_formula"></div></label>
     <label class="field"><span>Постоянные хэштеги</span><input type="text" name="hashtags" value="${h(tagsText(d.hashtags))}"><div class="field-error" data-for="hashtags"></div></label>
     <label class="field"><span>Заголовок на обложке (пусто = без заголовка)</span><input type="text" name="hook_formula" value="${h(d.hook_formula)}" placeholder="{hook}"><div class="field-error" data-for="hook_formula"></div></label>
@@ -2320,7 +2321,8 @@ function renderPreviewShell() {
     <label class="field"><span>Пример</span><select id="tpl-sample">${opts}</select></label>
     <div class="phone"><img id="pv-cover" alt="Обложка"><div class="pv-wait" id="pv-wait">…</div></div>
     <div class="card pv-caption"><div class="small"><b>${h(STATE?.account?.username || "your_account")}</b> <span id="pv-text"></span></div>
-      <div class="row small muted" style="margin-top:8px"><span id="pv-count"></span></div><div id="pv-problems"></div></div>`;
+      <div class="row small muted" style="margin-top:8px"><span id="pv-count"></span></div><div id="pv-problems"></div></div>
+    <div id="pv-variants"></div>`;
   document.getElementById("tpl-sample").onchange = (ev) => { TPL.sample = Number(ev.target.value); schedulePreview(0); };
 }
 
@@ -2346,6 +2348,8 @@ async function loadPreview() {
   document.getElementById("pv-count").innerHTML = `<span style="${over ? "color:var(--bad)" : ""}">${r.counts.chars} / 2200 · ${r.counts.hashtags} / 30 #</span>`;
   const notes = [...r.problems.map((p) => `<div class="field-error">${h(p.message)}</div>`), ...r.warnings.map((w) => `<div class="warn small">${h(w.message)}</div>`)];
   document.getElementById("pv-problems").innerHTML = notes.join("");
+  const vs = (r.variants || []).map((v) => `<div class="card pv-caption small">${v.hook ? `<b>${h(v.hook)}</b><br>` : ""}${h(v.caption).replace(/\n/g, "<br>")}</div>`);
+  document.getElementById("pv-variants").innerHTML = vs.length ? `<div class="small muted" style="margin:8px 0 4px">Другие раскрытия спинтакса</div>${vs.join("")}` : "";
 }
 
 // --- старт ---------------------------------------------------------------------------

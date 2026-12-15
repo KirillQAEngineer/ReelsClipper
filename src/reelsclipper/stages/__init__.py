@@ -20,6 +20,7 @@ from pydantic import BaseModel
 from reelsclipper.config import Settings
 from reelsclipper.joblog import JobLog
 from reelsclipper.models import Job, Stage
+from reelsclipper.spintax import SpinStore
 
 # Обязательные выходы этапов (contracts/job-folder.md, «Выходы этапов»). Для render и
 # metadata набор файлов зависит от выбранных кандидатов, здесь только папки; конкретные
@@ -63,6 +64,8 @@ class StageContext:
     notify: Callable[[str], None] | None = None
     # Фича 004: клипы, выложенные или выкладываемые сейчас; подготовка их не трогает.
     locked_clips: frozenset[int] = frozenset()
+    # Спинтакс (#132): память выбранных вариантов; без неё выбор стабилен по задаче и клипу.
+    spin_store: SpinStore | None = None
 
 
 class StageFn(Protocol):
