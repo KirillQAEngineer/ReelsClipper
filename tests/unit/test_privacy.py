@@ -147,12 +147,14 @@ NETWORK_LIBS = {"requests", "httpx", "aiohttp", "urllib3", "socket", "http"}
 # Окно (фича 003): gui/single.py говорит только через локальный unix-сокет (один экземпляр).
 # Фича 004: TMDB для постеров фильмов, только по выбору владельца и с его ключом.
 # Фича 006: Telegram Bot API для кросспостинга, только с токеном бота владельца.
+# #142: YouTube Data API v3 (Shorts), только с ключами и токеном владельца (конституция 3.1.0).
 NETWORK_ALLOWED = {
     "adapters/downloader.py",
     "adapters/faces.py",
     "adapters/instagram.py",
     "adapters/tmdb.py",
     "adapters/telegram.py",
+    "adapters/youtube.py",
     "gui/single.py",
 }
 

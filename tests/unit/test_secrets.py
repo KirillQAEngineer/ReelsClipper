@@ -57,3 +57,29 @@ def test_log_never_contains_token(tmp_path: Path) -> None:
         log.error("y", header=f"OAuth {TOKEN}", raw=TOKEN)
     text = (tmp_path / "publish.log").read_text(encoding="utf-8")
     assert TOKEN not in text and "***" in text
+
+
+def test_yt_credentials_roundtrip_and_mask(settings) -> None:  # type: ignore[no-untyped-def]
+    from reelsclipper import secrets
+
+    assert secrets.get_yt_credentials(settings) is None
+    assert secrets.set_yt_credentials("cid", "GOCSPX-secret12345", "1//refresh12345")
+    assert secrets.get_yt_credentials(settings) == ("cid", "GOCSPX-secret12345", "1//refresh12345")
+    assert "refresh12345" not in secrets.mask("token 1//refresh12345 and refresh_token=abc123xyz")
+    secrets.delete_yt_credentials()
+    assert secrets.get_yt_credentials(settings) is None
+
+
+def test_yt_credentials_from_env(settings) -> None:  # type: ignore[no-untyped-def]
+    from pydantic import SecretStr
+
+    from reelsclipper import secrets
+
+    cfg = settings.model_copy(
+        update={
+            "yt_client_id": "cid",
+            "yt_client_secret": SecretStr("s3cret-value"),
+            "yt_refresh_token": SecretStr("1//r"),
+        }
+    )
+    assert secrets.get_yt_credentials(cfg) == ("cid", "s3cret-value", "1//r")

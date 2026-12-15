@@ -151,9 +151,11 @@ src/reelsclipper/
                       FFmpeg.compress_to_size, иначе обложка или текст
   telegram.py     [006] привязка канала Telegram к аккаунту: make_client (токен из keyring),
                       link (проверка прав бота), unlink, send_test, prepare_send (очередь отправки для `tg send`)
+  youtube.py      [#142] credentials/make_client (ключи и токен из keyring или .env, ключ `youtube`)
   health.py       [#134] здоровье аккаунта из базы: токен (ok/warn/bad), публикации за 24 ч из 50,
                       последняя ошибка и успех, очередь; due_for_check: раз в сутки публикатор
-                      проверяет токен (Publisher._probe_token); поле health в accounts.view
+                      проверяет токен (Publisher._probe_token); поле health в accounts.view;
+                      [#142] строка youtube: канал, проблема входа, загрузки за сутки из 100
   owner_notify.py [#133] уведомления владельцу в личный чат Telegram: state/bind/unbind/set_event/
                       send_test/dispatch (5 событий, настройки в таблице owner_prefs, схема v10);
                       dispatch вызывают publisher (published, publish_failed, token, queue_empty)
@@ -227,7 +229,11 @@ src/reelsclipper/
                       ключ v3 или v4, маскируется),
                       telegram [006] (httpx, api.telegram.org: getMe, каналы из getUpdates,
                       проверка прав бота, sendMessage, sendVideo (multipart, лимит 50 МБ и подпись 1024 до загрузки); токен в адресе, ошибки без адреса и
-                      через secrets.mask; TelegramError с видом auth/chat/rights/net/limit/size)
+                      через secrets.mask; TelegramError с видом auth/chat/rights/net/limit/size),
+                      youtube [#142] (httpx: OAuth 2.0 loopback + PKCE, обновление доступа,
+                      channels.list mine, возобновляемая загрузка videos.insert с докачкой по
+                      Content-Range; YouTubeError с видом auth/quota/net/other; секреты через
+                      secrets.mask; clamp_title: хук + #Shorts до 100 символов)
   stages/         [+] download, analyze, select, render, metadata, prepare [002], report
                       + общие помощники; metadata.clean_and_check общая для клипов и Reels;
                       prepare [004] собирает описание, заголовок и обложку по снимку шаблона,
@@ -296,6 +302,10 @@ scripts/
 `analytics_channels` (канал аккаунта, статус ok/unavailable/new, причина, время обновления;
 уникальна пара аккаунт + имя, удаляется вместе с аккаунтом) и `channel_media` (последние
 25 видео канала: ссылка, превью, лайки, комментарии, просмотры).
+Схема v12 (#142): у `ig_accounts` колонки `yt_channel_id`, `yt_channel_title`, `yt_linked_at`,
+`yt_privacy` (public), `yt_category` (24), `yt_problem`; таблица `yt_posts` (публикация, канал,
+статус, video_id, время, ошибка, попытки; пользуется #143). Счётчик загрузок за сутки
+считается по `yt_posts`.
 Схема v11 (#134): у `ig_accounts` колонки `token_checked_at` и `token_problem` (итог ежесуточной
 проверки токена).
 Схема v10 (#133): `owner_prefs` (ключ/значение: чат владельца, переключатели событий).

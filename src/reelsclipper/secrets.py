@@ -25,6 +25,8 @@ _PATTERNS = (
     re.compile(r"(\"access_token\"\s*:\s*\")[^\"]+", re.IGNORECASE),
     re.compile(r"((?:OAuth|Bearer)\s+)[A-Za-z0-9._\-|]{8,}"),
     re.compile(r"(api_key=)[^&\s\"'<>]+", re.IGNORECASE),
+    re.compile(r"((?:refresh_token|client_secret|code_verifier)=)[^&\s\"'<>]+", re.IGNORECASE),
+    re.compile(r"(\"(?:refresh_token|client_secret)\"\s*:\s*\")[^\"]+", re.IGNORECASE),
     re.compile(r"(/bot)\d{5,}:[A-Za-z0-9_\-]{20,}"),
 )
 _known: set[str] = set()
@@ -196,3 +198,67 @@ def get_tg_token(settings: Settings | None = None) -> str | None:
 def delete_tg_token() -> None:
     with contextlib.suppress(Exception):
         _keyring().delete_password(SERVICE, TG_ACCOUNT)
+
+
+# --- ключи и токен YouTube (#142, спека #140) -------------------------------------------
+
+YT_ACCOUNT = "youtube"
+
+
+def _yt_env(settings: Settings | None) -> tuple[str, str, str | None]:
+    if settings is None:
+        return "", "", None
+    cid = settings.yt_client_id or ""
+    secret = settings.yt_client_secret.get_secret_value() if settings.yt_client_secret else ""
+    token = settings.yt_refresh_token.get_secret_value() if settings.yt_refresh_token else None
+    return cid, secret, token or None
+
+
+def set_yt_credentials(client_id: str, client_secret: str, refresh_token: str | None) -> bool:
+    """Ключи приложения Google и токен обновления одной записью; ``False``, если хранилища нет."""
+    import json
+
+    for value in (client_id, client_secret, refresh_token):
+        remember(value)
+    if not can_store():
+        return False
+    blob = json.dumps(
+        {"client_id": client_id, "client_secret": client_secret, "refresh_token": refresh_token}
+    )
+    try:
+        _keyring().set_password(SERVICE, YT_ACCOUNT, blob)
+    except Exception:
+        return False
+    return True
+
+
+def get_yt_credentials(settings: Settings | None = None) -> tuple[str, str, str | None] | None:
+    """(client_id, client_secret, refresh_token) из хранилища, иначе из ``.env``; нет = ``None``."""
+    import json
+
+    blob = _read(YT_ACCOUNT)
+    if blob:
+        try:
+            data = json.loads(blob)
+            found = (
+                str(data["client_id"]),
+                str(data["client_secret"]),
+                data.get("refresh_token") or None,
+            )
+        except (ValueError, KeyError, TypeError):
+            found = None
+        if found:
+            for value in found:
+                remember(value)
+            return found
+    cid, secret, token = _yt_env(settings)
+    if cid and secret:
+        for value in (cid, secret, token):
+            remember(value)
+        return cid, secret, token
+    return None
+
+
+def delete_yt_credentials() -> None:
+    with contextlib.suppress(Exception):
+        _keyring().delete_password(SERVICE, YT_ACCOUNT)

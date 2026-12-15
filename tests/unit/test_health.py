@@ -172,3 +172,43 @@ def test_probe_unexpected_error_does_not_break_pass(store: Store, cfg: Settings)
     make_account(store)
     ig = FakeInstagram(user_id="111", auth_error=ValueError("странный ответ"))
     _publisher(store, cfg, ig, []).run(SLOT)  # не бросает
+
+
+def test_youtube_health_row(store: Store) -> None:
+    acc = make_account(store, 60)
+    assert health.account_health(store, acc, NOW)["youtube"] is None
+    acc = store.set_account_youtube(acc.id, "UC1", "Мой канал", NOW)
+    row = health.account_health(store, acc, NOW)["youtube"]
+    assert row["channel"] == "Мой канал" and row["level"] == "ok"
+    assert row["quota"] == {"used": 0, "total": 100, "level": "ok"}
+    store.set_yt_problem(acc.id, "войди заново")
+    acc = store.get_account(acc.id)
+    assert health.account_health(store, acc, NOW)["level"] == "bad"
+    # привязка заново снимает проблему
+    acc = store.set_account_youtube(acc.id, "UC1", "Мой канал", NOW)
+    assert acc.yt_problem is None
+
+
+def test_youtube_quota_counts_sent_last_day(store: Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(health, "YT_QUOTA_WARN", 4)
+    acc = store.set_account_youtube(make_account(store, 60).id, "UC1", "К", NOW)
+    with store._tx() as c:
+        c.execute(
+            "INSERT INTO jobs (id, url, job_dir, mode, status, created_at)"
+            " VALUES ('j', 'u', 'd', 'auto', 'done', ?)",
+            (NOW.isoformat(),),
+        )
+        for i in range(1, 6):
+            c.execute(
+                "INSERT INTO publications (job_id, clip_index, slot_at, status, media_id,"
+                " published_at, queued_at, updated_at)"
+                " VALUES ('j', ?, ?, 'published', 'm', ?, ?, ?)",
+                (i, NOW.isoformat(), NOW.isoformat(), NOW.isoformat(), NOW.isoformat()),
+            )
+            c.execute(
+                "INSERT INTO yt_posts (publication_id, channel_id, status, sent_at, updated_at)"
+                " VALUES (?, 'UC1', 'sent', ?, ?)",
+                (i, (NOW - timedelta(hours=1)).isoformat(), NOW.isoformat()),
+            )
+    row = health.account_health(store, acc, NOW)["youtube"]
+    assert row["quota"]["used"] == 5 and row["quota"]["level"] == "warn"
