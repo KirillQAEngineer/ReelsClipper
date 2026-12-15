@@ -1794,7 +1794,7 @@ def make_app(ctx: GuiContext) -> Bottle:
         data = body()
         try:
             with store() as s:
-                owner_notify.set_event(s, str(data.get("event") or ""), bool(data.get("enabled")))
+                owner_notify.set_event(s, str(data.get("event") or ""), data.get("enabled") is True)
         except ValueError as exc:
             raise ApiError(422, str(exc)) from None
         return owner_state()

@@ -164,7 +164,11 @@ class TelegramClient:
         for upd in updates:
             msg = upd.get("message") if isinstance(upd, dict) else None
             chat = msg.get("chat") if isinstance(msg, dict) else None
-            if not isinstance(chat, dict) or chat.get("type") != "private":
+            if not isinstance(msg, dict) or not isinstance(chat, dict):
+                continue
+            if chat.get("type") != "private":
+                continue
+            if not str(msg.get("text") or "").startswith("/start"):
                 continue
             name = " ".join(str(chat.get(k)) for k in ("first_name", "last_name") if chat.get(k))
             found[str(chat["id"])] = Channel(

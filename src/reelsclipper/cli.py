@@ -1199,10 +1199,10 @@ def tg_notify_bind(
             found = client.private_chats()
             if not found:
                 _fail("Чатов нет: напиши боту /start и повтори", EXIT_ARGS)
-            picked = [c for c in found if chat is None or c.chat_id == chat]
-            if len(picked) != 1:
+            picked = [c for c in found if c.chat_id == chat]
+            if len(picked) != 1:  # чужой /start не должен привязаться сам: id называет владелец
                 lines = "\n".join(f"{c.chat_id:<14}{c.label}" for c in found)
-                _fail(f"Выбери чат: reelsclipper tg notify bind --chat ID\n{lines}", EXIT_ARGS)
+                _fail(f"Выбери свой чат: reelsclipper tg notify bind --chat ID\n{lines}", EXIT_ARGS)
             owner_notify.bind(store, client, picked[0])
     except TelegramError as exc:
         _fail(str(exc), EXIT_ARGS)

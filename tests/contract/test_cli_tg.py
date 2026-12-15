@@ -161,7 +161,8 @@ def test_notify_bind_status_toggle_test(env: Settings, monkeypatch: pytest.Monke
     fake = FakeTelegram(chats=[Channel("555", "Кирилл")])
     monkeypatch.setattr(telegram, "make_client", lambda settings: fake)
     assert "не привязан" in run("notify", "status").output
-    bound = run("notify", "bind")
+    assert run("notify", "bind").exit_code == 2  # чужой /start сам не привязывается
+    bound = run("notify", "bind", "--chat", "555")
     assert bound.exit_code == 0, bound.output
     assert fake.sent and fake.sent[0]["chat_id"] == "555"
     assert run("notify", "off", "published").exit_code == 0
@@ -179,7 +180,7 @@ def test_notify_bind_needs_choice_and_chat(env: Settings, monkeypatch: pytest.Mo
 
     fake = FakeTelegram()
     monkeypatch.setattr(telegram, "make_client", lambda settings: fake)
-    assert run("notify", "bind").exit_code == 2  # чатов нет
+    assert run("notify", "bind", "--chat", "1").exit_code == 2  # чатов нет
     fake.chats = [Channel("1", "Один"), Channel("2", "Два")]
     many = run("notify", "bind")
     assert many.exit_code == 2 and "--chat" in many.output

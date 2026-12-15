@@ -143,7 +143,10 @@ def test_owner_notifications_flow(gui: dict[str, Any]) -> None:
                 [
                     {
                         "update_id": 1,
-                        "message": {"chat": {"id": 555, "type": "private", "first_name": "Кирилл"}},
+                        "message": {
+                            "text": "/start",
+                            "chat": {"id": 555, "type": "private", "first_name": "Кирилл"},
+                        },
                     }
                 ]
             )
