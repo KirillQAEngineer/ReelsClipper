@@ -19,7 +19,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from reelsclipper import health, owner_notify
+from reelsclipper import health, owner_notify, posts
 from reelsclipper.adapters.telegram import VIDEO_MAX_BYTES, VIDEO_TARGET_BYTES
 from reelsclipper.adapters.youtube import (
     DAILY_UPLOADS,
@@ -48,6 +48,9 @@ from reelsclipper.models import (
     IgAccount,
     IgAccountStatus,
     Job,
+    Post,
+    PostKind,
+    PostStatus,
     Publication,
     PublicationStatus,
     PublishAsset,
@@ -77,8 +80,11 @@ MEDIA_LOOKBACK = timedelta(days=1)
 CATCH_UP_GRACE = timedelta(minutes=15)
 
 SS = StoryStatus
+PS = PostStatus
+POST_ATTEMPTS = 3
 STORY_GIVE_UP = timedelta(hours=12)  # сторис старше этого уже не выкладывается (она живёт сутки)
 STORY_ATTEMPTS = 3
+POST_MAX_BYTES = 100 * 1024 * 1024
 STORY_RETRY = timedelta(minutes=10)
 STORY_MIN_S = 3.0
 STORY_MAX_BYTES = 100 * 1024 * 1024
@@ -391,6 +397,8 @@ class Publisher:
     tg_compress: Callable[[Path, Path, float, int], Any] | None = None
     # Клиент YouTube канала аккаунта (#143); без него создаётся из сохранённых ключей.
     yt_factory: Callable[[IgAccount], Any] | None = None
+    # ffmpeg для подготовки пунктов каруселей и фото-сторис (B3); без него такие посты падают.
+    ffmpeg: Any | None = None
     poll_interval_s: float = POLL_INTERVAL_S
     poll_timeout_s: float = POLL_TIMEOUT_S
     _clients: dict[int | None, Any] = field(default_factory=dict, init=False)
@@ -496,6 +504,7 @@ class Publisher:
                         self._publish(pub, now)
                 if only is None:
                     self._stories(now)
+                    self._posts(now)
             except _Stop:
                 self._result.paused = True
         self._account = None
@@ -1129,6 +1138,145 @@ class Publisher:
             error=phrase,
         )
         self.log.warning("story.retry", story=st.id, attempts=attempts, error=phrase)
+
+    # --- карусели и фото-сторис (B3, #154) -----------------------------------------------
+
+    def _posts(self, now: datetime) -> None:
+        """Посты текущего аккаунта: незавершённые разбираются, наступившие выходят."""
+        account = self._account and self.store.get_account(self._account.id)
+        if account is None:
+            return
+        for post in self.store.list_posts((PS.QUEUED, PS.UPLOADING, PS.PUBLISHING), account.id):
+            if post.status == PS.QUEUED and post.slot_at > now:
+                continue
+            self._post(post, now)
+
+    def _post(self, post: Post, now: datetime) -> None:
+        try:
+            if post.container_id and post.status == PS.PUBLISHING:
+                post = self._post_resume(post)
+            elif post.status != PS.QUEUED:
+                # Сбой посреди загрузки: часть файлов могла уйти, начинаем с новых контейнеров.
+                self.store.clear_post_containers(post.id)
+                post = self.store.update_post(post.id, status=PS.QUEUED, container_id=None)
+            if post.status == PS.QUEUED:
+                post = self._post_upload(post)
+            if post.status == PS.PUBLISHING:
+                self._post_publish(post)
+        except _Stop:
+            raise
+        except Exception as exc:
+            self._post_failed(post, exc)
+
+    def _post_resume(self, post: Post) -> Post:
+        """Прерванную публикацию не дублируем: сначала смотрим статус контейнера."""
+        assert post.container_id is not None
+        code = self.ig().container_status(post.container_id)[0].upper()
+        if code == "PUBLISHED":
+            self.log.info("post.done", post=post.id, media=None)
+            return self.store.update_post(
+                post.id, status=PS.PUBLISHED, published_at=utcnow(), error=None
+            )
+        if code == "FINISHED":
+            return post
+        if code in ("ERROR", "EXPIRED"):
+            self.store.clear_post_containers(post.id)
+            return self.store.update_post(post.id, status=PS.QUEUED, container_id=None)
+        raise IgTransientError("Instagram ещё обрабатывает пост")
+
+    def _wait_container(self, container_id: str, what: str) -> None:
+        waited = 0.0
+        while True:
+            code, detail = self.ig().container_status(container_id)
+            code = code.upper()
+            if code == "FINISHED":
+                return
+            if code in ("ERROR", "EXPIRED"):
+                raise IgTransientError(f"Instagram не обработал {what}: {detail or code}")
+            if waited >= self.poll_timeout_s:
+                raise IgTransientError(f"Instagram слишком долго обрабатывает {what}")
+            self.sleep(self.poll_interval_s)
+            waited += self.poll_interval_s
+
+    def _post_upload(self, post: Post) -> Post:
+        used, total = self.ig().publishing_limit()
+        if used >= total:
+            self.log.info("post.quota", post=post.id)
+            return post  # суточный лимит занят: ждём следующего прохода, это не сбой
+        if self.ffmpeg is None:
+            raise _Unfit("нет ffmpeg для подготовки файлов")
+        paths = posts.prepare(self.settings, post, self.ffmpeg)
+        for path in paths:
+            if path.stat().st_size > POST_MAX_BYTES:
+                raise _Unfit(f"{path.name}: {path.stat().st_size / 1e6:.0f} МБ, лимит 100 МБ")
+        client = self.ig()
+        client.on_upload_progress = None
+        if post.kind == PostKind.PHOTO_STORY:
+            container_id = client.create_story_container()
+            self.store.update_post(post.id, status=PS.UPLOADING, container_id=container_id)
+            client.upload(container_id, paths[0])
+            self._wait_container(container_id, "сторис")
+        else:
+            children: list[str] = []
+            self.store.update_post(post.id, status=PS.UPLOADING)
+            for item, path in zip(post.items, paths, strict=True):
+                child = client.create_carousel_item_container()
+                self.store.set_post_item_container(item.id, child)
+                client.upload(child, path)
+                self._wait_container(child, f"пункт {item.position + 1}")
+                children.append(child)
+            container_id = client.create_carousel_container(children, post.caption)
+            self._wait_container(container_id, "карусель")
+        return self.store.update_post(post.id, status=PS.PUBLISHING, container_id=container_id)
+
+    def _post_publish(self, post: Post) -> None:
+        assert post.container_id is not None
+        media_id = self.ig().publish(post.container_id)
+        permalink: str | None = None
+        if post.kind == PostKind.CAROUSEL:
+            with contextlib.suppress(Exception):
+                permalink = self.ig().permalink(media_id)
+        self.store.update_post(
+            post.id,
+            status=PS.PUBLISHED,
+            media_id=media_id,
+            permalink=permalink,
+            published_at=utcnow(),
+            error=None,
+        )
+        self.log.info("post.done", post=post.id, media=media_id)
+        label = "Карусель" if post.kind == PostKind.CAROUSEL else "Фото-сторис"
+        name = f" @{self._account.username}" if self._account else ""
+        self.notify(f"{label}{name} опубликована.")
+        self._owner(
+            "published", f"{label}{name} опубликована." + (f"\n{permalink}" if permalink else "")
+        )
+
+    def _post_failed(self, post: Post, exc: BaseException) -> None:
+        if isinstance(exc, IgAuthError):
+            if post.status != PS.PUBLISHING:
+                self.store.clear_post_containers(post.id)
+                self.store.update_post(post.id, status=PS.QUEUED, container_id=None)
+            self._lose_access(exc)
+            raise _Stop from None
+        attempts = post.attempts + 1
+        phrase = error_phrase(exc)
+        keep = post.status == PS.PUBLISHING and post.container_id is not None
+        fatal = isinstance(exc, _Unfit | posts.PostError) or classify_error(exc) == ErrorKind.FATAL
+        if keep and not fatal and attempts < POST_ATTEMPTS:
+            # Ответ publish мог потеряться при уже вышедшем посте: контейнер сохраняем, и
+            # следующий проход сверит его статус, а не выложит второй пост.
+            self.store.update_post(post.id, attempts=attempts, error=phrase)
+            self.log.warning("post.retry", post=post.id, attempts=attempts, error=phrase)
+            return
+        self.store.clear_post_containers(post.id)
+        self.store.update_post(
+            post.id, status=PS.FAILED, attempts=attempts, container_id=None, error=phrase
+        )
+        self.log.error("post.failed", post=post.id, error=phrase)
+        label = "Карусель" if post.kind == PostKind.CAROUSEL else "Фото-сторис"
+        self.notify(f"{label} не вышла: {phrase}")
+        self._owner("publish_failed", f"{label} не вышла: {phrase}")
 
     # --- сбои ---------------------------------------------------------------------------
 

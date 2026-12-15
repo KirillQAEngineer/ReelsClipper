@@ -168,6 +168,8 @@ src/reelsclipper/
   updater.py      [#153] обновление из origin/main: check (git fetch, сравнение, кеш `update.json` в
                       папке данных, раз в сутки), apply (git pull --ff-only + uv sync; отказ при
                       правках, ветке не main, heavy.lock и publish.lock)
+  posts.py        [#154] карусели и фото-сторис: add_post (проверки, спинтакс описания, слот),
+                      prepare (FFmpeg.fit_media), retry/publish_now/remove; Publisher._posts выкладывает
   owner_notify.py [#133] уведомления владельцу в личный чат Telegram: state/bind/unbind/set_event/
                       send_test/dispatch (5 событий, настройки в таблице owner_prefs, схема v10);
                       dispatch вызывают publisher (published, publish_failed, token, queue_empty)
@@ -316,6 +318,11 @@ scripts/
 `analytics_channels` (канал аккаунта, статус ok/unavailable/new, причина, время обновления;
 уникальна пара аккаунт + имя, удаляется вместе с аккаунтом) и `channel_media` (последние
 25 видео канала: ссылка, превью, лайки, комментарии, просмотры).
+Схема v13 (#154): таблицы `posts` (карусель или фото-сторис аккаунта: вид, описание, слот,
+статус queued/uploading/publishing/published/failed, контейнер, media_id, ссылка, попытки,
+ошибка) и `post_items` (пункты по порядку: файл, photo|video, длительность, контейнер пункта;
+`UNIQUE(post_id, position)`, удаляются вместе с постом). Файлы поста лежат в
+`<data_dir>/posts/<id>/` (`item_N.ext` исходники, `prep_N.mp4` приведённые).
 Схема v12 (#142): у `ig_accounts` колонки `yt_channel_id`, `yt_channel_title`, `yt_linked_at`,
 `yt_privacy` (public), `yt_category` (24), `yt_problem`; таблица `yt_posts` (публикация, канал,
 статус pending/sending/sent/failed/skipped, video_id, время, ошибка, попытки; одна строка на
@@ -455,6 +462,7 @@ add --account` его перекрывает. Ёмкость слота: оди�
 | `reelsclipper schedule show [--days 14] [--json]` / `schedule set "пн,ср 18:00" "1,15 12:00"` | слоты расписания, пояс ПК и ближайшие даты; замена слотов с перестройкой плана (фича 005) |
 | `reelsclipper queue at <№> "ДД.ММ.ГГГГ ЧЧ:ММ"` / `queue at <№> --slot` | точное время публикации (не сдвигается вместе со слотами, «точно» в плане) / вернуть в слоты |
 | `reelsclipper gui [--browser] [--demo] [--port N]` | открыть окно; `--browser` в браузере, `--demo` на демо-данных |
+| `reelsclipper queue add-carousel ФАЙЛЫ... [--caption] [--account] [--at]` / `queue add-photo-story ФОТО [--account] [--at]` / `posts` / `posts retry\|now\|remove ПОСТ` | карусель из 2–10 фото и видео, фото-сторис, список и действия над постами (этап 3, B3) |
 | `reelsclipper update check` / `update apply` | есть ли новая версия в origin/main / обновить (git pull --ff-only, uv sync); отказывает, пока идёт работа или есть правки (этап 3, A6) |
 | `reelsclipper app install` / `app uninstall` | поставить или убрать ReelsClipper.app в ~/Applications (macOS) или ярлык ReelsClipper в меню «Пуск» (Windows, `gui/bundle.py`, `scripts/install.ps1`) |
 
@@ -580,6 +588,18 @@ Reel возвращается в план на ближайший свободн
 публикации завершился. Видео уходит на rupload.facebook.com одним телом с `Content-Length`
 (chunked-тело сервер не принимает: 503/400); ошибку rupload (`debug_info`: тип, текст,
 `retriable`) приложение показывает целиком, а не только код HTTP.
+
+Карусели и фото-сторис (B3, #154). Instagram принимает файл с ПК только как видео (resumable
+upload), а фото лишь по публичной ссылке, поэтому фото превращается в видео (5 с в карусели,
+3 с в сторис) через `FFmpeg.fit_media`: вписано целиком, поля закрашены размытым фоном, формат
+4:5 (1080×1350) для карусели и 9:16 (1080×1920) для сторис, метаданные сброшены. Карусель:
+`InstagramClient.create_carousel_item_container` (`media_type=VIDEO`, `is_carousel_item=true`,
+resumable) для каждого пункта, затем `create_carousel_container` (`media_type=CAROUSEL`,
+`children`), опрос контейнеров и `media_publish`. Слоты: отдельный поток от Reels, не больше
+`carousels_per_day` (по умолчанию 1) в местный день на аккаунт, слоты Reels не занимаются.
+Сбой до `media_publish` даёт статус `failed` (автоповторов нет, повтор `posts retry`); на шаге
+`media_publish` контейнер сохраняется и следующий проход сверяет его статус, поэтому потерянный
+ответ не даёт дубля (до 3 проходов). Telegram и YouTube постов не касаются.
 
 Автосторис (#116). Таблица `stories` (схема v7, одна строка на опубликованный Reel,
 `UNIQUE(publication_id)`) и флаг `ig_accounts.stories_enabled` (по умолчанию 0; вход заново его

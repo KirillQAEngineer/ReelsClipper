@@ -18,6 +18,7 @@ from rich.table import Table
 from reelsclipper import __version__, accounts, osscheduler, services, templates, uploads
 from reelsclipper.adapters.downloader import source_key
 from reelsclipper.config import Settings, load_settings
+from reelsclipper.core.schedule import ScheduleError, parse_when
 from reelsclipper.core.selection import SelectionError, parse_selection
 from reelsclipper.errors import IgAuthError, SourceRejected, fmt_duration
 from reelsclipper.joblog import JobLog
@@ -31,6 +32,7 @@ from reelsclipper.models import (
     JobKind,
     JobMode,
     JobStatus,
+    PostKind,
     Publication,
     PublicationStatus,
     PublishAsset,
@@ -874,6 +876,7 @@ def _publisher(store: Store, settings: Settings, log: JobLog) -> Publisher:
         probe=probe,
         notify=_notifier(settings, log),
         log=log,
+        ffmpeg=make_adapters(settings).ffmpeg,
         cut=lambda src, dest, seconds: make_adapters(settings).ffmpeg.cut_head(src, dest, seconds),
         tg_compress=lambda src, dest, secs, size: make_adapters(settings).ffmpeg.compress_to_size(
             src, dest, secs, size
@@ -1772,6 +1775,133 @@ def queue_move(
         except ServiceError as exc:
             _fail(exc.message, exc.code)
     typer.echo(f"Публикация {pub.id} перенесена на {_local(settings, pub.slot_at)}")
+
+
+def _add_post(
+    kind: PostKind, files: list[Path], caption: str, ref: str | None, at: str | None
+) -> None:
+    from reelsclipper import posts
+
+    settings = _settings()
+    adapters = make_adapters(settings)
+    if adapters.ffmpeg is not None and not adapters.ffmpeg.available():
+        _fail("Не найден ffmpeg. Установи его и проверь окружение: reelsclipper doctor", 1)
+    account = _account_ref(settings, ref)
+    if account is None or account.id is None:
+        _fail("Аккаунтов нет: reelsclipper ig login", EXIT_ARGS)
+    now = _now()
+    when = None
+    if at is not None:
+        try:
+            when = parse_when(at.replace("T", " "), now, settings.tz)
+        except ScheduleError as exc:
+            _fail(str(exc), EXIT_ARGS)
+    with Store(settings.db_path) as store:
+        try:
+            post = posts.add_post(
+                store,
+                settings,
+                adapters.ffmpeg.probe,
+                account=account,
+                kind=kind,
+                files=files,
+                caption=caption,
+                now=now,
+                at=when,
+            )
+        except posts.PostError as exc:
+            _fail(exc.message, exc.code)
+    what = "Карусель" if kind == PostKind.CAROUSEL else "Фото-сторис"
+    typer.echo(f"{what} {post.id} для @{account.username} выйдет {_local(settings, post.slot_at)}")
+    _scheduler_hint(settings)
+
+
+@queue_app.command("add-carousel")
+def queue_add_carousel(
+    files: list[Path] = typer.Argument(..., help="2–10 файлов: фото и видео в нужном порядке."),
+    caption: str = typer.Option("", "--caption", help="Описание; {a|b} раскрывается один раз."),
+    account: str | None = typer.Option(None, "--account", help="@имя или номер аккаунта."),
+    at: str | None = typer.Option(None, "--at", help='Точное время: "01.12.2026 18:00".'),
+) -> None:
+    """Карусель из 2–10 фото и видео: встаёт на слот аккаунта, не вытесняя Reels."""
+    _add_post(PostKind.CAROUSEL, files, caption, account, at)
+
+
+@queue_app.command("add-photo-story")
+def queue_add_photo_story(
+    photo: Path = typer.Argument(..., help="Фото для сторис."),
+    account: str | None = typer.Option(None, "--account", help="@имя или номер аккаунта."),
+    at: str | None = typer.Option(None, "--at", help='Точное время: "01.12.2026 18:00".'),
+) -> None:
+    """Фото-сторис (3 с, 9:16, размытый фон): встаёт на слот аккаунта."""
+    _add_post(PostKind.PHOTO_STORY, [photo], "", account, at)
+
+
+posts_app = typer.Typer(help="Карусели и фото-сторис.", invoke_without_command=True)
+app.add_typer(posts_app, name="posts")
+
+
+@posts_app.callback()
+def posts_list(ctx: typer.Context) -> None:
+    """Список постов: номер, вид, аккаунт, слот, статус."""
+    if ctx.invoked_subcommand is not None:
+        return
+    settings = _settings()
+    if not settings.db_path.exists():
+        typer.echo("Постов нет.")
+        return
+    with Store(settings.db_path) as store:
+        rows = store.list_posts()
+        names = {a.id: a.username for a in store.list_accounts()}
+    if not rows:
+        typer.echo("Постов нет.")
+    for p in rows:
+        kind = "карусель" if p.kind == PostKind.CAROUSEL else "фото-сторис"
+        tail = f" ({p.error})" if p.error else ""
+        typer.echo(
+            f"{p.id:>3}  {kind:<11} @{names.get(p.account_id, '?')}  "
+            f"{_local(settings, p.slot_at)}  {p.status.value}  файлов {len(p.items)}{tail}"
+        )
+
+
+def _post_action(action: str, post_id: int) -> None:
+    from reelsclipper import posts
+
+    settings = _settings()
+    with Store(settings.db_path) as store:
+        try:
+            if action == "retry":
+                post = posts.retry(store, settings, post_id, _now())
+            elif action == "now":
+                post = posts.publish_now(store, post_id, _now())
+            else:
+                posts.remove(store, settings, post_id)
+                typer.echo(f"Пост {post_id} удалён.")
+                return
+        except posts.PostError as exc:
+            _fail(exc.message, exc.code)
+        except StoreError:
+            _fail(f"Нет поста {post_id}: reelsclipper posts", EXIT_ARGS)
+    typer.echo(f"Пост {post.id} выйдет {_local(settings, post.slot_at)}")
+    _scheduler_hint(settings)
+
+
+@posts_app.command("retry")
+def posts_retry(post_id: int = typer.Argument(..., metavar="ПОСТ")) -> None:
+    """Повторить упавший пост (автоповторов нет)."""
+    _post_action("retry", post_id)
+
+
+@posts_app.command("now")
+def posts_now(post_id: int = typer.Argument(..., metavar="ПОСТ")) -> None:
+    """Выложить пост в ближайший проход (publish --due или автозапуск)."""
+    _post_action("now", post_id)
+
+
+@posts_app.command("remove")
+def posts_remove(post_id: int = typer.Argument(..., metavar="ПОСТ")) -> None:
+    """Удалить пост и его файлы."""
+    _post_action("remove", post_id)
 
 
 @queue_app.command("at")

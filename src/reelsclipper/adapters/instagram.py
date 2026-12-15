@@ -264,6 +264,32 @@ class InstagramClient:
             raise IgError("Instagram не вернул id контейнера сторис")
         return str(container_id)
 
+    def create_carousel_item_container(self) -> str:
+        """Контейнер видео-пункта карусели (B3): файл грузится как у Reel, без хостинга."""
+        data = self._post(
+            f"{self._uid()}/media",
+            media_type="VIDEO",
+            is_carousel_item="true",
+            upload_type="resumable",
+        )
+        container_id = data.get("id")
+        if not container_id:
+            raise IgError("Instagram не вернул id пункта карусели")
+        return str(container_id)
+
+    def create_carousel_container(self, children: list[str], caption: str) -> str:
+        """Контейнер карусели из готовых контейнеров пунктов (2–10 штук)."""
+        data = self._post(
+            f"{self._uid()}/media",
+            media_type="CAROUSEL",
+            children=",".join(children),
+            caption=caption,
+        )
+        container_id = data.get("id")
+        if not container_id:
+            raise IgError("Instagram не вернул id контейнера карусели")
+        return str(container_id)
+
     def upload(self, container_id: str, path: Path) -> None:
         """Загрузка файла с ПК одним запросом (research.md R2, шаг 2)."""
         size = path.stat().st_size
