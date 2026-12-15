@@ -91,7 +91,7 @@ metadata -> prepare   субтитры 2–4 слова (ASS, libass) + хук �
 src/reelsclipper/
   __main__.py     [+] python -m reelsclipper
   cli.py          [+] Typer: run [--pick] [--new], resume, pick, status [--json], jobs,
-                      stage [--force], doctor, caption, ig login/status/logout, tg login/status/channels/link/unlink/test/send [006], queue add/list/
+                      stage [--force], doctor, caption, ig login/status/logout, tg login/status/channels/link/unlink/test/send [006], queue add/also [#144]/list/
                       move/remove/restore/retry/now, publish --due, gui, app install/uninstall;
                       коды 0/1/2/3/4/5/130
   services.py     [003] общая логика CLI и окна: задачи, Instagram, очередь, описания,
@@ -154,6 +154,9 @@ src/reelsclipper/
                       FFmpeg.compress_to_size, иначе обложка или текст
   telegram.py     [006] привязка канала Telegram к аккаунту: make_client (токен из keyring),
                       link (проверка прав бота), unlink, send_test, prepare_send (очередь отправки для `tg send`)
+  variants.py     [#144] copy_for_account: копия готовой задачи под другой аккаунт (жёсткие
+                      ссылки на source/analysis/clips/work, свой снимок шаблона и prepare);
+                      схема БД не менялась; GUI `POST /api/queue/<id>/also`, воркер-операция `also`
   youtube.py      [#142, #143] make_client(settings, account) (ключи приложения `youtube` + токен
                       канала `youtube:<ig_user_id>` из keyring или .env), unlink, set_privacy,
                       prepare_send (очередь отправки для `yt send` и окна)

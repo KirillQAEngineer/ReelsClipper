@@ -58,7 +58,7 @@ from reelsclipper.secrets import mask
 from reelsclipper.services import KIND_LABELS, QUEUE_LABELS, TYPE_LABELS, ServiceError
 from reelsclipper.stages import Adapters, AwaitingSelection, read_json
 from reelsclipper.stages.download import check_probe
-from reelsclipper.store import Store
+from reelsclipper.store import Store, StoreError
 
 app = typer.Typer(
     name="reelsclipper",
@@ -1630,6 +1630,47 @@ def queue_add(
         if not added:
             typer.echo("Задача уже в очереди.")
             return
+        _print_plan(settings, store, added)
+    _scheduler_hint(settings)
+
+
+@queue_app.command("also")
+def queue_also(
+    pub_id: int = typer.Argument(..., metavar="PUB", help="Номер из queue list."),
+    ref: str = typer.Argument(..., metavar="@имя|id", help="В какой ещё аккаунт выложить клип."),
+) -> None:
+    """Выложить клип публикации ещё и в другой аккаунт: Reel собирается по его шаблону."""
+    from reelsclipper import variants
+    from reelsclipper.publisher import account_of
+
+    settings = _settings()
+    adapters = make_adapters(settings)
+    if adapters.ffmpeg is not None and not adapters.ffmpeg.available():
+        _fail("Не найден ffmpeg. Установи его и проверь окружение: reelsclipper doctor", 1)
+    account = _account_ref(settings, ref)
+    if account is None or account.id is None:
+        _fail("Аккаунтов нет: reelsclipper ig login", EXIT_ARGS)
+    with Store(settings.db_path) as store:
+        try:
+            pub = store.get_publication(pub_id)
+        except StoreError:
+            _fail(f"Нет публикации {pub_id}: reelsclipper queue list", EXIT_ARGS)
+        if account_of(store)(pub.account_id) == account.id:
+            _fail(f"Этот Reel уже идёт в @{account.username}", EXIT_ARGS)
+        job = store.get_job(pub.job_id)
+        try:
+            copy = variants.copy_for_account(store, settings, job, account, [pub.clip_index])
+        except variants.VariantError as exc:
+            _fail(str(exc), EXIT_ARGS)
+        try:
+            copy = Pipeline(store, settings, adapters).run(copy, only=Stage.PREPARE)
+        except PipelineError as exc:
+            _fail(f"Копия {copy.id} создана, но Reel не собрался: {exc}", exc.exit_code)
+        try:
+            added = services.queue_add(store, settings, copy, _now(), None, account.id)
+        except ServiceError as exc:
+            _fail(exc.message, exc.code)
+        typer.echo(f"Клип {pub.clip_index} пойдёт и в @{account.username} (задача {copy.id}).")
         _print_plan(settings, store, added)
     _scheduler_hint(settings)
 

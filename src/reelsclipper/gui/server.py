@@ -2179,6 +2179,29 @@ def make_app(ctx: GuiContext) -> Bottle:
 
         return _pub_action(change)
 
+    @app.post("/api/queue/<pub_id:int>/also")
+    @api
+    def queue_also(pub_id: int) -> dict[str, Any]:
+        """«Выложить клип ещё и в @аккаунт»: копия задачи, сборка и очередь идут в фоне (#144)."""
+        account_id = body().get("account_id")
+        if not isinstance(account_id, int) or isinstance(account_id, bool):
+            raise ApiError(400, "Номер аккаунта числом", "account_id")
+        settings = ctx.settings()
+        existing = worker.find_active(settings.data_dir, "also", pub=pub_id, account=account_id)
+        if existing is not None:
+            response.status = 202
+            return {"worker": worker_view(existing)}
+        with store() as s:
+            pub = services.get_pub(s, pub_id)
+            target = s.get_account(account_id)
+            if target is None:
+                raise ApiError(404, f"Нет аккаунта {account_id}")
+            owner = acc_of(s, pub)
+            if owner is not None and owner.id == target.id:
+                raise ApiError(409, f"Этот Reel уже идёт в @{target.username}")
+        response.status = 202
+        return spawn("also", {"pub": pub_id, "account": account_id}, pub.job_id)
+
     @app.post("/api/queue/<pub_id:int>/remove")
     @api
     def queue_remove(pub_id: int) -> dict[str, Any]:
