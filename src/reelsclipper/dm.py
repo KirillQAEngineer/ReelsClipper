@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import random
+import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -30,7 +31,27 @@ from reelsclipper.store import AccountNotFound, Store
 
 WINDOW = timedelta(hours=24)
 MAX_PER_HOUR = 30
-HUMAN_WORDS = ("человек", "оператор", "живой", "менеджер", "human", "operator")
+# Слова ищутся целиком (по границам слов), поэтому формы перечислены явно.
+HUMAN_WORDS = (
+    "человек",
+    "человека",
+    "человеку",
+    "человеком",
+    "оператор",
+    "оператора",
+    "оператору",
+    "оператором",
+    "живой",
+    "живого",
+    "живому",
+    "живым",
+    "менеджер",
+    "менеджера",
+    "менеджеру",
+    "менеджером",
+    "human",
+    "operator",
+)
 HUMAN_REPLY = "Передал владельцу, он ответит сам."
 DISCLOSURE = "Это автоответ."
 MAX_TEXT = 1000
@@ -126,6 +147,18 @@ def _choose(key: str, options: Sequence[str]) -> int:
     return random.randrange(len(options))
 
 
+def _norm(text: str) -> str:
+    return " ".join(text.lower().replace("ё", "е").split())
+
+
+def has_word(low: str, word: str) -> bool:
+    """Слово или фраза ``word`` есть в ``low`` как целое: «цена» не найдёт «ценам» и «молоцена»."""
+    needle = _norm(word)
+    if not needle:
+        return False
+    return re.search(rf"(?<!\w){re.escape(needle)}(?!\w)", _norm(low)) is not None
+
+
 def match(rules: list[dict[str, Any]], text: str) -> tuple[dict[str, Any] | None, bool]:
     """Правило для текста и признак «просит человека».
 
@@ -134,12 +167,12 @@ def match(rules: list[dict[str, Any]], text: str) -> tuple[dict[str, Any] | None
     """
     low = text.lower()
     for r in rules:
-        if r["human"] and any(w in low for w in r["keywords"]):
+        if r["human"] and any(has_word(low, w) for w in r["keywords"]):
             return r, True
-    if any(w in low for w in HUMAN_WORDS):
+    if any(has_word(low, w) for w in HUMAN_WORDS):
         return None, True
     for r in rules:
-        if not r["human"] and r["keywords"] and any(w in low for w in r["keywords"]):
+        if not r["human"] and r["keywords"] and any(has_word(low, w) for w in r["keywords"]):
             return r, False
     default = next((r for r in rules if not r["keywords"]), None)
     return default, False

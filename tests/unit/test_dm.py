@@ -200,3 +200,39 @@ def test_reserved_message_is_not_sent_twice(store: Store, account: IgAccount) ->
 
 def test_naive_timestamp_is_treated_as_utc() -> None:
     assert dm._parse("2026-12-15T10:00:00").tzinfo is not None  # type: ignore[union-attr]
+
+
+def _rule(words: list[str], human: bool = False) -> dict[str, Any]:
+    return {"id": 1, "keywords": words, "reply": "ответ", "human": human}
+
+
+@pytest.mark.parametrize(
+    ("text", "hit"),
+    [
+        ("Какая цена?", True),
+        ("ЦЕНА", True),
+        ("цена, пожалуйста", True),
+        ("в цене не уверен", False),
+        ("ценам", False),
+        ("молоцена", False),
+        ("цена1", False),
+    ],
+)
+def test_keyword_matches_whole_words(text: str, hit: bool) -> None:
+    rule, human = dm.match([_rule(["цена"])], text)
+    assert (rule is not None) is hit
+    assert human is False
+
+
+def test_keyword_phrase_and_yo() -> None:
+    rules = [_rule(["как заказать", "ёлка"])]
+    assert dm.match(rules, "Подскажите, как   заказать?")[0] is not None
+    assert dm.match(rules, "Как мне заказать")[0] is None
+    assert dm.match(rules, "елка")[0] is not None
+
+
+def test_human_words_whole_and_inflected() -> None:
+    assert dm.match([], "Позовите человека")[1] is True
+    assert dm.match([], "нужен оператор")[1] is True
+    assert dm.match([], "человечность")[1] is False
+    assert dm.match([], "overhuman")[1] is False

@@ -640,7 +640,7 @@ def make_app(ctx: GuiContext) -> Bottle:
 
     @app.get("/static/<name>")
     def static(name: str) -> Any:
-        if name not in ("app.js", "app.css", "icon.png"):
+        if name not in ("app.js", "app.css", "icon.png", "i18n.js", "i18n_en.js"):
             return _error(404, "Нет такого файла")
         if name == "icon.png":
             return static_file(ICON_PNG.name, root=str(ICON_PNG.parent))

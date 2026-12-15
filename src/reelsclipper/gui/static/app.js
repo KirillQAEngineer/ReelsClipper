@@ -1692,7 +1692,7 @@ function pubProgress(r) {
   const p = r.progress;
   if (!p) return "";
   const pct = p.percent;
-  const since = p.since ? new Date(p.since).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" }) : "";
+  const since = p.since ? new Date(p.since).toLocaleTimeString(RC_LOCALE, { hour: "2-digit", minute: "2-digit" }) : "";
   return `<div class="pub-step"><div class="small"><b>${h(p.label)}</b>${pct != null ? ` · ${pct}%` : ""}${since ? ` <span class="muted">с ${since}</span>` : ""}</div>
     <div class="bar ${pct == null ? "indeterminate" : ""}"><i style="width:${pct ?? 30}%"></i></div></div>`;
 }
@@ -2253,12 +2253,12 @@ async function viewIg() {
 
 function fmtNum(n) {
   if (n == null) return "нет данных";
-  return Number(n).toLocaleString("ru-RU");
+  return Number(n).toLocaleString(RC_LOCALE);
 }
 
 function fmtWhen(iso) {
   if (!iso) return "";
-  return new Date(iso).toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" });
+  return new Date(iso).toLocaleString(RC_LOCALE, { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" });
 }
 
 async function viewAccount(id, refresh = false) {
@@ -2430,7 +2430,7 @@ async function viewDm() {
   }).join("");
   render(`<h1>Директ</h1>
     <div class="card">
-      <p style="margin-top:0"><b>Что делает этот раздел.</b> Приложение отвечает в Директе на сообщения, которые люди написали твоему аккаунту сами. Вебхука нет: раз в 5 минут (и по кнопке) приложение сверяет новые сообщения и отвечает по правилам. Ответить можно только в течение 24 часов после сообщения человека; на одно сообщение один ответ; писать первым Instagram не позволяет. Отвечает только на сообщения, пришедшие после включения.</p>
+      <p style="margin-top:0"><b>Что делает этот раздел.</b> Приложение отвечает в Директе на сообщения, которые люди написали твоему аккаунту сами. Вебхука нет: раз в 5 минут (и по кнопке) приложение сверяет новые сообщения и отвечает по правилам. Ответить можно только в течение 24 часов после сообщения человека; на одно сообщение один ответ; писать первым Instagram не позволяет. Отвечает только на сообщения, пришедшие после включения. Ключевые слова ищутся как целые слова: «цена» не найдёт «цены», впиши нужные формы.</p>
       <p class="small muted" style="margin-bottom:0"><b>Живой человек.</b> Слова «человек», «оператор», «менеджер» (и твои правила «позвать человека») дают ответ «Передал владельцу» и уведомление тебе в Telegram. <b>Ограничение Meta:</b> пока приложение Meta без Advanced Access (проверка Meta), отвечать можно только людям с ролью в приложении.</p>
     </div>
     ${blocks}
@@ -2594,6 +2594,9 @@ async function viewSettings() {
       <div class="row"><span class="muted small" id="tmdb-state">…</span><a class="small" href="https://www.themoviedb.org/settings/api" target="_blank" rel="noreferrer">Как получить ключ</a><span class="spacer"></span>
         <button type="button" class="btn small link danger" id="tmdb-del" hidden>Удалить</button><button class="btn primary">Проверить и сохранить</button></div>
     </form>
+    <h2>Язык интерфейса</h2><div class="card"><label class="field"><span>Язык окна</span>
+      <select id="lang-select"><option value="ru">Русский</option><option value="en">English</option></select></label>
+      <div class="small muted">Переводятся подписи в окне. Сообщения об ошибках с сервера, команды в терминале и уведомления остаются на русском.</div></div>
     <h2>Обновление</h2><div class="card"><div id="upd-card">${updateCard()}</div>
       <div class="row"><button class="btn small" id="upd-check">Проверить обновления</button><span class="spacer"></span>
       <button class="btn small primary" id="upd-open" ${UPDATE && UPDATE.state === "behind" ? "" : "hidden"}>Обновить…</button></div></div>
@@ -2616,6 +2619,9 @@ async function viewSettings() {
       toast("Ключ TMDB проверен и сохранён");
     } catch (e) { tmdb.querySelector(".field-error").textContent = e.message; }
   };
+  const langSelect = document.getElementById("lang-select");
+  langSelect.value = RC_LANG;
+  langSelect.onchange = () => RC_setLang(langSelect.value);
   document.getElementById("tmdb-del").onclick = async () => {
     try { const r = await api("/api/tmdb", { method: "DELETE" }); tmdbState(r.configured); } catch (e) { fail(e); }
   };
