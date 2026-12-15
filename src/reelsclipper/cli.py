@@ -1287,9 +1287,7 @@ def tt_login(
     if privacy not in PRIVACIES:
         _fail(f"Приватность: {', '.join(PRIVACIES)}", EXIT_ARGS)
     if not can_store():
-        _fail(
-            "Для TikTok нужна Связка ключей (Keychain).", EXIT_ARGS
-        )
+        _fail("Для TikTok нужна Связка ключей (Keychain).", EXIT_ARGS)
     settings = _settings()
     account = _account_ref(settings, ref)
     if account is None or account.id is None:
