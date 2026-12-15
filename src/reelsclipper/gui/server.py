@@ -17,7 +17,7 @@ import sys
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from functools import wraps
 from importlib import resources
 from pathlib import Path
@@ -41,6 +41,7 @@ from reelsclipper import (
     worker,
 )
 from reelsclipper.adapters.telegram import TelegramError
+from reelsclipper.adapters.youtube import YouTubeError
 from reelsclipper.assets import ICON_PNG
 from reelsclipper.config import Settings, load_settings
 from reelsclipper.locks import is_locked, job_lock_path
@@ -59,13 +60,20 @@ from reelsclipper.models import (
     PublicationStatus,
     Stage,
     TgPost,
+    YtPost,
     utcnow,
 )
 from reelsclipper.pipeline import LABELS
 from reelsclipper.progress import eta_seconds, stage_progress
 from reelsclipper.publisher import read_progress
 from reelsclipper.secrets import can_store, mask
-from reelsclipper.services import QUEUE_LABELS, TG_LABELS, TYPE_LABELS, ServiceError
+from reelsclipper.services import (
+    QUEUE_LABELS,
+    TG_LABELS,
+    TYPE_LABELS,
+    YT_LABELS,
+    ServiceError,
+)
 from reelsclipper.store import (
     AccountNotFound,
     ChannelConflict,
@@ -116,6 +124,10 @@ class GuiContext:
     tmdb_factory: Callable[[str], Any] = field(default_factory=lambda: _tmdb_client)
     tg_factory: Callable[[str], Any] = field(default_factory=lambda: _tg_client)
     stop_worker: Callable[[Path, worker.WorkerRun], bool] = worker.stop
+    # YouTube (#143): вход в браузере и проверка канала; тесты подменяют фейками.
+    yt_login: Callable[[Any], str] = field(default_factory=lambda: _yt_login)
+    yt_client: Callable[[Any], Any] = field(default_factory=lambda: _yt_client)
+    _yt_logins: dict[int, dict[str, Any]] = field(default_factory=dict)
     _sched_cache: tuple[float, dict[str, Any]] | None = None
 
     def settings(self) -> Settings:
@@ -134,6 +146,18 @@ def _tg_client(token: str) -> Any:
     from reelsclipper.adapters.telegram import TelegramClient
 
     return TelegramClient(token)
+
+
+def _yt_login(creds: Any) -> str:
+    from reelsclipper.adapters.youtube import login
+
+    return login(creds)
+
+
+def _yt_client(creds: Any) -> Any:
+    from reelsclipper.adapters.youtube import YouTubeClient
+
+    return YouTubeClient(creds)
 
 
 def _tmdb_client(key: str) -> Any:
@@ -438,7 +462,12 @@ def make_app(ctx: GuiContext) -> Bottle:
                     # Фича 005: выбранный аккаунт Reel (None = основной).
                     "account_id": entry.account_id if entry else None,
                     "publication": pub_view(
-                        ctx.settings(), pub, job, account=acc_of(s, pub), tg=s.get_tg_post(pub.id)
+                        ctx.settings(),
+                        pub,
+                        job,
+                        account=acc_of(s, pub),
+                        tg=s.get_tg_post(pub.id),
+                        yt=s.get_yt_post(pub.id),
                     )
                     if pub
                     else None,
@@ -461,6 +490,18 @@ def make_app(ctx: GuiContext) -> Bottle:
             "sent_at": tg.sent_at,
         }
 
+    def yt_view(yt: YtPost | None) -> dict[str, Any] | None:
+        """Отметка YouTube у публикации: ``None``, если канала у аккаунта не было."""
+        if yt is None:
+            return None
+        return {
+            "status": yt.status.value,
+            "label": YT_LABELS[yt.status.value],
+            "error": yt.error,
+            "sent_at": yt.sent_at,
+            "url": f"https://youtube.com/shorts/{yt.video_id}" if yt.video_id else None,
+        }
+
     def pub_view(
         settings: Settings,
         p: Publication,
@@ -469,10 +510,12 @@ def make_app(ctx: GuiContext) -> Bottle:
         caption: str = "",
         account: IgAccount | None = None,
         tg: TgPost | None = None,
+        yt: YtPost | None = None,
     ) -> dict[str, Any]:
         when = p.published_at if p.status == PublicationStatus.PUBLISHED else p.slot_at
         return {
             "telegram": tg_view(tg),
+            "youtube": yt_view(yt),
             "account": {"id": account.id, "username": account.username} if account else None,
             "id": p.id,
             "job_id": p.job_id,
@@ -1732,6 +1775,182 @@ def make_app(ctx: GuiContext) -> Bottle:
                 client.close()
         return {"sent": True}
 
+    # --- YouTube Shorts (#143) -----------------------------------------------------------
+
+    def yt_state() -> dict[str, Any]:
+        from reelsclipper.adapters.youtube import DAILY_UPLOADS
+        from reelsclipper.secrets import get_yt_credentials
+
+        settings = ctx.settings()
+        found = get_yt_credentials(settings)
+        accounts_: list[dict[str, Any]] = []
+        used = 0
+        if settings.db_path.exists():
+            with store() as s:
+                used = s.count_yt_sent_since(ctx.now() - timedelta(hours=24))
+                accounts_ = [
+                    {
+                        "id": a.id,
+                        "username": a.username,
+                        "channel_id": a.yt_channel_id,
+                        "title": a.yt_channel_title,
+                        "privacy": a.yt_privacy,
+                        "problem": a.yt_problem,
+                        "login": ctx._yt_logins.get(a.id or 0),
+                    }
+                    for a in s.list_accounts()
+                ]
+        return {
+            "keys": bool(found),
+            "accounts": accounts_,
+            "quota": {"used": used, "total": DAILY_UPLOADS},
+        }
+
+    @app.get("/api/yt")
+    @api
+    def yt_status() -> dict[str, Any]:
+        return yt_state()
+
+    @app.put("/api/yt/keys")
+    @api
+    def yt_keys_save() -> dict[str, Any]:
+        from reelsclipper.secrets import get_yt_credentials, set_yt_credentials
+
+        data = body()
+        client_id = str(data.get("client_id") or "").strip()
+        client_secret = str(data.get("client_secret") or "").strip()
+        if not client_id:
+            raise ApiError(422, "Укажи client_id", "client_id")
+        if not client_secret:
+            raise ApiError(422, "Укажи client_secret", "client_secret")
+        saved = get_yt_credentials(ctx.settings())
+        if not set_yt_credentials(client_id, client_secret, saved[2] if saved else None):
+            raise ApiError(
+                422,
+                "Системного хранилища нет: добавь ключи в .env как REELSCLIPPER_YT_CLIENT_ID "
+                "и REELSCLIPPER_YT_CLIENT_SECRET",
+            )
+        return yt_state()
+
+    @app.delete("/api/yt/keys")
+    @api
+    def yt_keys_delete() -> dict[str, Any]:
+        from reelsclipper.secrets import delete_yt_credentials
+
+        delete_yt_credentials()
+        return yt_state()
+
+    @app.post("/api/ig/<aid:int>/youtube")
+    @api
+    def yt_login_start(aid: int) -> dict[str, Any]:
+        """Вход в YouTube для аккаунта: браузер открывается на этом ПК, окно опрашивает итог."""
+        import threading
+
+        from reelsclipper.adapters.youtube import PRIVACIES, Credentials
+        from reelsclipper.secrets import (
+            get_yt_credentials,
+            set_yt_account_token,
+            set_yt_credentials,
+        )
+
+        privacy = str(body().get("privacy") or "public")
+        if privacy not in PRIVACIES:
+            raise ApiError(422, f"Приватность: {', '.join(PRIVACIES)}", "privacy")
+        settings = ctx.settings()
+        with store() as s:
+            account = s.get_account(aid)
+        if account is None:
+            raise ApiError(404, f"Нет аккаунта {aid}")
+        found = get_yt_credentials(settings)
+        if found is None:
+            raise ApiError(409, "Сначала сохрани ключи приложения Google (шаг 2)")
+        if (ctx._yt_logins.get(aid) or {}).get("status") == "waiting":
+            return yt_state()
+        ctx._yt_logins[aid] = {"status": "waiting", "message": "Жду вход в браузере…"}
+        client_id, client_secret, old_token = found
+
+        def run() -> None:
+            try:
+                token = ctx.yt_login(Credentials(client_id, client_secret))
+                client = ctx.yt_client(Credentials(client_id, client_secret, token))
+                try:
+                    channel = client.channel()
+                finally:
+                    client.close()
+                stored = set_yt_account_token(account.ig_user_id, token)
+                stored = set_yt_credentials(client_id, client_secret, old_token) and stored
+                if not stored:
+                    raise YouTubeError(
+                        "Системного хранилища нет: используй reelsclipper yt login "
+                        "(запишет ключи в .env)",
+                        "auth",
+                    )
+                with store() as s:
+                    s.set_account_youtube(aid, channel.channel_id, channel.title, None, privacy)
+                ctx._yt_logins[aid] = {"status": "done", "message": f"Канал «{channel.title}»"}
+            except YouTubeError as exc:
+                ctx._yt_logins[aid] = {"status": "error", "message": str(exc)}
+            except Exception as exc:
+                ctx._yt_logins[aid] = {"status": "error", "message": f"Вход не удался: {exc}"}
+
+        threading.Thread(target=run, daemon=True).start()
+        response.status = 202
+        return yt_state()
+
+    @app.delete("/api/ig/<aid:int>/youtube")
+    @api
+    def yt_unlink(aid: int) -> dict[str, Any]:
+        from reelsclipper import youtube
+
+        with store() as s:
+            account = s.get_account(aid)
+            if account is None:
+                raise ApiError(404, f"Нет аккаунта {aid}")
+            youtube.unlink(s, account)
+        ctx._yt_logins.pop(aid, None)
+        return yt_state()
+
+    @app.put("/api/ig/<aid:int>/youtube/privacy")
+    @api
+    def yt_privacy(aid: int) -> dict[str, Any]:
+        from reelsclipper import youtube
+
+        with store() as s:
+            account = s.get_account(aid)
+            if account is None:
+                raise ApiError(404, f"Нет аккаунта {aid}")
+            try:
+                youtube.set_privacy(s, account, str(body().get("privacy") or ""))
+            except YouTubeError as exc:
+                raise ApiError(422, str(exc), "privacy") from None
+        return yt_state()
+
+    @app.post("/api/queue/<pub_id:int>/youtube")
+    @api
+    def queue_youtube(pub_id: int) -> dict[str, Any]:
+        """«Отправить на YouTube ещё раз»: отправка идёт в фоне, как «Опубликовать сейчас»."""
+        settings = ctx.settings()
+        again = bool(body().get("again"))
+        existing = worker.find_active(settings.data_dir, "yt_send", pub=pub_id)
+        if existing is not None:
+            response.status = 202
+            return {"worker": worker_view(existing)}
+        with store() as s:
+            pub = services.get_pub(s, pub_id)
+            post = s.get_yt_post(pub_id)
+            if pub.status != PublicationStatus.PUBLISHED:
+                raise ApiError(409, "Reel ещё не опубликован в Instagram")
+            if post is None:
+                acc = acc_of(s, pub)
+                if acc is None or not acc.yt_channel_id:
+                    raise ApiError(409, "У аккаунта нет канала YouTube: вкладка YouTube")
+            if post is not None and post.status.value == "sent" and not again:
+                raise ApiError(409, "Уже отправлен на канал")
+            if post is not None and post.status.value in ("pending", "sending"):
+                raise ApiError(409, "Отправка уже в очереди или идёт")
+        response.status = 202
+        return spawn("yt_send", {"pub": pub_id, "again": again}, pub.job_id)
+
     # --- уведомления владельцу в Telegram (#133) ----------------------------------------
 
     def owner_state() -> dict[str, Any]:
@@ -1874,6 +2093,7 @@ def make_app(ctx: GuiContext) -> Bottle:
         with store() as s:
             pubs = services.list_plan(s, str(request.query.get("all") or "0") == "1")
             tgs = {t.publication_id: t for t in s.list_tg_posts()}
+            yts = {t.publication_id: t for t in s.list_yt_posts()}
             return [
                 pub_view(
                     settings,
@@ -1883,6 +2103,7 @@ def make_app(ctx: GuiContext) -> Bottle:
                     str(r["caption"]),
                     account=r["account"],
                     tg=tgs.get(r["pub"].id),
+                    yt=yts.get(r["pub"].id),
                 )
                 for r in services.plan_rows(s, pubs)
             ]
@@ -1894,7 +2115,14 @@ def make_app(ctx: GuiContext) -> Bottle:
             job = None
             with contextlib.suppress(JobNotFound):
                 job = s.get_job(pub.job_id)
-            return pub_view(settings, pub, job, account=acc_of(s, pub), tg=s.get_tg_post(pub.id))
+            return pub_view(
+                settings,
+                pub,
+                job,
+                account=acc_of(s, pub),
+                tg=s.get_tg_post(pub.id),
+                yt=s.get_yt_post(pub.id),
+            )
 
     @app.post("/api/queue/<pub_id:int>/move")
     @api

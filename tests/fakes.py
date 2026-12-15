@@ -340,6 +340,42 @@ class MemoryKeyring(KeyringBackend):
 
 
 @dataclass
+class FakeYouTube:
+    """Фейковый клиент YouTube: журнал загрузок и сбой по требованию."""
+
+    uploads: list[dict[str, Any]] = field(default_factory=list)
+    fail: BaseException | None = None
+    next_id: int = 0
+
+    def close(self) -> None:
+        pass
+
+    def __enter__(self) -> FakeYouTube:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        pass
+
+    def channel(self) -> Any:
+        from reelsclipper.adapters.youtube import Channel
+
+        return Channel("UC1", "Мой канал")
+
+    def start_upload(self, path: Path, **meta: Any) -> str:
+        if self.fail is not None:
+            raise self.fail
+        self.uploads.append({"path": path, **meta})
+        return f"https://up.example/{len(self.uploads)}"
+
+    def send(self, session: str, path: Path, progress: Any = None) -> str:
+        if self.fail is not None:
+            raise self.fail
+        self.next_id += 1
+        self.uploads[-1]["video_id"] = f"VID{self.next_id}"
+        return f"VID{self.next_id}"
+
+
+@dataclass
 class FakeTelegram:
     """Фейковый клиент Telegram: журнал отправок и сбой по требованию."""
 

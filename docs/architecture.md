@@ -147,11 +147,16 @@ src/reelsclipper/
                   [006] токен бота Telegram (ключ `telegram`, фолбэк REELSCLIPPER_TG_BOT_TOKEN);
                   [006] в publisher.py: _plan_telegram (строка tg_posts после публикации),
                       run_telegram (после прохода по всем аккаунтам; sending не повторяется);
+                  [#143] _plan_youtube (строка yt_posts после публикации), run_youtube (после
+                      Telegram; sending не повторяется; skipped >180 с; лимит 100 в сутки до загрузки;
+                      auth-сбой ставит yt_problem), _yt_failed (уведомление, событие token/publish_failed)
                   [006] _tg_video (#123): Reel больше 50 МБ -> кеш publish/tg_*.mp4 через
                       FFmpeg.compress_to_size, иначе обложка или текст
   telegram.py     [006] привязка канала Telegram к аккаунту: make_client (токен из keyring),
                       link (проверка прав бота), unlink, send_test, prepare_send (очередь отправки для `tg send`)
-  youtube.py      [#142] credentials/make_client (ключи и токен из keyring или .env, ключ `youtube`)
+  youtube.py      [#142, #143] make_client(settings, account) (ключи приложения `youtube` + токен
+                      канала `youtube:<ig_user_id>` из keyring или .env), unlink, set_privacy,
+                      prepare_send (очередь отправки для `yt send` и окна)
   health.py       [#134] здоровье аккаунта из базы: токен (ok/warn/bad), публикации за 24 ч из 50,
                       последняя ошибка и успех, очередь; due_for_check: раз в сутки публикатор
                       проверяет токен (Publisher._probe_token); поле health в accounts.view;
@@ -304,8 +309,9 @@ scripts/
 25 видео канала: ссылка, превью, лайки, комментарии, просмотры).
 Схема v12 (#142): у `ig_accounts` колонки `yt_channel_id`, `yt_channel_title`, `yt_linked_at`,
 `yt_privacy` (public), `yt_category` (24), `yt_problem`; таблица `yt_posts` (публикация, канал,
-статус, video_id, время, ошибка, попытки; пользуется #143). Счётчик загрузок за сутки
-считается по `yt_posts`.
+статус pending/sending/sent/failed/skipped, video_id, время, ошибка, попытки; одна строка на
+публикацию). Счётчик загрузок за сутки считается по `yt_posts`. Токен канала у каждого
+аккаунта свой (keyring `youtube:<ig_user_id>`).
 Схема v11 (#134): у `ig_accounts` колонки `token_checked_at` и `token_problem` (итог ежесуточной
 проверки токена).
 Схема v10 (#133): `owner_prefs` (ключ/значение: чат владельца, переключатели событий).
@@ -517,7 +523,17 @@ ReelsClipper.app (~/Applications, скрипт запускает .venv прое
        POST /api/queue/<id>/telegram {again?} -> повторная отправка Reel в канал, воркер tg_send
                   (202, без дублей по публикации; 409: Reel не опубликован, нет канала, уже
                   отправлен без again, отправка идёт). Публикации в /api/queue и в клипах задачи
-                  несут `telegram: {status, label, error, sent_at}` или null
+                  несут `telegram: {status, label, error, sent_at}` или null и
+                  `youtube: {status, label, error, sent_at, url}` или null
+       GET /api/yt -> {keys, accounts: [{id, username, channel_id, title, privacy, problem,
+                  login}], quota: {used, total}} (#143, вкладка «YouTube», #/youtube);
+                  PUT /api/yt/keys {client_id, client_secret} кладёт ключи приложения в Keychain
+                  (в ответе их нет); DELETE /api/yt/keys; POST /api/ig/<id>/youtube {privacy?}
+                  запускает вход в фоновом потоке (браузер открывается на этом ПК, итог
+                  опрашивается через `login: {status: waiting|done|error, message}`; 409 без ключей);
+                  DELETE /api/ig/<id>/youtube отвязывает; PUT /api/ig/<id>/youtube/privacy.
+                  POST /api/queue/<id>/youtube {again?} -> повторная отправка Short, воркер yt_send
+                  (202, правила 409 как у Telegram)
        тяжёлые операции -> python -m reelsclipper.worker <op> (nice 10, heavy.lock,
                            data_dir/workers/<id>.json), живут после закрытия окна
   интерфейс опрашивает /api/state: 1 с при работе, 15 с в простое, не опрашивает свернутым

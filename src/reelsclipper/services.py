@@ -69,6 +69,13 @@ TG_LABELS = {
     "sent": "отправлен",
     "failed": "ошибка",
 }
+YT_LABELS = {
+    "pending": "ждёт отправки",
+    "sending": "отправляется",
+    "sent": "на YouTube",
+    "failed": "ошибка",
+    "skipped": "пропущен",
+}
 KIND_LABELS = {
     "launchd": "macOS LaunchAgent",
     "systemd": "systemd user timer",

@@ -1026,101 +1026,202 @@ def ig_stories(
     typer.echo(f"Автосторис @{account.username}: {'включены' if state == 'on' else 'выключены'}")
 
 
-def _yt_client(settings: Settings) -> Any:
+def _yt_client(settings: Settings, account: Any) -> Any:
     from reelsclipper import youtube
     from reelsclipper.adapters.youtube import YouTubeError
 
     try:
-        return youtube.make_client(settings)
+        return youtube.make_client(settings, account)
     except YouTubeError as exc:
         _fail(str(exc), EXIT_ARGS)
 
 
 @yt_app.command("login")
 def yt_login(
-    remove: bool = typer.Option(False, "--remove", help="Удалить сохранённые ключи и токен."),
+    ref: str | None = typer.Argument(None, metavar="[@аккаунт|id]", help="Без него основной."),
+    privacy: str = typer.Option("public", "--privacy", help="public, unlisted или private."),
+    keys: bool = typer.Option(False, "--keys", help="Ввести ключи приложения Google заново."),
+    remove: bool = typer.Option(False, "--remove", help="Удалить ключи приложения Google."),
 ) -> None:
-    """Вход в YouTube: ключи приложения Google и вход в браузере; всё в системном хранилище."""
-    from reelsclipper.adapters.youtube import Credentials, YouTubeClient, YouTubeError, login
-    from reelsclipper.secrets import delete_yt_credentials, get_yt_credentials, set_yt_credentials
+    """Вход в YouTube: канал в браузере привязывается к аккаунту Instagram.
+
+    Ключи приложения Google спрашиваются один раз и хранятся в системном хранилище; вход в
+    браузере у каждого аккаунта свой (канал аккаунта = канал, выбранный при входе).
+    """
+    from reelsclipper.adapters.youtube import (
+        PRIVACIES,
+        Credentials,
+        YouTubeClient,
+        YouTubeError,
+        login,
+    )
+    from reelsclipper.secrets import (
+        delete_yt_credentials,
+        get_yt_credentials,
+        set_yt_account_token,
+        set_yt_credentials,
+    )
 
     if remove:
         delete_yt_credentials()
-        typer.echo("Ключи и токен YouTube удалены.")
+        typer.echo("Ключи приложения Google удалены (токены каналов остаются: yt unlink).")
         return
-    saved = get_yt_credentials(_settings())
-    client_id = typer.prompt("client_id приложения Google", default=saved[0] if saved else None)
-    secret_default = saved[1] if saved else None
-    client_secret = typer.prompt(
-        "client_secret (Enter = оставить сохранённый)" if saved else "client_secret",
-        hide_input=True,
-        default=secret_default,
-        show_default=False,
-    )
-    creds = Credentials(client_id.strip(), client_secret.strip())
-    typer.echo("Открываю браузер для входа в Google, подтверди доступ к каналу.")
+    if privacy not in PRIVACIES:
+        _fail(f"Приватность: {', '.join(PRIVACIES)}", EXIT_ARGS)
+    settings = _settings()
+    account = _account_ref(settings, ref)
+    if account is None or account.id is None:
+        _fail("Аккаунтов нет: reelsclipper ig login", EXIT_ARGS)
+    saved = get_yt_credentials(settings)
+    if saved and not keys:
+        client_id, client_secret = saved[0], saved[1]
+    else:
+        client_id = typer.prompt(
+            "client_id приложения Google", default=saved[0] if saved else None
+        ).strip()
+        client_secret = typer.prompt(
+            "client_secret",
+            hide_input=True,
+            default=saved[1] if saved else None,
+            show_default=False,
+        ).strip()
+    typer.echo(f"Открываю браузер: войди в Google и выбери канал для @{account.username}.")
     try:
-        token = login(creds)
-        with YouTubeClient(Credentials(creds.client_id, creds.client_secret, token)) as client:
+        token = login(Credentials(client_id, client_secret))
+        with YouTubeClient(Credentials(client_id, client_secret, token)) as client:
             channel = client.channel()
     except YouTubeError as exc:
         _fail(str(exc), EXIT_ARGS)
-    if set_yt_credentials(creds.client_id, creds.client_secret, token):
-        typer.echo(f"Канал «{channel.title}» подключён, ключи сохранены в системном хранилище.")
-    else:
+    stored = set_yt_credentials(client_id, client_secret, saved[2] if saved else None)
+    stored = set_yt_account_token(account.ig_user_id, token) and stored
+    if not stored:
         from reelsclipper import envfile
 
         path = envfile.env_path()
-        lines = [
-            f"REELSCLIPPER_YT_CLIENT_ID={creds.client_id}",
-            f"REELSCLIPPER_YT_CLIENT_SECRET={creds.client_secret}",
-            f"REELSCLIPPER_YT_REFRESH_TOKEN={token}",
-        ]
         prior = path.read_text(encoding="utf-8") if path.exists() else ""
         kept = [ln for ln in prior.splitlines() if not ln.startswith("REELSCLIPPER_YT_")]
+        lines = [
+            f"REELSCLIPPER_YT_CLIENT_ID={client_id}",
+            f"REELSCLIPPER_YT_CLIENT_SECRET={client_secret}",
+            f"REELSCLIPPER_YT_REFRESH_TOKEN={token}",
+        ]
         path.write_text("\n".join([*kept, *lines]) + "\n", encoding="utf-8")
         path.chmod(0o600)
         typer.echo(
-            f"Канал «{channel.title}» подключён. Системного хранилища нет, ключи записаны "
-            f"в {path} (права 0600)."
+            f"Системного хранилища нет: ключи записаны в {path} (права 0600). Без хранилища "
+            "поддерживается один канал на все аккаунты."
         )
+    with Store(settings.db_path) as store:
+        store.set_account_youtube(account.id, channel.channel_id, channel.title, None, privacy)
+    typer.echo(f"Канал «{channel.title}» привязан к @{account.username}.")
 
 
 @yt_app.command("status")
 def yt_status() -> None:
-    """Канал, под которым выполнен вход, и привязки аккаунтов."""
-    from reelsclipper.adapters.youtube import YouTubeError
+    """Привязки аккаунтов и загрузки за сутки."""
     from reelsclipper.health import YT_DAILY_LIMIT
 
     settings = _settings()
-    client = _yt_client(settings)
-    try:
-        with client:
-            channel = client.channel()
-    except YouTubeError as exc:
-        _fail(str(exc), EXIT_PUBLISH)
-    typer.echo(f"Канал: {channel.title}")
-    if settings.db_path.exists():
-        with Store(settings.db_path) as store:
-            for a in store.list_accounts():
-                note = f" (проблема: {a.yt_problem})" if a.yt_problem else ""
-                typer.echo(f"@{a.username}: {a.yt_channel_title or 'канал не привязан'}{note}")
-            used = store.count_yt_sent_since(datetime.now(UTC) - timedelta(hours=24))
-        typer.echo(f"Загрузок за сутки: {used} из {YT_DAILY_LIMIT}")
+    if not settings.db_path.exists():
+        _fail("Аккаунтов нет: reelsclipper ig login", EXIT_ARGS)
+    with Store(settings.db_path) as store:
+        for a in store.list_accounts():
+            note = f", проблема: {a.yt_problem}" if a.yt_problem else ""
+            if a.yt_channel_id:
+                typer.echo(f"@{a.username}: {a.yt_channel_title} ({a.yt_privacy}){note}")
+            else:
+                typer.echo(f"@{a.username}: канал не привязан")
+        used = store.count_yt_sent_since(datetime.now(UTC) - timedelta(hours=24))
+    typer.echo(f"Загрузок за сутки: {used} из {YT_DAILY_LIMIT}")
 
 
 @yt_app.command("test")
-def yt_test() -> None:
-    """Проверка доступа без загрузки: запрос своего канала."""
+def yt_test(
+    ref: str | None = typer.Argument(None, metavar="[@аккаунт|id]", help="Без него основной."),
+) -> None:
+    """Проверка доступа без загрузки: запрос канала аккаунта."""
     from reelsclipper.adapters.youtube import YouTubeError
 
-    client = _yt_client(_settings())
+    settings = _settings()
+    account = _account_ref(settings, ref)
+    if account is None:
+        _fail("Аккаунтов нет: reelsclipper ig login", EXIT_ARGS)
+    client = _yt_client(settings, account)
     try:
         with client:
             channel = client.channel()
     except YouTubeError as exc:
         _fail(str(exc), EXIT_PUBLISH)
     typer.echo(f"Доступ жив, канал «{channel.title}».")
+
+
+@yt_app.command("unlink")
+def yt_unlink(
+    ref: str | None = typer.Argument(None, metavar="[@аккаунт|id]", help="Без него основной."),
+) -> None:
+    """Отвязать канал и удалить его токен."""
+    from reelsclipper import youtube
+
+    settings = _settings()
+    account = _account_ref(settings, ref)
+    if account is None:
+        _fail("Аккаунтов нет: reelsclipper ig login", EXIT_ARGS)
+    with Store(settings.db_path) as store:
+        had = youtube.unlink(store, account)
+    typer.echo("Канал отвязан." if had else "У аккаунта не было канала.")
+
+
+@yt_app.command("privacy")
+def yt_privacy(
+    value: str = typer.Argument(..., metavar="public|unlisted|private"),
+    ref: str | None = typer.Argument(None, metavar="[@аккаунт|id]", help="Без него основной."),
+) -> None:
+    """Приватность новых Shorts аккаунта."""
+    from reelsclipper import youtube
+    from reelsclipper.adapters.youtube import YouTubeError
+
+    settings = _settings()
+    account = _account_ref(settings, ref)
+    if account is None:
+        _fail("Аккаунтов нет: reelsclipper ig login", EXIT_ARGS)
+    try:
+        with Store(settings.db_path) as store:
+            youtube.set_privacy(store, account, value)
+    except YouTubeError as exc:
+        _fail(str(exc), EXIT_ARGS)
+    typer.echo(f"Новые Shorts @{account.username}: {value}.")
+
+
+@yt_app.command("send")
+def yt_send(
+    pub_id: int = typer.Argument(..., metavar="ПУБЛИКАЦИЯ", help="Номер из reelsclipper queue."),
+    again: bool = typer.Option(False, "--again", help="Отправить ещё раз, даже если уже ушло."),
+) -> None:
+    """Отправить опубликованный Reel на канал аккаунта (после сбоя или вручную)."""
+    from reelsclipper import youtube
+    from reelsclipper.adapters.youtube import YouTubeError
+    from reelsclipper.models import YtStatus
+
+    settings = _settings()
+    if not settings.db_path.exists():
+        _fail("Нет публикации: reelsclipper queue", EXIT_ARGS)
+    log = JobLog(settings.data_dir, name=PUBLISH_LOG)
+    try:
+        with Store(settings.db_path) as store:
+            with publish_lock(settings.publish_lock) as locked:
+                if not locked:
+                    _fail("Идёт другой проход публикации, повтори через минуту.", EXIT_STAGE)
+                try:
+                    youtube.prepare_send(store, pub_id, again=again)
+                except YouTubeError as exc:
+                    _fail(str(exc), EXIT_ARGS)
+                _publisher(store, settings, log).run_youtube(_now(), only=pub_id)
+            post = store.get_yt_post(pub_id)
+    finally:
+        log.close()
+    if post is None or post.status != YtStatus.SENT:
+        _fail(f"Не отправлено: {post.error if post else 'нет данных'}", EXIT_PUBLISH)
+    typer.echo(f"Short отправлен: https://youtube.com/shorts/{post.video_id}")
 
 
 def _tg_client(settings: Settings) -> Any:
