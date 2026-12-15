@@ -2124,7 +2124,11 @@ def update_check() -> None:
     from reelsclipper import updater
 
     settings = _settings()
-    status = updater.check(Path.cwd(), utcnow())
+    try:
+        root = updater.project_root()
+    except updater.UpdateError as exc:
+        _fail(exc.message, EXIT_STAGE)
+    status = updater.check(root, utcnow())
     updater.save_cache(settings.data_dir, status)
     if status.state == "unavailable":
         _fail(f"Проверка недоступна: {status.reason}", EXIT_STAGE)
@@ -2144,7 +2148,9 @@ def update_apply() -> None:
 
     settings = _settings()
     try:
-        _, updated = updater.apply(Path.cwd(), settings.data_dir, settings.publish_lock, utcnow())
+        _, updated = updater.apply(
+            updater.project_root(), settings.data_dir, settings.publish_lock, utcnow()
+        )
     except updater.UpdateError as exc:
         _fail(exc.message, EXIT_STAGE)
     typer.echo(

@@ -8,15 +8,18 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import shutil
 import subprocess
+import sys
 from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from reelsclipper.locks import is_locked
+import reelsclipper
+from reelsclipper.locks import try_lock
 from reelsclipper.worker import heavy_lock_path
 
 BRANCH = "main"
@@ -25,6 +28,8 @@ CACHE_NAME = "update.json"
 CHECK_EVERY = timedelta(hours=24)
 GIT_TIMEOUT_S = 60
 SYNC_TIMEOUT_S = 900
+
+DEPS_FILES = ("pyproject.toml", "uv.lock")
 
 Runner = Callable[..., "subprocess.CompletedProcess[str]"]
 
@@ -48,6 +53,14 @@ class UpdateStatus:
 
     def as_dict(self) -> dict[str, object]:
         return asdict(self)
+
+
+def project_root() -> Path:
+    """Корень установки по расположению пакета, а не по текущей папке терминала."""
+    root = Path(reelsclipper.__file__).resolve().parents[2]
+    if not (root / "pyproject.toml").is_file():
+        raise UpdateError("Приложение установлено не из git-клона: обновление недоступно")
+    return root
 
 
 def _git(args: Sequence[str], cwd: Path, run: Runner, timeout: int = GIT_TIMEOUT_S) -> str:
@@ -82,8 +95,8 @@ def check(project_dir: Path, now: datetime, run: Runner = subprocess.run) -> Upd
     return UpdateStatus("behind" if behind else "up_to_date", behind, commits, "", stamp)
 
 
-def blockers(project_dir: Path, data_dir: Path, publish_lock: Path, run: Runner) -> list[str]:
-    """Почему сейчас обновлять нельзя (пустой список: можно)."""
+def blockers(project_dir: Path, run: Runner) -> list[str]:
+    """Почему нельзя обновлять по состоянию папки (занятость проверяет ``apply`` замками)."""
     reasons: list[str] = []
     try:
         branch = _git(["rev-parse", "--abbrev-ref", "HEAD"], project_dir, run)
@@ -93,11 +106,13 @@ def blockers(project_dir: Path, data_dir: Path, publish_lock: Path, run: Runner)
             reasons.append("В папке проекта есть неотправленные правки файлов")
     except (UpdateError, OSError, subprocess.SubprocessError) as exc:
         reasons.append(f"git: {exc}")
-    if is_locked(heavy_lock_path(data_dir)):
-        reasons.append("Идёт нарезка или другая тяжёлая работа")
-    if is_locked(publish_lock):
-        reasons.append("Идёт проход публикации")
     return reasons
+
+
+def deps_changed(project_dir: Path, run: Runner) -> bool:
+    """Меняют ли входящие коммиты зависимости (pyproject.toml, uv.lock)."""
+    names = _git(["diff", "--name-only", f"HEAD..{REMOTE}/{BRANCH}"], project_dir, run).split()
+    return any(n in DEPS_FILES for n in names)
 
 
 def apply(
@@ -106,39 +121,61 @@ def apply(
     publish_lock: Path,
     now: datetime,
     run: Runner = subprocess.run,
+    *,
+    in_app: bool = False,
 ) -> tuple[UpdateStatus, bool]:
-    """``git pull --ff-only`` и ``uv sync``. Возвращает статус и «код действительно обновлён»."""
+    """``git pull --ff-only`` и ``uv sync``. Возвращает статус и «код действительно обновлён».
+
+    На время обновления берутся замки обновления, тяжёлой работы и публикации: ничего
+    не стартует посреди ``pull``. ``in_app`` (вызов из окна): на Windows запущенное окно
+    держит файлы ``.venv``, поэтому обновление с новыми зависимостями из окна отклоняется.
+    """
     status = check(project_dir, now, run)
     if status.state == "unavailable":
         raise UpdateError(f"Обновление недоступно: {status.reason}")
     if status.state == "up_to_date":
         return status, False
-    reasons = blockers(project_dir, data_dir, publish_lock, run)
-    if reasons:
-        raise UpdateError("Сейчас обновлять нельзя: " + "; ".join(reasons), reasons)
-    try:
-        _git(["pull", "--ff-only", REMOTE, BRANCH], project_dir, run)
-    except (OSError, subprocess.SubprocessError) as exc:
-        raise UpdateError(f"git pull не удался: {exc}") from None
-    uv = shutil.which("uv")
-    if not uv:
-        raise UpdateError("Код обновлён, но uv не найден: выполни в папке проекта `uv sync`")
-    try:
-        result = run(
-            [uv, "sync", "--locked"],
-            cwd=project_dir,
-            capture_output=True,
-            text=True,
-            timeout=SYNC_TIMEOUT_S,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError) as exc:
-        raise UpdateError(f"Код обновлён, но uv sync не запустился: {exc}") from None
-    if result.returncode != 0:
-        tail = (result.stderr or "").strip()[-300:]
-        raise UpdateError(f"Код обновлён, но uv sync не удался: {tail}")
-    done = UpdateStatus("up_to_date", 0, [], "", now.isoformat())
-    save_cache(data_dir, done)
+    reasons = blockers(project_dir, run)
+    with contextlib.ExitStack() as stack:
+        for label, path in (
+            ("Обновление уже идёт", data_dir / "update.lock"),
+            ("Идёт нарезка или другая тяжёлая работа", heavy_lock_path(data_dir)),
+            ("Идёт проход публикации", publish_lock),
+        ):
+            if not stack.enter_context(try_lock(path)):
+                reasons.append(label)
+        if reasons:
+            raise UpdateError("Сейчас обновлять нельзя: " + "; ".join(reasons), reasons)
+        if in_app and sys.platform == "win32" and deps_changed(project_dir, run):
+            raise UpdateError(
+                "Обновление меняет зависимости, а на Windows открытое окно держит их файлы. "
+                "Закрой окно и выполни в папке проекта: reelsclipper update apply"
+            )
+        try:
+            _git(["pull", "--ff-only", REMOTE, BRANCH], project_dir, run)
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise UpdateError(f"git pull не удался: {exc}") from None
+        done = UpdateStatus("up_to_date", 0, [], "", now.isoformat())
+        save_cache(data_dir, done)  # код уже новый, даже если sync ниже упадёт
+        uv = shutil.which("uv")
+        if not uv:
+            raise UpdateError("Код обновлён, но uv не найден: закрой окно и выполни `uv sync`")
+        try:
+            result = run(
+                [uv, "sync", "--locked"],
+                cwd=project_dir,
+                capture_output=True,
+                text=True,
+                timeout=SYNC_TIMEOUT_S,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise UpdateError(f"Код обновлён, но uv sync не запустился: {exc}") from None
+        if result.returncode != 0:
+            tail = (result.stderr or "").strip()[-300:]
+            raise UpdateError(
+                f"Код обновлён, но uv sync не удался (закрой окно и выполни `uv sync`): {tail}"
+            )
     return done, True
 
 

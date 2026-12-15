@@ -206,3 +206,46 @@ def test_cache_staleness_and_current(repos: tuple[Path, Path], tmp_path: Path) -
     assert later.state == "unavailable"
     (data / updater.CACHE_NAME).write_text("не json", encoding="utf-8")
     assert updater.load_cache(data) is None
+
+
+def test_apply_refuses_second_concurrent_update(repos: tuple[Path, Path], tmp_path: Path) -> None:
+    seed, clone = repos
+    commit(seed, "b.txt")
+    git(seed, "push", "-q")
+    with try_lock(tmp_path / "data" / "update.lock") as got:
+        assert got
+        with pytest.raises(updater.UpdateError, match="уже идёт"):
+            _apply(clone, tmp_path, Runner())
+
+
+def test_pull_failure_keeps_new_code_cached_when_sync_fails(
+    repos: tuple[Path, Path], tmp_path: Path
+) -> None:
+    seed, clone = repos
+    commit(seed, "b.txt")
+    git(seed, "push", "-q")
+    with pytest.raises(updater.UpdateError, match="uv sync"):
+        _apply(clone, tmp_path, Runner(uv_code=1))
+    cached = updater.load_cache(tmp_path / "data")
+    assert cached is not None and cached.state == "up_to_date"  # код уже новый
+
+
+def test_windows_app_refuses_dependency_update(
+    repos: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seed, clone = repos
+    commit(seed, "uv.lock", "новые зависимости")
+    git(seed, "push", "-q")
+    data = tmp_path / "data"
+    monkeypatch.setattr(updater.sys, "platform", "win32")
+    with pytest.raises(updater.UpdateError, match="Закрой окно"):
+        updater.apply(clone, data, data / "publish.lock", NOW, Runner(), in_app=True)
+    assert not (clone / "uv.lock").exists()  # pull не делался
+    runner = Runner()
+    _, updated = updater.apply(clone, data, data / "publish.lock", NOW, runner)
+    assert updated and (clone / "uv.lock").exists()
+
+
+def test_project_root_is_package_checkout() -> None:
+    root = updater.project_root()
+    assert (root / "pyproject.toml").is_file() and (root / "src" / "reelsclipper").is_dir()

@@ -47,6 +47,7 @@ def gui(settings: Settings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
         settings_loader=lambda: settings,
         now=lambda: NOW,
         workdir=tmp_path,
+        update_dir=tmp_path,
         update_run=fake,
     )
     return {"app": make_app(ctx), "fake": fake, "settings": settings}

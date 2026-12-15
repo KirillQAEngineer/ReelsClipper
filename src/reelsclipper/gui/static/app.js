@@ -2423,8 +2423,14 @@ async function viewSettings() {
     }
   };
   try {
-    document.getElementById("upd-check").onclick = async () => {
+    document.getElementById("upd-check").onclick = async (ev) => {
+      const btn = ev.currentTarget;
+      if (btn.disabled) return;
+      btn.disabled = true;
+      btn.textContent = "Проверяю…";
       await loadUpdate(true);
+      btn.disabled = false;
+      btn.textContent = "Проверить обновления";
       document.getElementById("upd-card").innerHTML = updateCard();
       document.getElementById("upd-open").hidden = !(UPDATE && UPDATE.state === "behind");
     };
