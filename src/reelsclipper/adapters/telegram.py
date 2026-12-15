@@ -157,6 +157,27 @@ class TelegramClient:
             state[chat.chat_id] = chat if ok else None
         return [c for c in state.values() if c is not None]
 
+    def private_chats(self) -> list[Channel]:
+        """Личные чаты, где боту писали за последние 24 часа (для привязки владельца)."""
+        updates = self.call("getUpdates", allowed_updates=["message"], timeout=0) or []
+        found: dict[str, Channel] = {}
+        for upd in updates:
+            msg = upd.get("message") if isinstance(upd, dict) else None
+            chat = msg.get("chat") if isinstance(msg, dict) else None
+            if not isinstance(msg, dict) or not isinstance(chat, dict):
+                continue
+            if chat.get("type") != "private":
+                continue
+            if not str(msg.get("text") or "").startswith("/start"):
+                continue
+            name = " ".join(str(chat.get(k)) for k in ("first_name", "last_name") if chat.get(k))
+            found[str(chat["id"])] = Channel(
+                chat_id=str(chat["id"]),
+                title=name or str(chat.get("username") or chat["id"]),
+                username=chat.get("username"),
+            )
+        return list(found.values())
+
     def resolve(self, ref: str) -> Channel:
         """Канал по @имени или id; проверяет, что бот админ с правом публикации."""
         chat = self.call("getChat", chat_id=ref)

@@ -1804,6 +1804,43 @@ async function viewTelegram() {
     } catch (e) { box.innerHTML = tgErr(e.message); }
   };
   drawAccounts();
+  if (st.configured) drawOwner();
+}
+
+// Уведомления себе в личный чат (#133)
+async function drawOwner() {
+  const view = main.querySelector(".page");
+  let box = document.getElementById("tg-owner");
+  if (!box) { box = document.createElement("div"); box.id = "tg-owner"; view.appendChild(box); }
+  let o;
+  try { o = await api("/api/tg/owner"); } catch (e) { return fail(e); }
+  const events = o.events.map((ev) => `<label class="row small" style="gap:8px"><input type="checkbox" data-ev="${h(ev.id)}" ${ev.enabled ? "checked" : ""}> ${h(ev.label)}</label>`).join("");
+  box.innerHTML = `<h2>Уведомления тебе в Telegram</h2><div class="card">${o.linked
+    ? `<div class="row"><span class="small"><span class="acc-dot ok"></span>Чат: <b>${h(o.chat_title || "")}</b></span><span class="spacer"></span><button class="btn small" id="own-test">Тест</button> <button class="btn small link danger" id="own-unbind">Отвязать</button></div><div style="margin-top:8px">${events}</div>`
+    : `<ol class="small tg-list"><li>Открой своего бота в Telegram и нажми Start (или отправь /start).</li><li>Нажми «Найти мой чат» и выбери его в списке.</li></ol><div class="row"><button class="btn small" id="own-find">Найти мой чат</button><span class="small muted" id="own-found"></span></div>`}<div class="small field-error" id="own-err"></div></div>`;
+  const err = document.getElementById("own-err");
+  const fix = (e) => { err.innerHTML = tgErr(e.message); };
+  const find = document.getElementById("own-find");
+  if (find) find.onclick = async () => {
+    err.textContent = "";
+    try {
+      const r = await api("/api/tg/owner/chats", { method: "POST", body: {} });
+      const out = document.getElementById("own-found");
+      out.innerHTML = r.chats.length
+        ? r.chats.map((c) => `<button class="btn small primary" data-chat="${h(c.chat_id)}">Это я: ${h(c.title)}</button>`).join(" ")
+        : "Чатов нет: отправь боту /start и нажми снова.";
+      out.querySelectorAll("[data-chat]").forEach((b) => { b.onclick = async () => {
+        try { await api("/api/tg/owner", { method: "PUT", body: { chat_id: b.dataset.chat } }); toast("Чат привязан, проверь Telegram"); drawOwner(); } catch (e) { fix(e); }
+      }; });
+    } catch (e) { fix(e); }
+  };
+  const test = document.getElementById("own-test");
+  if (test) test.onclick = async () => { err.textContent = ""; try { await api("/api/tg/owner/test", { method: "POST", body: {} }); toast("Тест отправлен"); } catch (e) { fix(e); } };
+  const unbind = document.getElementById("own-unbind");
+  if (unbind) unbind.onclick = async () => { try { await api("/api/tg/owner", { method: "DELETE" }); drawOwner(); } catch (e) { fail(e); } };
+  box.querySelectorAll("[data-ev]").forEach((c) => { c.onchange = async () => {
+    try { await api("/api/tg/owner/events", { method: "PUT", body: { event: c.dataset.ev, enabled: c.checked } }); } catch (e) { fail(e); drawOwner(); }
+  }; });
 }
 
 // --- Instagram (US2) -----------------------------------------------------------------

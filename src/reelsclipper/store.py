@@ -127,6 +127,10 @@ CREATE TABLE IF NOT EXISTS stories (
     updated_at      TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS stories_due ON stories(status, due_at);
+CREATE TABLE IF NOT EXISTS owner_prefs (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS spin_picks (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     job_id      TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
@@ -209,8 +213,9 @@ PUBLICATION_COLUMNS_V4 = (
 # ``analytics_channels`` и их ролики ``channel_media``),
 # 7 = автосторис (#116: ``stories``, ``stories_enabled`` у аккаунта),
 # 8 = Telegram (#109: канал у аккаунта, ``tg_posts``),
-# 9 = спинтакс (#132: выбранные варианты ``spin_picks``).
-SCHEMA_VERSION = 9
+# 9 = спинтакс (#132: выбранные варианты ``spin_picks``),
+# 10 = уведомления владельцу в Telegram (#133: настройки ``owner_prefs``).
+SCHEMA_VERSION = 10
 INFLIGHT = (
     PublicationStatus.UPLOADING,
     PublicationStatus.PROCESSING,
@@ -377,6 +382,29 @@ class Store:
                 # Фича 004: задачи до шаблонов принадлежат текущему аккаунту.
                 c.execute("UPDATE jobs SET account_key = ?", (self.current_account_key(),))
             c.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+
+    # --- настройки владельца (#133) ---------------------------------------------------
+
+    def pref_get(self, key: str) -> str | None:
+        row = self._row("SELECT value FROM owner_prefs WHERE key = ?", key)
+        return str(row["value"]) if row is not None else None
+
+    def pref_set(self, key: str, value: str | None) -> None:
+        with self._tx() as c:
+            if value is None:
+                c.execute("DELETE FROM owner_prefs WHERE key = ?", (key,))
+            else:
+                c.execute(
+                    "INSERT INTO owner_prefs (key, value) VALUES (?, ?)"
+                    " ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    (key, value),
+                )
+
+    def prefs(self, prefix: str = "") -> dict[str, str]:
+        rows = self._conn.execute(
+            "SELECT key, value FROM owner_prefs WHERE key LIKE ?", (prefix + "%",)
+        ).fetchall()
+        return {str(r["key"]): str(r["value"]) for r in rows}
 
     # --- спинтакс (#132) ------------------------------------------------------------
 

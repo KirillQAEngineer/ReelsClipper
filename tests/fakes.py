@@ -346,6 +346,19 @@ class FakeTelegram:
     sent: list[dict[str, Any]] = field(default_factory=list)
     fail: BaseException | None = None
     next_id: int = 100
+    chats: list[Any] = field(default_factory=list)
+
+    def private_chats(self) -> list[Any]:
+        return list(self.chats)
+
+    def close(self) -> None:
+        pass
+
+    def __enter__(self) -> FakeTelegram:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        pass
 
     def send_video(self, chat_id: str, video: Any, caption: str, thumb: Any = None) -> int:
         if self.fail is not None:
