@@ -1026,6 +1026,16 @@ def ig_stories(
     typer.echo(f"Автосторис @{account.username}: {'включены' if state == 'on' else 'выключены'}")
 
 
+def _write_private(path: Any, text: str) -> None:
+    """Файл с секретами создаётся сразу с правами 0600 (не читается другими даже мгновение)."""
+    import os
+
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(text)
+    os.chmod(path, 0o600)
+
+
 def _yt_client(settings: Settings, account: Any) -> Any:
     from reelsclipper import youtube
     from reelsclipper.adapters.youtube import YouTubeError
@@ -1105,8 +1115,7 @@ def yt_login(
             f"REELSCLIPPER_YT_CLIENT_SECRET={client_secret}",
             f"REELSCLIPPER_YT_REFRESH_TOKEN={token}",
         ]
-        path.write_text("\n".join([*kept, *lines]) + "\n", encoding="utf-8")
-        path.chmod(0o600)
+        _write_private(path, "\n".join([*kept, *lines]) + "\n")
         typer.echo(
             f"Системного хранилища нет: ключи записаны в {path} (права 0600). Без хранилища "
             "поддерживается один канал на все аккаунты."

@@ -92,6 +92,6 @@ def prepare_send(store: Store, pub_id: int, *, again: bool = False) -> YtPost:
         post.id,
         status=YtStatus.PENDING,
         error=None,
-        video_id=None if post.status != YtStatus.SENT else post.video_id,
+        video_id=None,
         channel_id=account.yt_channel_id,
     )

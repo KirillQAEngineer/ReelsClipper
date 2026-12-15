@@ -54,7 +54,7 @@ def gui(settings: Settings, tmp_path: Path) -> Iterator[dict[str, Any]]:
         yt_login=login,
         yt_client=lambda creds: FakeLoginClient(),
     )
-    yield {"app": make_app(ctx), "settings": settings, "state": state}
+    yield {"app": make_app(ctx), "settings": settings, "state": state, "ctx": ctx, "login": login}
 
 
 def _store(g: dict[str, Any]) -> Store:
@@ -154,3 +154,29 @@ def test_queue_shows_youtube_state_and_resend(gui: dict[str, Any]) -> None:
         s.update_yt_post(post.id, status=YtStatus.SENT, video_id="abc")
     sent = call(app, "GET", "/api/queue?all=1").json[0]["youtube"]
     assert sent["label"] == "на YouTube" and sent["url"].endswith("/shorts/abc")
+
+
+def test_unlink_during_login_cancels_it(gui: dict[str, Any]) -> None:
+    import threading
+
+    app = gui["app"]
+    with _store(gui) as s:
+        connect(s, NOW)
+        aid = s.get_account().id
+        ig_user = s.get_account().ig_user_id
+    call(app, "PUT", "/api/yt/keys", {"client_id": "cid", "client_secret": SECRET})
+    gate = threading.Event()
+    real = gui["login"]
+
+    def slow(creds: Any) -> str:
+        gate.wait(5)
+        return real(creds)
+
+    gui["ctx"].yt_login = slow
+    call(app, "POST", f"/api/ig/{aid}/youtube", {})
+    call(app, "DELETE", f"/api/ig/{aid}/youtube")  # отвязка, пока вход ещё идёт
+    gate.set()
+    time.sleep(0.3)
+    acc = call(app, "GET", "/api/yt").json["accounts"][0]
+    assert acc["channel_id"] is None and acc["login"] is None
+    assert get_yt_account_token(gui["settings"], ig_user) is None

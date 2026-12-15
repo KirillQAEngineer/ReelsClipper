@@ -128,6 +128,7 @@ class GuiContext:
     yt_login: Callable[[Any], str] = field(default_factory=lambda: _yt_login)
     yt_client: Callable[[Any], Any] = field(default_factory=lambda: _yt_client)
     _yt_logins: dict[int, dict[str, Any]] = field(default_factory=dict)
+    _yt_lock: Any = field(default_factory=lambda: __import__("threading").RLock())
     _sched_cache: tuple[float, dict[str, Any]] | None = None
 
     def settings(self) -> Settings:
@@ -1848,6 +1849,7 @@ def make_app(ctx: GuiContext) -> Bottle:
 
         from reelsclipper.adapters.youtube import PRIVACIES, Credentials
         from reelsclipper.secrets import (
+            delete_yt_account_token,
             get_yt_credentials,
             set_yt_account_token,
             set_yt_credentials,
@@ -1864,10 +1866,15 @@ def make_app(ctx: GuiContext) -> Bottle:
         found = get_yt_credentials(settings)
         if found is None:
             raise ApiError(409, "Сначала сохрани ключи приложения Google (шаг 2)")
-        if (ctx._yt_logins.get(aid) or {}).get("status") == "waiting":
-            return yt_state()
-        ctx._yt_logins[aid] = {"status": "waiting", "message": "Жду вход в браузере…"}
         client_id, client_secret, old_token = found
+        with ctx._yt_lock:
+            if (ctx._yt_logins.get(aid) or {}).get("status") == "waiting":
+                return yt_state()
+            mine = {"status": "waiting", "message": "Жду вход в браузере…"}
+            ctx._yt_logins[aid] = mine
+
+        def still_mine() -> bool:
+            return ctx._yt_logins.get(aid) is mine  # отвязка во время входа его отменяет
 
         def run() -> None:
             try:
@@ -1877,6 +1884,8 @@ def make_app(ctx: GuiContext) -> Bottle:
                     channel = client.channel()
                 finally:
                     client.close()
+                if not still_mine():
+                    return
                 stored = set_yt_account_token(account.ig_user_id, token)
                 stored = set_yt_credentials(client_id, client_secret, old_token) and stored
                 if not stored:
@@ -1885,13 +1894,25 @@ def make_app(ctx: GuiContext) -> Bottle:
                         "(запишет ключи в .env)",
                         "auth",
                     )
-                with store() as s:
-                    s.set_account_youtube(aid, channel.channel_id, channel.title, None, privacy)
-                ctx._yt_logins[aid] = {"status": "done", "message": f"Канал «{channel.title}»"}
+                with ctx._yt_lock:
+                    if not still_mine():
+                        delete_yt_account_token(account.ig_user_id)
+                        return
+                    with store() as s:
+                        s.set_account_youtube(aid, channel.channel_id, channel.title, None, privacy)
+                    ctx._yt_logins[aid] = {
+                        "status": "done",
+                        "message": f"Канал «{channel.title}»",
+                    }
             except YouTubeError as exc:
-                ctx._yt_logins[aid] = {"status": "error", "message": str(exc)}
+                if still_mine():
+                    ctx._yt_logins[aid] = {"status": "error", "message": str(exc)}
             except Exception as exc:
-                ctx._yt_logins[aid] = {"status": "error", "message": f"Вход не удался: {exc}"}
+                if still_mine():
+                    ctx._yt_logins[aid] = {
+                        "status": "error",
+                        "message": f"Вход не удался: {mask(str(exc))}",
+                    }
 
         threading.Thread(target=run, daemon=True).start()
         response.status = 202
@@ -1906,8 +1927,9 @@ def make_app(ctx: GuiContext) -> Bottle:
             account = s.get_account(aid)
             if account is None:
                 raise ApiError(404, f"Нет аккаунта {aid}")
-            youtube.unlink(s, account)
-        ctx._yt_logins.pop(aid, None)
+            with ctx._yt_lock:
+                ctx._yt_logins.pop(aid, None)
+                youtube.unlink(s, account)
         return yt_state()
 
     @app.put("/api/ig/<aid:int>/youtube/privacy")

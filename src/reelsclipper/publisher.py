@@ -904,7 +904,12 @@ class Publisher:
             if account is None or not account.yt_channel_id:
                 raise YouTubeError("У аккаунта нет канала YouTube", "other")
             if account.yt_problem:
-                raise YouTubeError(account.yt_problem, "auth")
+                # Проблема уже известна и владелец уведомлён: без повторных событий token.
+                raise YouTubeError(account.yt_problem, "paused")
+            if post.channel_id != account.yt_channel_id:
+                raise YouTubeError(
+                    "канал аккаунта сменился после постановки: отправь заново (yt send)", "other"
+                )
             job, asset = self._job_asset(pub)
             reel = job.job_dir / asset.file
             if not reel.exists():
@@ -914,10 +919,16 @@ class Publisher:
                 self._yt_skip(post, f"Reel {asset.duration_s:.0f} с длиннее 3 минут, это не Short")
                 return
             if self.store.count_yt_sent_since(now - timedelta(hours=24)) >= DAILY_UPLOADS:
-                raise YouTubeError(
-                    f"суточный лимит {DAILY_UPLOADS} загрузок на YouTube исчерпан, повтори завтра",
-                    "quota",
-                )
+                # До загрузки: строка остаётся в очереди и уйдёт, когда окно освободится.
+                self.log.info("youtube.quota_wait", pub=pub.id)
+                day = f"{now:%Y-%m-%d}"
+                if self.store.pref_get("yt_quota_notified") != day:
+                    self.store.pref_set("yt_quota_notified", day)
+                    self.notify(
+                        f"Суточный лимит {DAILY_UPLOADS} загрузок на YouTube исчерпан: "
+                        "оставшиеся Shorts уйдут, когда лимит освободится."
+                    )
+                return
             client = self._yt(account)
             post = self.store.update_yt_post(
                 post.id, status=YtStatus.SENDING, error=None, attempts=post.attempts + 1

@@ -137,9 +137,22 @@ def test_auth_failure_pauses_youtube_of_account(env: Env) -> None:
     # пока проблема не снята, новые отправки не стартуют
     env.yt.fail = None
     (pub,) = env.store.job_publications(env.job.id)
+    notes = len(env.notes)
     youtube.prepare_send(env.store, pub.id)
     env.publisher().run_youtube(SLOT + timedelta(hours=1), only=pub.id)
     assert env.post().status == YtStatus.FAILED and env.yt.uploads == []
+    assert not any(n.startswith("YouTube @") for n in env.notes[notes:])  # без повторов token
+
+
+def test_changed_channel_is_not_sent_to_new_one(env: Env) -> None:
+    env.link()
+    env.queue()
+    env.run()
+    env.store.update_yt_post(env.post().id, status=YtStatus.PENDING, channel_id="OLD")
+    env.yt.uploads.clear()
+    env.run(SLOT + timedelta(minutes=10))
+    assert env.post().status == YtStatus.FAILED and "сменился" in env.post().error
+    assert env.yt.uploads == []
 
 
 def test_manual_resend_after_failure_then_duplicate_guard(env: Env) -> None:
@@ -189,8 +202,13 @@ def test_daily_limit_is_checked_before_upload(env: Env, monkeypatch: pytest.Monk
     env.link()
     env.queue()
     env.run()
-    post = env.post()
-    assert post.status == YtStatus.FAILED and "лимит" in post.error and env.yt.uploads == []
+    assert env.post().status == YtStatus.PENDING and env.yt.uploads == []
+    assert sum("лимит" in n for n in env.notes) == 1
+    env.run(SLOT + timedelta(minutes=10))
+    assert sum("лимит" in n for n in env.notes) == 1  # в сутки одно сообщение
+    monkeypatch.setattr("reelsclipper.publisher.DAILY_UPLOADS", 100)
+    env.run(SLOT + timedelta(minutes=20))  # лимит освободился: уходит сам
+    assert env.post().status == YtStatus.SENT and len(env.yt.uploads) == 1
 
 
 def test_secrets_never_land_in_error_or_notification(env: Env) -> None:
