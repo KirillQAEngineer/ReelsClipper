@@ -152,3 +152,35 @@ def test_send_reports_failure(env: Settings, monkeypatch: pytest.MonkeyPatch) ->
     )
     result = run("send", str(pub_id))
     assert result.exit_code == 5 and "нет прав" in result.output
+
+
+def test_notify_bind_status_toggle_test(env: Settings, monkeypatch: pytest.MonkeyPatch) -> None:
+    from reelsclipper.adapters.telegram import Channel
+    from tests.fakes import FakeTelegram
+
+    fake = FakeTelegram(chats=[Channel("555", "Кирилл")])
+    monkeypatch.setattr(telegram, "make_client", lambda settings: fake)
+    assert "не привязан" in run("notify", "status").output
+    bound = run("notify", "bind")
+    assert bound.exit_code == 0, bound.output
+    assert fake.sent and fake.sent[0]["chat_id"] == "555"
+    assert run("notify", "off", "published").exit_code == 0
+    status = run("notify", "status").output
+    assert "Кирилл" in status and "выкл  published" in status
+    assert run("notify", "on", "nope").exit_code == 2
+    assert run("notify", "test").exit_code == 0 and len(fake.sent) == 2
+    assert run("notify", "unbind").exit_code == 0
+    assert run("notify", "test").exit_code == 2
+
+
+def test_notify_bind_needs_choice_and_chat(env: Settings, monkeypatch: pytest.MonkeyPatch) -> None:
+    from reelsclipper.adapters.telegram import Channel
+    from tests.fakes import FakeTelegram
+
+    fake = FakeTelegram()
+    monkeypatch.setattr(telegram, "make_client", lambda settings: fake)
+    assert run("notify", "bind").exit_code == 2  # чатов нет
+    fake.chats = [Channel("1", "Один"), Channel("2", "Два")]
+    many = run("notify", "bind")
+    assert many.exit_code == 2 and "--chat" in many.output
+    assert run("notify", "bind", "--chat", "2").exit_code == 0

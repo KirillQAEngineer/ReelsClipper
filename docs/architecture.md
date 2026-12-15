@@ -148,6 +148,10 @@ src/reelsclipper/
                       FFmpeg.compress_to_size, иначе обложка или текст
   telegram.py     [006] привязка канала Telegram к аккаунту: make_client (токен из keyring),
                       link (проверка прав бота), unlink, send_test, prepare_send (очередь отправки для `tg send`)
+  owner_notify.py [#133] уведомления владельцу в личный чат Telegram: state/bind/unbind/set_event/
+                      send_test/dispatch (5 событий, настройки в таблице owner_prefs, схема v10);
+                      dispatch вызывают publisher (published, publish_failed, token, queue_empty)
+                      и pipeline (job); не бросает исключений
   accounts.py     [005] несколько аккаунтов: добавить (вход 002), основной, удалить с
                       переводом или снятием Reels из плана (AccountInUse, код 4), вид без токена
   analytics.py    [#115] «Аналитика»: каналы аккаунта (@username вручную), ролики через Business
@@ -286,6 +290,7 @@ scripts/
 `analytics_channels` (канал аккаунта, статус ok/unavailable/new, причина, время обновления;
 уникальна пара аккаунт + имя, удаляется вместе с аккаунтом) и `channel_media` (последние
 25 видео канала: ссылка, превью, лайки, комментарии, просмотры).
+Схема v10 (#133): `owner_prefs` (ключ/значение: чат владельца, переключатели событий).
 Схема v9 (#132): `spin_picks` (выбранный вариант спинтакса по задаче, клипу, полю и группе,
 по ней же берётся «прошлый вариант» аккаунта).
 Раскладка: [`contracts/job-folder.md`](specs/002-instagram-publishing/contracts/job-folder.md).
@@ -487,6 +492,10 @@ ReelsClipper.app (~/Applications, скрипт запускает .venv прое
                   POST /api/ig/<id>/telegram {channel} привязывает канал, DELETE отвязывает,
                   POST /api/ig/<id>/telegram/test шлёт тестовое сообщение. Ошибки Telegram: 422,
                   сеть 502, нет токена 409
+       GET /api/tg/owner -> {linked, chat_title, events: [{id, label, enabled}]} (#133);
+                  POST /api/tg/owner/chats -> {chats} (личные чаты, писавшие боту за 24 ч);
+                  PUT /api/tg/owner {chat_id} привязывает только найденный чат; DELETE отвязывает;
+                  PUT /api/tg/owner/events {event, enabled}; POST /api/tg/owner/test
        POST /api/queue/<id>/telegram {again?} -> повторная отправка Reel в канал, воркер tg_send
                   (202, без дублей по публикации; 409: Reel не опубликован, нет канала, уже
                   отправлен без again, отправка идёт). Публикации в /api/queue и в клипах задачи

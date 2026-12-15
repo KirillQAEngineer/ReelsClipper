@@ -1732,6 +1732,88 @@ def make_app(ctx: GuiContext) -> Bottle:
                 client.close()
         return {"sent": True}
 
+    # --- уведомления владельцу в Telegram (#133) ----------------------------------------
+
+    def owner_state() -> dict[str, Any]:
+        from reelsclipper import owner_notify
+
+        with store() as s:
+            return owner_notify.state(s)
+
+    @app.get("/api/tg/owner")
+    @api
+    def tg_owner() -> dict[str, Any]:
+        return owner_state()
+
+    @app.post("/api/tg/owner/chats")
+    @api
+    def tg_owner_chats() -> dict[str, Any]:
+        client = tg_client()
+        try:
+            found = client.private_chats()
+        except TelegramError as exc:
+            tg_fail(exc)
+        finally:
+            client.close()
+        return {"chats": [{"chat_id": c.chat_id, "title": c.label} for c in found]}
+
+    @app.put("/api/tg/owner")
+    @api
+    def tg_owner_bind() -> dict[str, Any]:
+        from reelsclipper import owner_notify
+
+        chat_id = str(body().get("chat_id") or "").strip()
+        client = tg_client()
+        try:
+            # Привязывается только чат из числа тех, что писали боту: id руками не берём.
+            chat = next((c for c in client.private_chats() if c.chat_id == chat_id), None)
+            if chat is None:
+                raise ApiError(422, "Этот чат не писал боту: отправь боту /start и найди чат снова")
+            with store() as s:
+                owner_notify.bind(s, client, chat)
+        except TelegramError as exc:
+            tg_fail(exc)
+        finally:
+            client.close()
+        return owner_state()
+
+    @app.delete("/api/tg/owner")
+    @api
+    def tg_owner_unbind() -> dict[str, Any]:
+        from reelsclipper import owner_notify
+
+        with store() as s:
+            owner_notify.unbind(s)
+        return owner_state()
+
+    @app.put("/api/tg/owner/events")
+    @api
+    def tg_owner_event() -> dict[str, Any]:
+        from reelsclipper import owner_notify
+
+        data = body()
+        try:
+            with store() as s:
+                owner_notify.set_event(s, str(data.get("event") or ""), bool(data.get("enabled")))
+        except ValueError as exc:
+            raise ApiError(422, str(exc)) from None
+        return owner_state()
+
+    @app.post("/api/tg/owner/test")
+    @api
+    def tg_owner_test() -> dict[str, Any]:
+        from reelsclipper import owner_notify
+
+        client = tg_client()
+        try:
+            with store() as s:
+                owner_notify.send_test(s, client)
+        except TelegramError as exc:
+            tg_fail(exc)
+        finally:
+            client.close()
+        return {"sent": True}
+
     @app.post("/api/queue/<pub_id:int>/telegram")
     @api
     def queue_telegram(pub_id: int) -> dict[str, Any]:

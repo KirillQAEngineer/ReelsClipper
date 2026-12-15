@@ -19,6 +19,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from reelsclipper import owner_notify
 from reelsclipper.adapters.telegram import VIDEO_MAX_BYTES, VIDEO_TARGET_BYTES
 from reelsclipper.config import Settings
 from reelsclipper.core.publish_state import (
@@ -485,6 +486,8 @@ class Publisher:
         self._account = None
         # Telegram после всех аккаунтов: медленная загрузка файла не задерживает Instagram.
         self.run_telegram(now, only)
+        if self._result.published and not self.store.list_publications((S.QUEUED,)):
+            self._owner("queue_empty", "Очередь публикаций пуста: больше Reels на очереди нет.")
         return self._result
 
     def _recoverable(self, now: datetime, only: int | None) -> list[Publication]:
@@ -562,12 +565,18 @@ class Publisher:
         ):
             days = max(1, left.days + (1 if left.seconds else 0))
             name = f" @{account.username}" if len(self.store.list_accounts()) > 1 else ""
-            self.notify(
+            text = (
                 f"Доступ к Instagram{name} истекает через {days} дн. Запусти reelsclipper ig login."
             )
+            self.notify(text)
+            self._owner("token", text)
             self.store.update_account(account.id, last_warned_at=now)
         self._account = account
         return True
+
+    def _owner(self, event: str, text: str) -> None:
+        """Копия события владельцу в Telegram (#133); сбой не влияет на публикацию."""
+        owner_notify.dispatch(self.store, self.settings, event, text, log=self.log)
 
     def _lose_access(self, exc: BaseException) -> None:
         code = getattr(exc, "code", None)
@@ -582,7 +591,9 @@ class Publisher:
             error=error_phrase(exc),
             paused=n,
         )
-        self.notify(pause_text(account, len(self.store.list_accounts()) > 1))
+        text = pause_text(account, len(self.store.list_accounts()) > 1)
+        self.notify(text)
+        self._owner("token", text)
         self._result.paused = True
 
     # --- публикация одного клипа --------------------------------------------------------
@@ -679,11 +690,11 @@ class Publisher:
         self._report(pub)
         if pub.caught_up:
             left = sum(1 for p in self.store.list_publications((S.QUEUED,)) if p.caught_up)
-            self.notify(
-                f"Пропущенная публикация вышла сейчас: «{asset.hook}». Ещё в догоне: {left}."
-            )
+            text = f"Пропущенная публикация вышла сейчас: «{asset.hook}». Ещё в догоне: {left}."
         else:
-            self.notify(f"Reel опубликован: «{asset.hook}». {link}".rstrip())
+            text = f"Reel опубликован: «{asset.hook}». {link}".rstrip()
+        self.notify(text)
+        self._owner("published", text)
 
     # --- кросспостинг в Telegram (#109) ---------------------------------------------------
 
@@ -994,7 +1005,9 @@ class Publisher:
         self._result.failed.append(pub.id)
         self.log.error("publish.failed", pub=pub.id, error=reason)
         self._report(pub)
-        self.notify(f"Reel «{self._hook(pub)}» не опубликован: {reason.rstrip('.')}.")
+        text = f"Reel «{self._hook(pub)}» не опубликован: {reason.rstrip('.')}."
+        self.notify(text)
+        self._owner("publish_failed", text)
 
     def _postpone(self, pub: Publication, now: datetime) -> None:
         slot = next_free_slot(self.store, self.settings, now, exclude=pub.id)

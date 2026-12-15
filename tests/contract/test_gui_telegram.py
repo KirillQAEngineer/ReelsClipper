@@ -130,3 +130,38 @@ def test_queue_shows_telegram_state_and_resend(gui: dict[str, Any]) -> None:
         s.update_tg_post(post.id, status=TgStatus.SENT)
     sent = call(app, "GET", "/api/queue?all=1").json[0]["telegram"]
     assert sent["status"] == "sent" and sent["label"] == "отправлен"
+
+
+def test_owner_notifications_flow(gui: dict[str, Any]) -> None:
+    app = gui["app"]
+    call(app, "PUT", "/api/tg", {"token": TG_TOKEN})
+    gui["state"]["handler"] = None
+
+    def private(method: str, params: dict[str, Any]) -> Any:
+        if method == "getUpdates":
+            return ok(
+                [
+                    {
+                        "update_id": 1,
+                        "message": {"chat": {"id": 555, "type": "private", "first_name": "Кирилл"}},
+                    }
+                ]
+            )
+        if method == "sendMessage":
+            gui["sent"].append(params)
+            return ok({"message_id": 3})
+        return ok({"id": 7, "username": "clipbot"})
+
+    gui["state"]["handler"] = private
+    assert call(app, "GET", "/api/tg/owner").json["linked"] is False
+    chats = call(app, "POST", "/api/tg/owner/chats", {}).json["chats"]
+    assert chats == [{"chat_id": "555", "title": "Кирилл"}]
+    bad = call(app, "PUT", "/api/tg/owner", {"chat_id": "999"})
+    assert bad.status == 422
+    ok_ = call(app, "PUT", "/api/tg/owner", {"chat_id": "555"})
+    assert ok_.json["linked"] and gui["sent"]
+    toggled = call(app, "PUT", "/api/tg/owner/events", {"event": "job", "enabled": False})
+    assert [e["enabled"] for e in toggled.json["events"] if e["id"] == "job"] == [False]
+    assert call(app, "PUT", "/api/tg/owner/events", {"event": "zzz", "enabled": True}).status == 422
+    assert call(app, "POST", "/api/tg/owner/test", {}).json == {"sent": True}
+    assert call(app, "DELETE", "/api/tg/owner").json["linked"] is False

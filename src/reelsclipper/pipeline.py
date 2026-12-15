@@ -8,6 +8,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from reelsclipper import owner_notify
 from reelsclipper.config import Settings
 from reelsclipper.core.selection import SelectionError, apply_selection
 from reelsclipper.errors import SourceRejected, disk_full_message
@@ -142,8 +143,10 @@ class Pipeline:
         if self.progress is not None:
             self.progress(line)
 
-    def _notify(self, message: str, log: JobLog) -> None:
+    def _notify(self, message: str, log: JobLog, event: str | None = None) -> None:
         notify(message, enabled=self.settings.notify, log=log, sender=self.notifier)
+        if event is not None:
+            owner_notify.dispatch(self.store, self.settings, event, message, log=log)
 
     def run(self, job: Job, *, until: Stage | None = None, only: Stage | None = None) -> Job:
         """Проходит этапы с первого незавершённого (или один этап ``only``)."""
@@ -190,9 +193,9 @@ class Pipeline:
                 n = len(list((job.job_dir / "clips").glob("clip_*.mp4")))
                 log.info("job.done", clips=n, elapsed_s=round(time.monotonic() - started, 1))
                 if job.kind == JobKind.UPLOAD:
-                    self._notify(f"Готово: свой ролик. Папка: {job.job_dir / 'clips'}", log)
+                    self._notify(f"Готово: свой ролик. Папка: {job.job_dir / 'clips'}", log, "job")
                 else:
-                    self._notify(f"Готово: {n} клипов. Папка: {job.job_dir / 'clips'}", log)
+                    self._notify(f"Готово: {n} клипов. Папка: {job.job_dir / 'clips'}", log, "job")
                 # Свой ролик ставится в план по выбору при загрузке (services.publish_upload).
                 if self.settings.auto_queue and job.kind != JobKind.UPLOAD:
                     self._auto_queue(job, log)
@@ -297,7 +300,7 @@ class Pipeline:
         self.store.update_job(job.id, status=JobStatus.FAILED, current_stage=stage, error=one_line)
         log.error(f"{stage.value}.error", stage.value, exc_info=exc, error=one_line)
         if notify_owner:
-            self._notify(f"Ошибка: {one_line}", log)
+            self._notify(f"Ошибка: {one_line}", log, "job")
 
 
 def accept_selection(

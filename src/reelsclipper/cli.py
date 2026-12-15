@@ -832,6 +832,10 @@ ig_app = typer.Typer(help="Аккаунт Instagram для публикации.
 queue_app = typer.Typer(help="Очередь публикаций Reels.", invoke_without_command=True)
 app.add_typer(ig_app, name="ig")
 tg_app = typer.Typer(help="Кросспостинг в Telegram-канал.", no_args_is_help=True)
+tg_notify_app = typer.Typer(
+    help="Уведомления владельцу в личный чат Telegram.", no_args_is_help=True
+)
+tg_app.add_typer(tg_notify_app, name="notify")
 app.add_typer(tg_app, name="tg")
 app.add_typer(queue_app, name="queue")
 
@@ -1165,6 +1169,93 @@ def tg_test(
     except TelegramError as exc:
         _fail(str(exc), EXIT_ARGS)
     typer.echo(f"Тестовое сообщение отправлено в {account.tg_chat_title}.")
+
+
+@tg_notify_app.command("status")
+def tg_notify_status() -> None:
+    """Привязан ли чат владельца и какие события включены."""
+    from reelsclipper import owner_notify
+
+    settings = _settings()
+    with Store(settings.db_path) as store:
+        st = owner_notify.state(store)
+    typer.echo(f"Чат: {st['chat_title'] or 'не привязан (reelsclipper tg notify bind)'}")
+    for ev in st["events"]:
+        typer.echo(f"{'вкл ' if ev['enabled'] else 'выкл'}  {ev['id']:<15}{ev['label']}")
+
+
+@tg_notify_app.command("bind")
+def tg_notify_bind(
+    chat: str | None = typer.Option(None, "--chat", help="id чата, если найдено несколько."),
+) -> None:
+    """Привязать личный чат: сначала напиши боту /start."""
+    from reelsclipper import owner_notify
+    from reelsclipper.adapters.telegram import TelegramError
+
+    settings = _settings()
+    client = _tg_client(settings)
+    try:
+        with client, Store(settings.db_path) as store:
+            found = client.private_chats()
+            if not found:
+                _fail("Чатов нет: напиши боту /start и повтори", EXIT_ARGS)
+            picked = [c for c in found if chat is None or c.chat_id == chat]
+            if len(picked) != 1:
+                lines = "\n".join(f"{c.chat_id:<14}{c.label}" for c in found)
+                _fail(f"Выбери чат: reelsclipper tg notify bind --chat ID\n{lines}", EXIT_ARGS)
+            owner_notify.bind(store, client, picked[0])
+    except TelegramError as exc:
+        _fail(str(exc), EXIT_ARGS)
+    typer.echo(f"Чат владельца: {picked[0].label}. Проверочное сообщение отправлено.")
+
+
+@tg_notify_app.command("unbind")
+def tg_notify_unbind() -> None:
+    """Отвязать чат владельца: уведомления в Telegram прекращаются."""
+    from reelsclipper import owner_notify
+
+    with Store(_settings().db_path) as store:
+        owner_notify.unbind(store)
+    typer.echo("Чат отвязан.")
+
+
+@tg_notify_app.command("test")
+def tg_notify_test() -> None:
+    """Отправить тестовое уведомление в чат владельца."""
+    from reelsclipper import owner_notify
+    from reelsclipper.adapters.telegram import TelegramError
+
+    settings = _settings()
+    client = _tg_client(settings)
+    try:
+        with client, Store(settings.db_path) as store:
+            owner_notify.send_test(store, client)
+    except TelegramError as exc:
+        _fail(str(exc), EXIT_ARGS)
+    typer.echo("Тестовое уведомление отправлено.")
+
+
+@tg_notify_app.command("on")
+def tg_notify_on(event: str = typer.Argument(..., metavar="СОБЫТИЕ")) -> None:
+    """Включить событие (см. status)."""
+    _tg_notify_toggle(event, True)
+
+
+@tg_notify_app.command("off")
+def tg_notify_off(event: str = typer.Argument(..., metavar="СОБЫТИЕ")) -> None:
+    """Выключить событие (см. status)."""
+    _tg_notify_toggle(event, False)
+
+
+def _tg_notify_toggle(event: str, enabled: bool) -> None:
+    from reelsclipper import owner_notify
+
+    try:
+        with Store(_settings().db_path) as store:
+            owner_notify.set_event(store, event, enabled)
+    except ValueError as exc:
+        _fail(str(exc), EXIT_ARGS)
+    typer.echo(f"{event}: {'включено' if enabled else 'выключено'}")
 
 
 @ig_app.command("logout")
