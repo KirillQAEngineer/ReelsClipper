@@ -175,6 +175,7 @@ function route() {
   if (name === "tiktok") return viewTiktok();
   if (name === "dm") return viewDm();
   if (name === "chat") return viewChat();
+  if (name === "dashboard") return viewDashboard();
   if (name === "analytics") return viewAnalytics(Number(parts[1]) || null);
   if (name === "templates") return viewTemplates(parts[1]);
   if (name === "settings") return viewSettings();
@@ -2310,6 +2311,86 @@ async function viewAccount(id, refresh = false) {
   };
   const btn = document.getElementById("acc-refresh");
   btn.onclick = () => { btn.disabled = true; btn.textContent = "Обновляю…"; viewAccount(id, true); };
+}
+
+// --- Дашборд аккаунтов и прогрев (#184, #185) ---------------------------------------------
+
+function dashDot(lvl) { return `<span class="acc-dot ${lvl === "ok" ? "ok" : lvl === "warn" ? "warn" : "bad"}"></span>`; }
+
+function dashWarmup(a) {
+  const w = a.warmup;
+  if (!w) {
+    return `<div class="small muted">Прогрев не запущен.</div>
+      <form class="row dash-warm" data-aid="${a.id}" style="gap:6px;margin-top:6px;flex-wrap:wrap">
+        <label class="small">С <input type="number" name="start" min="1" max="25" value="1" style="width:52px"></label>
+        <label class="small">до <input type="number" name="target" min="1" max="25" value="3" style="width:52px"></label>
+        <span class="small muted">Reels в сутки за</span>
+        <label class="small"><input type="number" name="days" min="1" max="90" value="14" style="width:56px"> дн.</label>
+        <button class="btn small" type="submit">Запустить прогрев</button></form>`;
+  }
+  const days = w.next_days.map((d) => `<span class="tag-fixed" title="${h(d.date)}">${d.cap}</span>`).join(" ");
+  return `<div class="small"><span class="muted">Прогрев:</span> ${w.day} из ${w.days} дн.${w.finished ? " (план пройден, норма на цели)" : ""}, сегодня ${w.used_today} из ${w.cap_today}</div>
+    <div class="small"><span class="muted">Норма на неделю:</span> ${days}</div>
+    <div style="margin-top:6px"><button class="btn small link danger" data-warm-stop="${a.id}">Остановить прогрев</button></div>`;
+}
+
+function dashCard(a) {
+  const m = a.meta_limit, q = a.queue, an = a.analytics, hl = a.health;
+  const verdict = { ok: "всё в порядке", warn: "обрати внимание", bad: "нужно действие" };
+  const err = hl.last_error;
+  return `<div class="card" data-aid="${a.id}">
+    <div class="row"><a href="#/ig/${a.id}" class="acc-link"><b>@${h(a.username)}</b></a>${a.is_default ? ` <span class="tag-fixed">основной</span>` : ""}
+      <span class="spacer"></span><span class="small">${dashDot(a.level)}${verdict[a.level]}</span></div>
+    <div class="dash-grid">
+      <div><h3>Здоровье</h3><div class="small">
+        <div><span class="muted">Токен:</span> ${dashDot(hl.token.level)}${h(hl.token.text)}</div>
+        ${hl.youtube ? `<div><span class="muted">YouTube:</span> ${dashDot(hl.youtube.level)}${h(hl.youtube.channel)}, за сутки ${hl.youtube.quota.used} из ${hl.youtube.quota.total}${hl.youtube.problem ? ` <span class="field-error">${h(hl.youtube.problem)}</span>` : ""}</div>` : ""}
+        ${hl.tiktok ? `<div><span class="muted">TikTok:</span> ${dashDot(hl.tiktok.level)}${h(hl.tiktok.name)}, за сутки ${hl.tiktok.quota.used} из ${hl.tiktok.quota.total}${hl.tiktok.problem ? ` <span class="field-error">${h(hl.tiktok.problem)}</span>` : ""}</div>` : ""}
+        <div><span class="muted">Последняя ошибка:</span> ${err ? `${h(err.text)} <span class="muted">(${ago(err.at)})</span>` : "нет"}</div></div></div>
+      <div><h3>Лимит Meta</h3><div class="small">
+        <div>${dashDot(m.level)}За 24 ч вышло ${m.used} из ${m.total}</div>
+        <div><span class="muted">В плане на ближайшие 24 ч:</span> ${m.planned}</div>
+        ${m.level !== "ok" ? `<div class="field-error">Вместе ${m.used + m.planned} из ${m.total}: лишнее Instagram не примет, оно перенесётся.</div>` : ""}</div></div>
+      <div><h3>Очередь</h3><div class="small">
+        <div><span class="muted">Ждёт:</span> ${q.queued}${q.paused ? `, на паузе ${q.paused}` : ""}</div>
+        <div><span class="muted">Ближайший слот:</span> ${q.next_slot_at ? h(fmtWhen(q.next_slot_at)) : "нет"}</div>
+        <div><span class="muted">Последняя успешная:</span> ${hl.last_success_at ? ago(hl.last_success_at) : "ещё не было"}</div></div></div>
+      <div><h3>Аналитика за ${an.days} дн.</h3><div class="small">
+        <div><span class="muted">Reels:</span> ${an.reels}</div>
+        <div><span class="muted">Просмотры:</span> ${fmtNum(an.views)}${an.avg_views != null ? ` <span class="muted">(в среднем ${fmtNum(an.avg_views)})</span>` : ""}</div>
+        <div><span class="muted">Лайки:</span> ${fmtNum(an.likes)}, <span class="muted">комментарии:</span> ${fmtNum(an.comments)}</div>
+        ${an.updated_at ? `<div class="muted">Статистика обновлена ${ago(an.updated_at)}</div>` : ""}</div></div>
+      <div class="dash-warm-box"><h3>Прогрев</h3>${dashWarmup(a)}</div>
+    </div></div>`;
+}
+
+async function viewDashboard() {
+  render(`<h1>Дашборд</h1><div class="card muted">Собираю данные…</div>`);
+  let d;
+  try { d = await api("/api/dashboard"); } catch (e) { return fail(e); }
+  if (current.name !== "dashboard") return;
+  if (!d.accounts.length) return render(`<h1>Дашборд</h1><div class="card muted">Сначала подключи аккаунт в разделе <a href="#/ig">Instagram</a>.</div>`);
+  const t = d.totals;
+  render(`<h1>Дашборд</h1>
+    <div class="stats">
+      <div class="card"><div class="muted small">Аккаунтов</div><b>${t.accounts}</b></div>
+      <div class="card"><div class="muted small">Требуют внимания</div><b>${t.attention}</b></div>
+      <div class="card"><div class="muted small">В очереди</div><b>${t.queued}</b></div>
+      <div class="card"><div class="muted small">Просмотры за 30 дн.</div><b>${fmtNum(t.views)}</b></div></div>
+    <div class="small muted" style="margin:8px 0">Данные берутся из базы, без запросов к Instagram. Статистику Reels обновляет окно аккаунта. Прогрев только растит число собственных Reels в сутки в пределах лимита Meta.</div>
+    ${d.accounts.map(dashCard).join("")}`);
+  document.querySelectorAll("form.dash-warm").forEach((f) => {
+    f.onsubmit = async (ev) => {
+      ev.preventDefault();
+      const body = { start: Number(f.start.value), target: Number(f.target.value), days: Number(f.days.value) };
+      try { await api(`/api/ig/${f.dataset.aid}/warmup`, { method: "PUT", body }); toast("Прогрев запущен"); viewDashboard(); } catch (e) { fail(e); }
+    };
+  });
+  document.querySelectorAll("[data-warm-stop]").forEach((b) => {
+    b.onclick = async () => {
+      try { await api(`/api/ig/${b.dataset.warmStop}/warmup`, { method: "DELETE" }); toast("Прогрев остановлен"); viewDashboard(); } catch (e) { fail(e); }
+    };
+  });
 }
 
 // --- Аналитика (#115) -----------------------------------------------------------------

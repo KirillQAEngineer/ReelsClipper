@@ -3610,3 +3610,45 @@ def warmup_stop(
     with Store(settings.db_path) as store:
         had = warmup.stop_plan(store, int(account.id or 0))
     typer.echo(f"@{account.username}: прогрев {'остановлен' if had else 'не был запущен'}")
+
+
+@app.command("dashboard")
+def dashboard_cmd() -> None:
+    """Сводка по всем аккаунтам: здоровье, лимит Meta, очередь, статистика, прогрев."""
+    from reelsclipper import dashboard
+
+    settings = _settings()
+    if not settings.db_path.exists():
+        typer.echo("Аккаунтов нет: reelsclipper ig login")
+        return
+    with Store(settings.db_path) as store:
+        data = dashboard.build(store, settings, _now())
+    if not data["accounts"]:
+        typer.echo("Аккаунтов нет: reelsclipper ig login")
+        return
+    names = {"ok": "в порядке", "warn": "внимание", "bad": "нужно действие"}
+    t = data["totals"]
+    typer.echo(
+        f"Аккаунтов {t['accounts']}, требуют внимания {t['attention']}, в очереди {t['queued']}"
+    )
+    for a in data["accounts"]:
+        m, q, an = a["meta_limit"], a["queue"], a["analytics"]
+        typer.echo(f"@{a['username']}: {names[a['level']]}")
+        typer.echo(f"  токен: {a['health']['token']['text']}")
+        typer.echo(
+            f"  лимит Meta: за 24 ч {m['used']} из {m['total']}, в плане на 24 ч ещё {m['planned']}"
+        )
+        nxt = q["next_slot_at"]
+        when = f", ближайший {nxt.astimezone(settings.tz):%d.%m %H:%M}" if nxt else ""
+        typer.echo(f"  очередь: {q['queued']}{when}")
+        views = "нет данных" if an["views"] is None else str(an["views"])
+        typer.echo(
+            f"  за {an['days']} дн.: Reels {an['reels']}, просмотры {views}, "
+            f"лайки {an['likes'] if an['likes'] is not None else 'нет данных'}"
+        )
+        w = a["warmup"]
+        if w:
+            typer.echo(
+                f"  прогрев: {w['day']} из {w['days']}, сегодня {w['used_today']} из "
+                f"{w['cap_today']}"
+            )

@@ -196,6 +196,9 @@ src/reelsclipper/
   hashtags.py     [#171] «Хештеги»: рейтинг из подписей роликов каналов (залетевшие первыми),
                       поиск ig_hashtag_search (только EAA + Public Content Access), лимит 30
                       разных хештегов за 7 дней по журналу `hashtag_queries` (схема v15)
+  dashboard.py    [#185] единый дашборд аккаунтов: `account_health` + лимит Meta (вышло за 24 ч
+                      и в плане на 24 ч, предупреждение от 45, ошибка выше 50) + очередь +
+                      статистика из `media_stats` + `warmup.status`; всё из базы, без API
   warmup.py       [#184] прогрев аккаунта через официальный API: план (старт, цель, дни) в
                       `owner_prefs` (`warmup:<id>`, схема не менялась), норма Reels в сутки растёт
                       линейно, потолок 25 (лимит Meta 50 за 24 ч); `Publisher._warmup_defer`
@@ -556,6 +559,10 @@ ReelsClipper.app (~/Applications, скрипт запускает .venv прое
                   POST /api/analytics/hashtags/search {account_id, tag, kind: top|recent} ->
                   медиа, хештеги рядом, лимит (409: лимит 30/7 дней, ключ IGAA, нет Public Content
                   Access)
+       GET /api/dashboard -> раздел «Дашборд» (#185, маршрут #/dashboard): по строке на аккаунт
+                  (здоровье, лимит Meta с планом на 24 ч, очередь, статистика за 30 дней из
+                  `media_stats`, прогрев), без запросов к Instagram; PUT /api/ig/<id>/warmup
+                  {start, target, days}, DELETE /api/ig/<id>/warmup (#184)
        GET /api/dm -> раздел «Директ» (#173, маршрут #/dm): аккаунты, правила, последние ответы,
                   пометка; POST /api/ig/<id>/dm {enabled}, POST|DELETE /api/ig/<id>/dm/rules[/<rid>],
                   PUT /api/dm/disclosure {text|null}, POST /api/ig/<id>/dm/check (один проход сейчас)

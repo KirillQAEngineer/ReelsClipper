@@ -32,6 +32,7 @@ from reelsclipper import (
     accounts,
     analytics,
     chat,
+    dashboard,
     dm,
     envfile,
     films,
@@ -44,6 +45,7 @@ from reelsclipper import (
     templates,
     updater,
     uploads,
+    warmup,
     worker,
 )
 from reelsclipper.adapters.telegram import TelegramError
@@ -2584,6 +2586,53 @@ def make_app(ctx: GuiContext) -> Bottle:
             except ServiceError as exc:
                 raise ApiError(404, exc.message) from None
             return accounts.view(s, settings, account, ctx.now())
+
+    @app.get("/api/dashboard")
+    @api
+    def dashboard_view() -> dict[str, Any]:
+        """Единый дашборд аккаунтов (#185): всё из базы, без запросов к API."""
+        with store() as s:
+            return dashboard.build(s, ctx.settings(), ctx.now())
+
+    @app.put("/api/ig/<aid:int>/warmup")
+    @api
+    def warmup_start(aid: int) -> dict[str, Any]:
+        """Запуск плана прогрева (#184): ``start``, ``target`` (Reels в сутки) и ``days``."""
+        settings = ctx.settings()
+        data = body()
+        try:
+            start, target, days = (int(data[k]) for k in ("start", "target", "days"))
+        except (KeyError, TypeError, ValueError):
+            raise ApiError(400, "start, target и days: целые числа") from None
+        with store() as s:
+            if s.get_account(aid) is None:
+                raise ApiError(404, f"Аккаунт не найден: {aid}")
+            try:
+                warmup.start_plan(
+                    s,
+                    aid,
+                    start=start,
+                    target=target,
+                    days=days,
+                    today=ctx.now().astimezone(settings.tz).date(),
+                )
+            except warmup.WarmupError as exc:
+                raise ApiError(400, str(exc)) from None
+            account = s.get_account(aid)
+            assert account is not None
+            return dashboard.build_one(s, settings, account, ctx.now())
+
+    @app.delete("/api/ig/<aid:int>/warmup")
+    @api
+    def warmup_stop(aid: int) -> dict[str, Any]:
+        """Остановка прогрева: ограничение нормы снимается."""
+        settings = ctx.settings()
+        with store() as s:
+            account = s.get_account(aid)
+            if account is None:
+                raise ApiError(404, f"Аккаунт не найден: {aid}")
+            warmup.stop_plan(s, aid)
+            return dashboard.build_one(s, settings, account, ctx.now())
 
     @app.get("/api/ig/<aid:int>/status")
     @api
