@@ -3610,6 +3610,7 @@ def warmup_stop(
     with Store(settings.db_path) as store:
         had = warmup.stop_plan(store, int(account.id or 0))
     typer.echo(f"@{account.username}: прогрев {'остановлен' if had else 'не был запущен'}")
+<<<<<<< HEAD
 
 
 @app.command("dashboard")
@@ -3652,3 +3653,5 @@ def dashboard_cmd() -> None:
                 f"  прогрев: {w['day']} из {w['days']}, сегодня {w['used_today']} из "
                 f"{w['cap_today']}"
             )
+=======
+>>>>>>> origin/main
