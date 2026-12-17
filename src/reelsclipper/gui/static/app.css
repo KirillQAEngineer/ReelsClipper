@@ -417,3 +417,7 @@ details.dl .menu { position: absolute; right: 0; top: calc(100% + 4px); z-index:
 /* Дашборд аккаунтов (#185) */
 .dash-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 14px; margin-top: 10px; }
 .dash-grid h3 { margin: 0 0 6px; font-size: 13px; color: var(--muted); font-weight: 600; }
+
+/* Раздел «Концепт»: макеты без логики (#189) */
+.concept-card { opacity: .92; }
+.concept-card button[disabled] { cursor: not-allowed; }

@@ -55,6 +55,13 @@ const { chromium } = require("playwright");
       await p.waitForSelector(".cand");
       await shot(p, "pick");
     }
+    // #185 дашборд и #189 «Концепт».
+    await p.goto(`${base}#/dashboard`);
+    await p.waitForSelector(".dash-grid");
+    await shot(p, `${scheme}-dashboard`);
+    await p.goto(`${base}#/concept`);
+    await p.waitForSelector(".concept-banner");
+    await shot(p, `${scheme}-concept`);
     await p.goto(`${base}#/templates`);
     await p.waitForSelector("#tpl-form");
     await p.waitForSelector(".phone img");

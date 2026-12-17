@@ -176,6 +176,7 @@ function route() {
   if (name === "dm") return viewDm();
   if (name === "chat") return viewChat();
   if (name === "dashboard") return viewDashboard();
+  if (name === "concept") return viewConcept(parts[1]);
   if (name === "analytics") return viewAnalytics(Number(parts[1]) || null);
   if (name === "templates") return viewTemplates(parts[1]);
   if (name === "settings") return viewSettings();
@@ -2311,6 +2312,57 @@ async function viewAccount(id, refresh = false) {
   };
   const btn = document.getElementById("acc-refresh");
   btn.onclick = () => { btn.disabled = true; btn.textContent = "Обновляю…"; viewAccount(id, true); };
+}
+
+// --- «Концепт»: статичные макеты экранов (#189). Фейковые данные, без запросов и логики ----
+
+const CONCEPT_TABS = [["profiles", "Профили"], ["proxies", "Прокси"], ["outreach", "Рассылки"]];
+
+const CONCEPT_PROFILES = [
+  ["Профиль 1", "Chrome 126, Windows", "1920x1080", "Europe/Berlin", "профиль готов"],
+  ["Профиль 2", "Safari 17, macOS", "1512x982", "America/New_York", "профиль готов"],
+  ["Профиль 3", "Chrome 125, Windows", "1366x768", "Europe/Madrid", "профиль-черновик"],
+];
+
+const CONCEPT_PROXIES = [
+  ["Прокси 1", "Германия", "ok", "42 мс", "2 аккаунта"],
+  ["Прокси 2", "США", "ok", "118 мс", "1 аккаунт"],
+  ["Прокси 3", "Испания", "bad", "нет ответа", "не привязан"],
+];
+
+const CONCEPT_CAMPAIGNS = [
+  ["Кампания 1", "серия подписок", 120, 480, "кампания на паузе"],
+  ["Кампания 2", "серия сообщений в Директ", 35, 200, "кампания идёт"],
+  ["Кампания 3", "серия подписок", 0, 300, "кампания-черновик"],
+];
+
+function conceptTable(head, rows) {
+  return `<table class="plan"><thead><tr>${head.map((c) => `<th>${c}</th>`).join("")}</tr></thead><tbody>${rows.join("")}</tbody></table>`;
+}
+
+function conceptBody(tab) {
+  const off = `disabled aria-disabled="true"`;
+  if (tab === "proxies") {
+    return conceptTable(["Название", "Страна", "Состояние", "Отклик", "Привязка", ""], CONCEPT_PROXIES.map((r) =>
+      `<tr><td><b>${h(r[0])}</b></td><td>${h(r[1])}</td><td><span class="acc-dot ${r[2]}"></span>${r[2] === "ok" ? "прокси работает" : "прокси недоступен"}</td><td>${h(r[3])}</td><td>${h(r[4])}</td><td class="actions"><button class="btn small" ${off}>Проверить</button></td></tr>`))
+      + `<div class="row" style="margin-top:12px"><span class="spacer"></span><button class="btn primary" ${off}>Добавить прокси</button></div>`;
+  }
+  if (tab === "outreach") {
+    return conceptTable(["Название", "Вид", "Выполнено", "Состояние", ""], CONCEPT_CAMPAIGNS.map((r) =>
+      `<tr><td><b>${h(r[0])}</b></td><td>${h(r[1])}</td><td>${r[2]} из ${r[3]}</td><td>${h(r[4])}</td><td class="actions"><button class="btn small" ${off}>Запустить</button> <button class="btn small link" ${off}>Остановить</button></td></tr>`))
+      + `<div class="row" style="margin-top:12px"><span class="spacer"></span><button class="btn primary" ${off}>Новая кампания</button></div>`;
+  }
+  return conceptTable(["Название", "Браузер и система", "Экран", "Часовой пояс", "Состояние", ""], CONCEPT_PROFILES.map((r) =>
+    `<tr><td><b>${h(r[0])}</b></td><td>${h(r[1])}</td><td>${h(r[2])}</td><td>${h(r[3])}</td><td>${h(r[4])}</td><td class="actions"><button class="btn small" ${off}>Открыть</button></td></tr>`))
+    + `<div class="row" style="margin-top:12px"><span class="spacer"></span><button class="btn primary" ${off}>Новый профиль</button></div>`;
+}
+
+function viewConcept(tab) {
+  const cur = CONCEPT_TABS.some((t) => t[0] === tab) ? tab : "profiles";
+  render(`<h1>Концепт</h1>
+    <div class="alert warn concept-banner"><span class="msg"><b>Демонстрационный концепт, функция не реализована.</b> Экраны статичные, данные вымышленные, кнопки не работают.</span></div>
+    <div class="row" style="gap:6px;margin:12px 0">${CONCEPT_TABS.map((t) => `<a class="btn small ${t[0] === cur ? "primary" : ""}" href="#/concept/${t[0]}">${t[1]}</a>`).join("")}</div>
+    <div class="card concept-card">${conceptBody(cur)}</div>`);
 }
 
 // --- Дашборд аккаунтов и прогрев (#184, #185) ---------------------------------------------
