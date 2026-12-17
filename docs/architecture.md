@@ -138,6 +138,7 @@ src/reelsclipper/
     static/           index.html, app.css, app.js: 5 разделов (с 004 «Шаблоны»), светлая
                       и тёмная тема; [A8] i18n.js + i18n_en.js: язык окна RU/EN (перевод
                       готовых узлов по словарю, MutationObserver, выбор в localStorage)
+                      [#189] раздел «Концепт»: статичные макеты в app.js (viewConcept), без API
   publisher.py    [002] очередь (queue_job, пауза), проход publish --due: блокировка
                       publish.lock, продление токена, восстановление, шаги R2, повторы;
                       [005] переход в UPLOADING под замком задачи work/.running.lock:
