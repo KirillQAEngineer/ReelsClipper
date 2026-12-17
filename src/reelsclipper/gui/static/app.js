@@ -2435,7 +2435,7 @@ async function viewDm() {
     </div>
     ${blocks}
     <div class="card"><b>Пометка об автоответе</b> <span class="muted small">(требование Meta, добавляется в конец каждого ответа)</span>
-      <div class="row" style="margin-top:6px"><input type="text" id="dm-disc" value="${h(st.disclosure)}" style="min-width:300px"><button class="btn" id="dm-disc-save">Сохранить</button><button class="btn link" id="dm-disc-default">По умолчанию</button></div></div>`);
+      <div class="row" style="margin-top:6px"><input type="text" id="dm-disc" value="${h(st.disclosure)}" style="min-width:300px"><button class="btn" id="dm-disc-save">Сохранить</button><button class="btn link" id="dm-disc-default">По умолчанию</button></div><div class="muted small" style="margin-top:4px">Этот текст видит собеседник, пиши его на нужном языке. Пустое поле отключает пометку.</div></div>`);
   document.querySelectorAll("[data-dm]").forEach((el) => {
     const aid = el.dataset.aid;
     const kind = el.dataset.dm;
@@ -2580,7 +2580,7 @@ async function viewSettings() {
     </form>
     <form id="settings" class="card" autocomplete="off" style="margin-top:16px">
       <h2 style="margin-top:0">Публикация</h2>
-      <div class="field"><span>Постоянные хэштеги</span><div class="muted small">Теперь задаются в шаблоне публикаций: <a href="#/templates">Шаблоны</a>.</div></div>
+      <div class="field"><span>Постоянные хэштеги</span><div class="muted small">Задаются в шаблоне публикаций, раздел <a href="#/templates">Шаблоны</a></div></div>
       <label class="switch" style="margin-bottom:10px"><input type="checkbox" name="auto_queue" ${v.auto_queue ? "checked" : ""}><span>Сразу ставить готовые задачи в очередь</span></label>
       <h2>Нарезка</h2>
       <label class="field"><span>Папка задач</span><input type="text" name="jobs_dir" value="${h(v.jobs_dir)}"><div class="field-error" data-for="jobs_dir"></div></label>
