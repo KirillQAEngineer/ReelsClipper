@@ -19,7 +19,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from reelsclipper import health, owner_notify, posts
+from reelsclipper import health, owner_notify, posts, warmup
 from reelsclipper.adapters.telegram import VIDEO_MAX_BYTES, VIDEO_TARGET_BYTES
 from reelsclipper.adapters.tiktok import DAILY as TT_DAILY
 from reelsclipper.adapters.tiktok import TikTokError
@@ -409,6 +409,7 @@ class Publisher:
     poll_timeout_s: float = POLL_TIMEOUT_S
     _clients: dict[int | None, Any] = field(default_factory=dict, init=False)
     _account: IgAccount | None = field(default=None, init=False)
+    _only: int | None = field(default=None, init=False)
     _result: PassResult = field(default_factory=PassResult, init=False)
     _tg_client: Any = field(default=None, init=False)
     _yt_clients: dict[int, Any] = field(default_factory=dict, init=False)
@@ -482,6 +483,7 @@ class Publisher:
     def run(self, now: datetime | None = None, only: int | None = None) -> PassResult:
         now = now or utcnow()
         self._result = PassResult()
+        self._only = only
         moved = replan_if_tz_changed(self.store, self.settings, now)
         if moved:
             self.log.info("publish.replan_tz", tz=self.settings.timezone, moved=moved)
@@ -689,6 +691,8 @@ class Publisher:
 
     def _publish(self, pub: Publication, now: datetime) -> None:
         try:
+            if self._warmup_defer(pub, now):
+                return
             job, asset = self._job_asset(pub)
             used, total = self.ig().publishing_limit()
             if used >= total:
@@ -1525,6 +1529,33 @@ class Publisher:
         text = f"Reel «{self._hook(pub)}» не опубликован: {reason.rstrip('.')}."
         self.notify(text)
         self._owner("publish_failed", text)
+
+    def _warmup_defer(self, pub: Publication, now: datetime) -> bool:
+        """Прогрев (#184): норма Reels на сегодня выбрана, строка уходит на ближайший день с местом.
+
+        «Опубликовать сейчас» (``only``) норму не проверяет: это явное решение владельца.
+        """
+        account = self._account
+        if account is None or account.id is None or self._only == pub.id:
+            return False
+        plan = warmup.load(self.store, account.id)
+        if plan is None:
+            return False
+        owner = account_of(self.store)
+        mine = [p for p in self.store.list_publications() if owner(p.account_id) == account.id]
+        slot = warmup.reschedule(
+            plan, mine, pub.id, now=now, rules=self.settings.slot_rules, tz=self.settings.tz
+        )
+        if slot is None:
+            return False
+        self._set(pub, status=S.QUEUED, slot_at=slot, container_id=None, next_attempt_at=None)
+        self._result.postponed.append(pub.id)
+        self.log.info("publish.warmup_defer", pub=pub.id, account=account.username, slot_at=slot)
+        self.notify(
+            f"Прогрев @{account.username}: норма на сегодня выбрана, "
+            f"Reel перенесён на {self._local(slot)}."
+        )
+        return True
 
     def _postpone(self, pub: Publication, now: datetime) -> None:
         slot = next_free_slot(self.store, self.settings, now, exclude=pub.id)

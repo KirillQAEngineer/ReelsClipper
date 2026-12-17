@@ -845,6 +845,10 @@ tt_app = typer.Typer(help="Публикация Reels в TikTok.", no_args_is_he
 app.add_typer(tt_app, name="tt")
 hashtags_app = typer.Typer(help="Хештеги: рейтинг из каналов и поиск.", no_args_is_help=True)
 app.add_typer(hashtags_app, name="hashtags")
+warmup_app = typer.Typer(
+    help="Прогрев аккаунта: плавный рост числа Reels в сутки.", no_args_is_help=True
+)
+app.add_typer(warmup_app, name="warmup")
 dm_app = typer.Typer(help="Автоответ в Директе (Instagram Messaging API).", no_args_is_help=True)
 app.add_typer(dm_app, name="dm")
 chat_app = typer.Typer(help="Чат-помощник на локальной модели.", no_args_is_help=True)
@@ -3523,3 +3527,86 @@ def chat_clear() -> None:
     with Store(settings.db_path) as store:
         chat.clear(store)
     typer.echo("История очищена")
+
+
+# --- Прогрев аккаунта (#184) ---------------------------------------------------------------
+
+
+def _warmup_pubs(store: Store, account_id: int) -> list[Any]:
+    from reelsclipper.publisher import account_of
+
+    owner = account_of(store)
+    return [p for p in store.list_publications() if owner(p.account_id) == account_id]
+
+
+@warmup_app.command("start")
+def warmup_start(
+    ref: str | None = typer.Argument(None, metavar="[@аккаунт|id]", help="Без него основной."),
+    start: int = typer.Option(1, "--start", help="Reels в сутки в первый день."),
+    target: int = typer.Option(3, "--target", help="Reels в сутки в последний день (до 25)."),
+    days: int = typer.Option(14, "--days", help="За сколько дней норма вырастает до цели."),
+) -> None:
+    """Запускает план: норма Reels в сутки растёт от --start до --target за --days дней."""
+    from reelsclipper import warmup
+
+    settings = _settings()
+    account = _dm_account(settings, ref)
+    with Store(settings.db_path) as store:
+        try:
+            plan = warmup.start_plan(
+                store,
+                int(account.id or 0),
+                start=start,
+                target=target,
+                days=days,
+                today=_now().astimezone(settings.tz).date(),
+            )
+        except warmup.WarmupError as exc:
+            _fail(str(exc), EXIT_ARGS)
+    typer.echo(
+        f"@{account.username}: прогрев запущен, {plan.start} -> {plan.target} Reels в сутки "
+        f"за {plan.days} дн. Лишние Reels за день переносятся на следующий."
+    )
+
+
+@warmup_app.command("status")
+def warmup_status(
+    ref: str | None = typer.Argument(None, metavar="[@аккаунт|id]", help="Без него основной."),
+) -> None:
+    """Норма на сегодня и на неделю вперёд."""
+    from reelsclipper import warmup
+
+    settings = _settings()
+    account = _dm_account(settings, ref)
+    with Store(settings.db_path) as store:
+        st = warmup.status(
+            store,
+            int(account.id or 0),
+            _warmup_pubs(store, int(account.id or 0)),
+            _now(),
+            settings.tz,
+        )
+    if st is None:
+        typer.echo(f"@{account.username}: прогрев не запущен (reelsclipper warmup start)")
+        return
+    done = " (план пройден, норма остаётся на цели)" if st["finished"] else ""
+    typer.echo(
+        f"@{account.username}: день {st['day']} из {st['days']}{done}, "
+        f"сегодня {st['used_today']} из {st['cap_today']}"
+    )
+    for d in st["next_days"]:
+        typer.echo(f"  {d['date']}: норма {d['cap']}, в плане {d['planned']}")
+
+
+@warmup_app.command("stop")
+def warmup_stop(
+    ref: str | None = typer.Argument(None, metavar="[@аккаунт|id]", help="Без него основной."),
+) -> None:
+    """Останавливает прогрев: ограничения нормы снимаются (лимит Meta остаётся)."""
+    from reelsclipper import warmup
+
+    settings = _settings()
+    account = _dm_account(settings, ref)
+    with Store(settings.db_path) as store:
+        had = warmup.stop_plan(store, int(account.id or 0))
+    typer.echo(f"@{account.username}: прогрев {'остановлен' if had else 'не был запущен'}")
