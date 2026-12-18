@@ -698,5 +698,7 @@ window.RC_EN = {
 "прокси недоступен": "proxy unavailable",
 "основной": "default",
 "ещё не было": "none yet",
+"Для чего этот раздел": "What this section is for",
+"Здесь показан внешний вид трёх экранов, которых в приложении нет: профили, прокси и рассылки. Раздел нужен только для демонстрации и обсуждения: чтобы увидеть, как такие экраны могли бы выглядеть. Пользоваться им нельзя: кнопки не нажимаются, данные вымышленные, ничего не сохраняется и не отправляется. Рабочие разделы приложения находятся выше в меню.": "This section shows the look of three screens that do not exist in the app: profiles, proxies and campaigns. It is only for demonstration and discussion, to see how such screens could look. It cannot be used: the buttons do not work, the data is fictional, nothing is saved or sent. The working sections of the app are above in the menu.",
 "Русский": "Русский"
 };
