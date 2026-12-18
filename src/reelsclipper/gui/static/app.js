@@ -2361,6 +2361,8 @@ function viewConcept(tab) {
   const cur = CONCEPT_TABS.some((t) => t[0] === tab) ? tab : "profiles";
   render(`<h1>Концепт</h1>
     <div class="alert warn concept-banner"><span class="msg"><b>Демонстрационный концепт, функция не реализована.</b> Экраны статичные, данные вымышленные, кнопки не работают.</span></div>
+    <div class="card concept-about"><h3>Для чего этот раздел</h3>
+      <div class="small">Здесь показан внешний вид трёх экранов, которых в приложении нет: профили, прокси и рассылки. Раздел нужен только для демонстрации и обсуждения: чтобы увидеть, как такие экраны могли бы выглядеть. Пользоваться им нельзя: кнопки не нажимаются, данные вымышленные, ничего не сохраняется и не отправляется. Рабочие разделы приложения находятся выше в меню.</div></div>
     <div class="row" style="gap:6px;margin:12px 0">${CONCEPT_TABS.map((t) => `<a class="btn small ${t[0] === cur ? "primary" : ""}" href="#/concept/${t[0]}">${t[1]}</a>`).join("")}</div>
     <div class="card concept-card">${conceptBody(cur)}</div>`);
 }
