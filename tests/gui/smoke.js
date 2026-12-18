@@ -61,6 +61,7 @@ const { chromium } = require("playwright");
     await shot(p, `${scheme}-dashboard`);
     await p.goto(`${base}#/concept`);
     await p.waitForSelector(".concept-banner");
+    await p.waitForSelector(".concept-intro");
     await shot(p, `${scheme}-concept`);
     await p.goto(`${base}#/templates`);
     await p.waitForSelector("#tpl-form");

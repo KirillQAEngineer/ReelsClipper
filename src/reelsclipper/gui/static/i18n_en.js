@@ -698,5 +698,14 @@ window.RC_EN = {
 "прокси недоступен": "proxy unavailable",
 "основной": "default",
 "ещё не было": "none yet",
+"Что это.": "What it is.",
+"Витрина идей: так могли бы выглядеть экраны профилей, прокси и рассылок. Раздел нужен только чтобы посмотреть и обсудить внешний вид.": "A showcase of ideas: this is how profile, proxy and campaign screens could look. The section is only for looking at and discussing the design.",
+"Как пользоваться.": "How to use it.",
+"Переключай вкладки «Профили», «Прокси» и «Рассылки» ниже и смотри макеты. Ничего вводить и настраивать не нужно: данные зашиты в окно, ничего не сохраняется и никуда не отправляется.": "Switch between the Profiles, Proxies and Campaigns tabs below to view the mockups. There is nothing to enter or set up: the data is built into the window, nothing is saved or sent anywhere.",
+"Почему кнопки не работают.": "Why the buttons do not work.",
+"Эти функции не реализованы и не будут: подмена браузера, прокси под аккаунты и массовые подписки или рассылки обходят защиту Instagram и нарушают его правила. ReelsClipper работает только через официальные API. На твои аккаунты раздел никак не влияет.": "These features are not implemented and will not be: browser spoofing, per-account proxies and mass follows or messages bypass Instagram's protections and break its rules. ReelsClipper works only through official APIs. The section does not affect your accounts in any way.",
+"Макет списка браузерных профилей: у каждого свой браузер, размер экрана и часовой пояс.": "Mockup of a browser profile list: each has its own browser, screen size and time zone.",
+"Макет списка прокси: страна, доступность, отклик и к скольким аккаунтам привязан.": "Mockup of a proxy list: country, availability, response time and how many accounts it is assigned to.",
+"Макет списка кампаний подписок и сообщений: вид, прогресс и состояние.": "Mockup of a follow and message campaign list: type, progress and status.",
 "Русский": "Русский"
 };

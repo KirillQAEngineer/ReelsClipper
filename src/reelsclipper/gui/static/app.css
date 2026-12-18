@@ -420,4 +420,8 @@ details.dl .menu { position: absolute; right: 0; top: calc(100% + 4px); z-index:
 
 /* Раздел «Концепт»: макеты без логики (#189) */
 .concept-card { opacity: .92; }
+.concept-intro { margin-top: 12px; }
+.concept-intro p { margin: 0 0 8px; line-height: 1.5; }
+.concept-intro p:last-child { margin-bottom: 0; }
+.concept-note { margin: 0 0 8px; }
 .concept-card button[disabled] { cursor: not-allowed; }

@@ -2318,6 +2318,12 @@ async function viewAccount(id, refresh = false) {
 
 const CONCEPT_TABS = [["profiles", "Профили"], ["proxies", "Прокси"], ["outreach", "Рассылки"]];
 
+const CONCEPT_TAB_NOTES = {
+  profiles: "Макет списка браузерных профилей: у каждого свой браузер, размер экрана и часовой пояс.",
+  proxies: "Макет списка прокси: страна, доступность, отклик и к скольким аккаунтам привязан.",
+  outreach: "Макет списка кампаний подписок и сообщений: вид, прогресс и состояние.",
+};
+
 const CONCEPT_PROFILES = [
   ["Профиль 1", "Chrome 126, Windows", "1920x1080", "Europe/Berlin", "профиль готов"],
   ["Профиль 2", "Safari 17, macOS", "1512x982", "America/New_York", "профиль готов"],
@@ -2361,7 +2367,13 @@ function viewConcept(tab) {
   const cur = CONCEPT_TABS.some((t) => t[0] === tab) ? tab : "profiles";
   render(`<h1>Концепт</h1>
     <div class="alert warn concept-banner"><span class="msg"><b>Демонстрационный концепт, функция не реализована.</b> Экраны статичные, данные вымышленные, кнопки не работают.</span></div>
+    <div class="card concept-intro">
+      <p><b>Что это.</b> Витрина идей: так могли бы выглядеть экраны профилей, прокси и рассылок. Раздел нужен только чтобы посмотреть и обсудить внешний вид.</p>
+      <p><b>Как пользоваться.</b> Переключай вкладки «Профили», «Прокси» и «Рассылки» ниже и смотри макеты. Ничего вводить и настраивать не нужно: данные зашиты в окно, ничего не сохраняется и никуда не отправляется.</p>
+      <p><b>Почему кнопки не работают.</b> Эти функции не реализованы и не будут: подмена браузера, прокси под аккаунты и массовые подписки или рассылки обходят защиту Instagram и нарушают его правила. ReelsClipper работает только через официальные API. На твои аккаунты раздел никак не влияет.</p>
+    </div>
     <div class="row" style="gap:6px;margin:12px 0">${CONCEPT_TABS.map((t) => `<a class="btn small ${t[0] === cur ? "primary" : ""}" href="#/concept/${t[0]}">${t[1]}</a>`).join("")}</div>
+    <p class="muted concept-note">${CONCEPT_TAB_NOTES[cur]}</p>
     <div class="card concept-card">${conceptBody(cur)}</div>`);
 }
 
