@@ -1544,7 +1544,13 @@ class Publisher:
         owner = account_of(self.store)
         mine = [p for p in self.store.list_publications() if owner(p.account_id) == account.id]
         slot = warmup.reschedule(
-            plan, mine, pub.id, now=now, rules=self.settings.slot_rules, tz=self.settings.tz
+            plan,
+            mine,
+            pub.id,
+            now=now,
+            rules=self.settings.slot_rules,
+            tz=self.settings.tz,
+            extra=warmup.extras(self.store, account.id),
         )
         if slot is None:
             return False

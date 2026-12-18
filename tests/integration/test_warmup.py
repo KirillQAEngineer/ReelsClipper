@@ -11,7 +11,7 @@ import pytest
 from reelsclipper import warmup
 from reelsclipper.config import Settings
 from reelsclipper.joblog import JobLog
-from reelsclipper.models import PublicationStatus
+from reelsclipper.models import PostKind, PostStatus, PublicationStatus
 from reelsclipper.publisher import Publisher, queue_job
 from reelsclipper.secrets import set_token
 from reelsclipper.store import Store
@@ -142,3 +142,19 @@ def test_status_reports_today_and_week(world: World) -> None:
     assert [d["cap"] for d in st["next_days"]][:3] == [1, 2, 3]
     assert warmup.stop_plan(world.store, acc.id) is True
     assert warmup.status(world.store, acc.id, pubs, SLOT1, world.settings.tz) is None
+
+
+def test_carousel_counts_toward_daily_cap(world: World) -> None:
+    """#195: опубликованная карусель занимает норму дня, Reel переезжает на завтра."""
+    _queue(world)
+    _start(world, start=1, target=1)
+    acc = world.store.get_account()
+    assert acc is not None and acc.id is not None
+    post = world.store.add_post(acc.id, PostKind.CAROUSEL, "", SLOT1, [("a.mp4", "video", 5.0)])
+    world.store.update_post(post.id, status=PostStatus.PUBLISHED, published_at=SLOT1)
+    result = world.run(SLOT1 + timedelta(minutes=2))
+    assert result.published == [] and len(result.postponed) == 1
+    st = warmup.status(
+        world.store, acc.id, world.store.list_publications(), SLOT1, world.settings.tz
+    )
+    assert st is not None and st["used_today"] >= 1
