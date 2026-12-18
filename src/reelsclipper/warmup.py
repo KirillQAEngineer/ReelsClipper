@@ -1,10 +1,10 @@
 """Прогрев аккаунта через официальный API (#184): плавный рост числа Reels в сутки.
 
 Владелец задаёт план: за ``days`` дней норма растёт линейно от ``start`` до ``target``
-публикаций в сутки. Пока план идёт (и после него, пока его не остановили), Reels сверх нормы
-местного дня переносятся на ближайший день с местом. Лимит Meta (50 публикаций за 24 ч)
-проверяет публикатор отдельно; потолок ``target`` здесь вдвое ниже. Прогрев касается только
-собственных Reels очереди и ничего не делает от имени аккаунта сверх обычных публикаций.
+публикаций в сутки (Reels, карусели и сторис вместе). Пока план идёт (и после него, пока его
+не остановили), Reels сверх нормы местного дня переносятся на ближайший день с местом.
+Лимит Meta (50 публикаций за 24 ч) проверяет публикатор отдельно; потолок ``target`` здесь
+вдвое ниже. Переносятся только Reels очереди; карусели и сторис лишь занимают норму.
 
 План хранится в ``owner_prefs`` (ключ ``warmup:<id аккаунта>``, JSON), схема базы не меняется.
 Чистые функции принимают время и часовой пояс явно, поэтому проверяются тестами без часов.
@@ -21,7 +21,14 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from reelsclipper.core.schedule import Rules, iter_slots
-from reelsclipper.models import Publication, PublicationStatus
+from reelsclipper.models import (
+    Post,
+    PostStatus,
+    Publication,
+    PublicationStatus,
+    Story,
+    StoryStatus,
+)
 from reelsclipper.store import Store
 
 MAX_TARGET = 25  # вдвое ниже лимита Meta в 50 публикаций за 24 ч
@@ -107,9 +114,59 @@ def _local_day(dt: datetime, tz: ZoneInfo) -> date:
     return dt.astimezone(tz).date()
 
 
-def day_load(pubs: Sequence[Publication], tz: ZoneInfo, skip: int | None = None) -> Counter[date]:
-    """Reels аккаунта по местным дням: вышедшие в свой день, остальные в день слота."""
+@dataclass(frozen=True)
+class Extra:
+    """Не-Reel (карусель, сторис) в норме дня: состояние ``done``, ``inflight`` или ``planned``."""
+
+    state: str
+    at: datetime
+
+
+def extras(store: Store, account_id: int) -> list[Extra]:
+    """Карусели, фото-сторис и автосторис аккаунта: они идут в тот же лимит Meta (#195)."""
+    out: list[Extra] = []
+    for post in store.list_posts(account_id=account_id):
+        out.extend(_post_extra(post))
+    owned = {p.id for p in store.list_publications() if p.account_id == account_id}
+    for story in store.list_stories():
+        if story.account_id == account_id or (
+            story.account_id is None and story.publication_id in owned
+        ):
+            out.extend(_story_extra(story))
+    return out
+
+
+def _post_extra(post: Post) -> list[Extra]:
+    if post.status == PostStatus.PUBLISHED and post.published_at:
+        return [Extra("done", post.published_at)]
+    if post.status == PostStatus.QUEUED:
+        return [Extra("planned", post.slot_at)]
+    if post.status in (PostStatus.UPLOADING, PostStatus.PUBLISHING):
+        return [Extra("inflight", post.slot_at)]
+    return []
+
+
+def _story_extra(story: Story) -> list[Extra]:
+    if story.status == StoryStatus.PUBLISHED and story.published_at:
+        return [Extra("done", story.published_at)]
+    if story.status == StoryStatus.QUEUED:
+        return [Extra("planned", story.due_at)]
+    if story.status in (StoryStatus.UPLOADING, StoryStatus.PUBLISHING):
+        return [Extra("inflight", story.due_at)]
+    return []
+
+
+def day_load(
+    pubs: Sequence[Publication],
+    tz: ZoneInfo,
+    skip: int | None = None,
+    extra: Sequence[Extra] = (),
+) -> Counter[date]:
+    """Публикации аккаунта по местным дням: вышедшие в свой день, остальные в день слота."""
     load: Counter[date] = Counter()
+    for e in extra:
+        if e.state in ("done", "planned"):
+            load[_local_day(e.at, tz)] += 1
     for p in pubs:
         if p.id == skip:
             continue
@@ -128,6 +185,7 @@ def reschedule(
     now: datetime,
     rules: Rules,
     tz: ZoneInfo,
+    extra: Sequence[Extra] = (),
 ) -> datetime | None:
     """``None``: Reel можно публиковать сейчас. Иначе новый слот: норма сегодня выбрана.
 
@@ -136,6 +194,11 @@ def reschedule(
     """
     today = _local_day(now, tz)
     done = Counter[date]()
+    for e in extra:
+        if e.state == "done":
+            done[_local_day(e.at, tz)] += 1
+        elif e.state == "inflight":
+            done[today] += 1
     for p in pubs:
         if p.id == pub_id:
             continue
@@ -145,7 +208,7 @@ def reschedule(
             done[today] += 1
     if done[today] < cap_for(plan, today):
         return None
-    load = day_load(pubs, tz, skip=pub_id)
+    load = day_load(pubs, tz, skip=pub_id, extra=extra)
     busy = {p.slot_at for p in pubs if p.id != pub_id and p.status in _PLANNED}
     for slot in iter_slots(now, rules, tz):
         day = _local_day(slot, tz)
@@ -165,7 +228,7 @@ def status(
         return None
     today = _local_day(now, tz)
     index = (today - plan.started_on).days
-    load_by_day = day_load(pubs, tz)
+    load_by_day = day_load(pubs, tz, extra=extras(store, account_id))
     return {
         "start": plan.start,
         "target": plan.target,
