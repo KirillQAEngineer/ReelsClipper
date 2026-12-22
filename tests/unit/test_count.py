@@ -9,13 +9,12 @@ from reelsclipper.core.count import candidate_count, clip_count
     ("duration", "expected"),
     [
         (300, 5),
-        (20 * 60, 5),
-        (40 * 60, 7),
+        (10 * 60, 5),
+        (10 * 60 + 1, 10),
+        (20 * 60, 10),
+        (40 * 60, 10),
         (60 * 60, 10),
-        (2 * 3600, 10),
         (10_800, 10),
-        (36 * 60, 6),
-        (36 * 60 + 1, 7),
     ],
 )
 def test_clip_count(duration: float, expected: int) -> None:

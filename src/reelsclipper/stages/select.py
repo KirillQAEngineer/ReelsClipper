@@ -16,6 +16,7 @@ from reelsclipper.core.scoring import (
 from reelsclipper.core.selection import Scored, select_preferring, to_candidates
 from reelsclipper.core.windows import Window, build_windows
 from reelsclipper.models import (
+    MIN_CLIPS,
     CandidateList,
     Job,
     JobKind,
@@ -144,6 +145,10 @@ def run(job: Job, ctx: StageContext) -> list[Path]:
     rated = [p for p in pool if p.llm_score is not None]
     others = [p for p in pool if p.llm_score is None]
     chosen = select_preferring(rated, others, k, s.clip_min_s)
+    if MIN_CLIPS <= len(chosen) < n:
+        # Не набралось нужных непересекающихся моментов: берём сколько нашлось, но не меньше 5.
+        ctx.log.warning("select.fewer_clips", STAGE, wanted=n, found=len(chosen))
+        n = len(chosen)
     candidates = to_candidates(chosen, n, context={"settings": s})
     result = CandidateList.model_validate(
         {

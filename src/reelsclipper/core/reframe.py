@@ -2,21 +2,19 @@
 
 Вход: наблюдения с частотой ~5 fps (лица с активностью рта, центр движения), интервалы
 речи. Выход: координата левого края окна 9:16 полной высоты для каждого наблюдения и
-режим рефрейма.
+режим рефрейма. Окно стоит на месте весь клип (камера не двигается): позиция берётся один
+раз по медиане целей, чтобы кадр не «ездил» за говорящим.
 """
 
 from __future__ import annotations
 
 from collections import Counter
 from dataclasses import dataclass, field
+from statistics import median
 
 from reelsclipper.models import Reframe
 
-DEAD_ZONE = 0.08  # доля ширины исходника
 HOLD_S = 1.5  # минимальное удержание говорящего
-SMOOTHING = 0.35  # доля шага к цели за наблюдение
-MAX_SPEED = 0.25  # доля ширины в секунду при обычном движении
-SWITCH_SPEED = 1.5  # доля ширины в секунду при смене говорящего
 IOU_MATCH = 0.3
 SPEECH_WEIGHT_OFF = 0.3  # множитель активности рта вне речи
 ACTIVITY_WINDOW_S = 1.0
@@ -161,31 +159,6 @@ def is_letterbox(frame_w: int, frame_h: int) -> bool:
     return frame_w / frame_h <= 1.02
 
 
-def smooth_path(
-    times: list[float],
-    targets: list[float],
-    switches: list[bool],
-    frame_w: int,
-    dead_zone: float = DEAD_ZONE,
-) -> list[float]:
-    """Мёртвая зона, экспоненциальное сглаживание и ограничение скорости (центры окна)."""
-    if not targets:
-        return []
-    xs = [targets[0]]
-    for i in range(1, len(targets)):
-        dt = max(times[i] - times[i - 1], 1e-3)
-        cur = xs[-1]
-        delta = targets[i] - cur
-        if abs(delta) <= dead_zone * frame_w and not switches[i]:
-            xs.append(cur)
-            continue
-        step = delta * SMOOTHING if not switches[i] else delta
-        limit = (SWITCH_SPEED if switches[i] else MAX_SPEED) * frame_w * dt
-        step = max(-limit, min(limit, step))
-        xs.append(cur + step)
-    return xs
-
-
 def build_trajectory(
     observations: list[Observation],
     frame_w: int,
@@ -201,26 +174,17 @@ def build_trajectory(
     speakers = choose_speakers(observations, tracked, speech or [])
     targets: list[float] = []
     sources: list[str] = []
-    switches: list[bool] = []
-    prev_speaker: int | None = None
     for i, obs in enumerate(observations):
         sp = speakers[i]
         if sp is not None:
             targets.append(tracked[i][sp].cx)
             sources.append("speaker")
-            switches.append(prev_speaker is not None and sp != prev_speaker)
-            prev_speaker = sp
         elif obs.motion_cx is not None:
             targets.append(obs.motion_cx)
             sources.append("motion")
-            switches.append(False)
         else:
             targets.append(frame_w / 2)
             sources.append("center")
-            switches.append(False)
-    centers = smooth_path(times, targets, switches, frame_w)
-    half = crop_w / 2
-    xs = [min(max(c - half, 0.0), frame_w - crop_w) for c in centers]
     counts = Counter(sources)
     if counts["speaker"] and counts["speaker"] >= counts["motion"]:
         mode = Reframe.SPEAKER
@@ -228,4 +192,12 @@ def build_trajectory(
         mode = Reframe.MOTION
     else:
         mode = Reframe.CENTER
-    return Trajectory(mode, frame_w, frame_h, crop_w, times, xs, sources)
+    # Берём цели только основного источника, один раз на клип: окно неподвижно.
+    main = {Reframe.SPEAKER: "speaker", Reframe.MOTION: "motion", Reframe.CENTER: "center"}[mode]
+    center = (
+        median(t for t, src in zip(targets, sources, strict=True) if src == main)
+        if targets
+        else frame_w / 2
+    )
+    x = min(max(center - crop_w / 2, 0.0), frame_w - crop_w)
+    return Trajectory(mode, frame_w, frame_h, crop_w, times, [x] * len(times), sources)
