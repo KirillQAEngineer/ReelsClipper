@@ -6,11 +6,15 @@ import math
 
 from reelsclipper.models import MAX_CLIPS, MIN_CLIPS
 
+LONG_SOURCE_S = 600.0  # исходник длиннее 10 минут даёт максимум клипов
+
 
 def clip_count(duration_s: float) -> int:
-    """``N = min(10, max(5, ceil(duration_s / 360)))``: один клип на 6 минут исходника."""
+    """Длиннее 10 минут: 10 клипов; иначе ``max(5, ceil(D / 360))`` (для ≤10 мин это 5)."""
     if duration_s <= 0:
         raise ValueError("длительность исходника должна быть положительной")
+    if duration_s > LONG_SOURCE_S:
+        return MAX_CLIPS
     return min(MAX_CLIPS, max(MIN_CLIPS, math.ceil(duration_s / 360)))
 
 

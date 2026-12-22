@@ -109,7 +109,11 @@ def test_png_visible_only_in_range_and_keeps_alpha(
     opaque = (x0 + round(0.1 * info.width), y)
     clear = (x0 + round(0.3 * info.width), y)
     assert _is_magenta(_pixel(ff, reel, 1.5, opaque, tmp_path))
-    assert not _is_magenta(_pixel(ff, reel, 1.5, clear, tmp_path))
+    # Фон testsrc2 может содержать пурпур в любом месте, поэтому «прозрачно» значит
+    # «пиксель такой же, как без баннера» (до его начала), а не «не пурпурный».
+    base = _pixel(ff, reel, 0.5, clear, tmp_path)
+    shown = _pixel(ff, reel, 1.5, clear, tmp_path)
+    assert all(abs(a - b) < 40 for a, b in zip(base, shown, strict=True))
     assert not _is_magenta(_pixel(ff, reel, 0.5, opaque, tmp_path))
 
 

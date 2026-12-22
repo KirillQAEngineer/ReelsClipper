@@ -1,16 +1,12 @@
 from __future__ import annotations
 
-import itertools
-
 from reelsclipper.core.reframe import (
-    DEAD_ZONE,
     Face,
     Observation,
     build_trajectory,
     choose_speakers,
     iou,
     is_letterbox,
-    smooth_path,
     track_faces,
 )
 from reelsclipper.models import Reframe
@@ -75,21 +71,15 @@ def test_speaker_hold_1_5_s() -> None:
     assert speakers[-1] != a_id  # B говорит долго, переключение произошло
 
 
-def test_dead_zone_keeps_position() -> None:
-    times = [i / 5 for i in range(10)]
-    targets = [960.0] + [960.0 + DEAD_ZONE * W * 0.9] * 9
-    xs = smooth_path(times, targets, [False] * 10, W)
-    assert all(x == 960.0 for x in xs)
+def test_camera_is_static() -> None:
+    # Говорящий уходит с одного края на другой: окно всё равно не двигается.
+    def faces(i: int) -> list[Face]:
+        x = 200 if i < 10 else 1500
+        return [Face(x, 300, 200, 200, mouth_activity=5.0)]
 
-
-def test_speed_limit() -> None:
-    times = [i / 5 for i in range(10)]
-    targets = [200.0] + [1700.0] * 9
-    xs = smooth_path(times, targets, [False] * 10, W)
-    steps = [abs(b - a) for a, b in itertools.pairwise(xs)]
-    assert max(steps) <= 0.25 * W * 0.2 + 1e-6
-    fast = smooth_path(times, targets, [False] + [True] * 9, W)
-    assert fast[-1] > xs[-1]
+    traj = build_trajectory(_obs(20, faces), W, H, [(0, 100)])
+    assert len(set(traj.xs)) == 1
+    assert traj.x_at(0.5) == traj.x_at(3.5)
 
 
 def test_motion_then_center_fallback() -> None:
@@ -115,11 +105,9 @@ def test_portrait_and_square_letterbox() -> None:
     assert not is_letterbox(W, H)
 
 
-def test_x_at_interpolates() -> None:
+def test_x_at_clamps() -> None:
     traj = build_trajectory(_obs(10, lambda i: [], motion=lambda i: 300.0 + i * 100), W, H)
     assert traj.x_at(-1) == traj.xs[0]
     assert traj.x_at(100) == traj.xs[-1]
-    mid = traj.x_at((traj.times[3] + traj.times[4]) / 2)
-    assert min(traj.xs[3], traj.xs[4]) <= mid <= max(traj.xs[3], traj.xs[4])
     empty = build_trajectory([], W, H)
     assert empty.x_at(1.0) == (W - empty.crop_w) / 2
